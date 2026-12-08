@@ -1,4 +1,3 @@
-import re
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -15,12 +14,6 @@ from llama_index.core import (
 )
 from llama_index.core.indices.query.query_transform import HyDEQueryTransform
 from llama_index.core.indices.query.query_transform.base import BaseQueryTransform
-from llama_index.core.node_parser import (
-    SentenceSplitter,
-    SentenceWindowNodeParser,
-    SemanticSplitterNodeParser,
-    TokenTextSplitter,
-)
 from llama_index.core.postprocessor import LLMRerank, SentenceTransformerRerank
 from llama_index.core.prompts.default_prompts import DEFAULT_TEXT_QA_PROMPT
 from llama_index.core.query_engine import RetrieverQueryEngine, SubQuestionQueryEngine
@@ -34,8 +27,8 @@ from llama_index.llms.ollama import Ollama
 from llama_index.retrievers.bm25 import BM25Retriever
 from llama_index.vector_stores.qdrant import QdrantVectorStore
 
+from chunking import crea_splitter
 from config import (
-    DATASET_DEFAULTS,
     EMBED_MODEL,
     LLM_BASE_URL,
     LLM_MODEL,
@@ -43,65 +36,94 @@ from config import (
     LLM_THINKING,
     LLM_TIMEOUT,
     QDRANT_HOST,
+    QDRANT_LOCATION,
+    QDRANT_PATH,
     QDRANT_PORT,
 )
 
-Settings.llm = Ollama(
-    model=LLM_MODEL,
-    base_url=LLM_BASE_URL,
-    temperature=LLM_TEMPERATURE,
-    request_timeout=LLM_TIMEOUT,
-    thinking=LLM_THINKING,
-)
-Settings.embed_model = HuggingFaceEmbedding(model_name=EMBED_MODEL)
+_LLM_CACHE: Any = None
+_EMBED_CACHE: Any = None
+_QDRANT_CLIENTS: Dict[tuple, qdrant_client.QdrantClient] = {}
+
+
+def get_llm():
+    """Crea l'LLM solo quando serve (import leggero, test senza modelli)."""
+    global _LLM_CACHE
+    if _LLM_CACHE is None:
+        _LLM_CACHE = Ollama(
+            model=LLM_MODEL,
+            base_url=LLM_BASE_URL,
+            temperature=LLM_TEMPERATURE,
+            request_timeout=LLM_TIMEOUT,
+            thinking=LLM_THINKING,
+        )
+    return _LLM_CACHE
+
+
+def get_embed_model():
+    """Crea il modello di embedding solo quando serve."""
+    global _EMBED_CACHE
+    if _EMBED_CACHE is None:
+        _EMBED_CACHE = HuggingFaceEmbedding(model_name=EMBED_MODEL)
+    return _EMBED_CACHE
 
 FEW_SHOT_PROMPT = PromptTemplate(
-    "Sei un assistente che risponde usando esclusivamente il contesto fornito.\n\n"
-    "Esempio 1\n"
-    "Contesto: La fotosintesi clorofilliana avviene nei cloroplasti e converte "
-    "la luce solare in energia chimica.\n"
-    "Domanda: Dove avviene la fotosintesi?\n"
-    "Risposta: Avviene nei cloroplasti.\n\n"
-    "Esempio 2\n"
-    "Contesto: Il trattato di Roma fu firmato nel 1957 e istituì la CEE.\n"
-    "Domanda: Quando fu firmato il trattato di Roma?\n"
-    "Risposta: Nel 1957.\n\n"
-    "Contesto:\n{context_str}\n\n"
-    "Domanda: {query_str}\n"
-    "Risposta:"
+    "You are an assistant that answers using only the provided context.\n\n"
+    "Example 1\n"
+    "Context: Photosynthesis takes place in chloroplasts and converts light "
+    "energy into chemical energy.\n"
+    "Question: Where does photosynthesis take place?\n"
+    "Answer: In chloroplasts.\n\n"
+    "Example 2\n"
+    "Context: The Treaty of Rome was signed in 1957 and established the EEC.\n"
+    "Question: When was the Treaty of Rome signed?\n"
+    "Answer: In 1957.\n\n"
+    "Context:\n{context_str}\n\n"
+    "Question: {query_str}\n"
+    "Answer:"
 )
 
 STRUCTURED_PROMPT = PromptTemplate(
-    "Usa solo le informazioni nel contesto per rispondere.\n"
-    "Restituisci la risposta nel seguente formato:\n"
-    "RISPOSTA: <risposta concisa>\n"
-    "EVIDENZE: <citazioni o estratti dal contesto>\n"
-    "LIMITI: <cosa non è possibile dedurre dal contesto, oppure 'nessuno'>\n\n"
-    "Contesto:\n{context_str}\n\n"
-    "Domanda: {query_str}\n"
+    "Use only the information in the context to answer.\n"
+    "Return the answer in the following format:\n"
+    "ANSWER: <concise answer>\n"
+    "EVIDENCE: <quotes or excerpts from the context>\n"
+    "LIMITATIONS: <what cannot be inferred from the context, or 'none'>\n\n"
+    "Context:\n{context_str}\n\n"
+    "Question: {query_str}\n"
+)
+
+CONTEXT_FORMATTING_PROMPT = PromptTemplate(
+    "Answer the question using only the numbered context passages below. "
+    "Cite the passage numbers you used.\n\n"
+    "Context passages:\n{context_str}\n\n"
+    "Question: {query_str}\n"
+    "Answer:"
 )
 
 REWRITE_PROMPT = (
-    "Riscrivi la seguente domanda in modo più chiaro, esplicito e autonomo, "
-    "senza aggiungere informazioni nuove e senza rispondere. "
-    "Restituisci solo la domanda riscritta.\n\n"
-    "Domanda: {query_str}\n"
-    "Domanda riscritta:"
+    "Rewrite the following question so that it is clearer, more explicit and "
+    "self-contained, without adding new information and without answering it. "
+    "Return only the rewritten question.\n\n"
+    "Question: {query_str}\n"
+    "Rewritten question:"
 )
 
 EXPANSION_PROMPT = (
-    "Espandi la seguente domanda aggiungendo sinonimi, termini tecnici e "
-    "concetti correlati utili a una ricerca documentale. "
-    "Non rispondere alla domanda. Restituisci una sola frase di ricerca.\n\n"
-    "Domanda: {query_str}\n"
-    "Query espansa:"
+    "Expand the following question with synonyms, technical terms and related "
+    "concepts useful for document retrieval. Do not answer the question. "
+    "Return a single search query.\n\n"
+    "Question: {query_str}\n"
+    "Expanded query:"
 )
 
-_FRASE_RE = re.compile(r"(?<=[.!?])\s+|\n+")
-
-
-def _split_frasi(text: str) -> List[str]:
-    return [frase.strip() for frase in _FRASE_RE.split(text) if frase.strip()]
+DECOMPOSITION_PROMPT = (
+    "Decompose the following question into concise, self-contained "
+    "sub-questions, one per line, without numbering and without answering. "
+    "If the question is already atomic, return it unchanged.\n\n"
+    "Question: {query_str}\n"
+    "Sub-questions:"
+)
 
 
 @dataclass
@@ -113,8 +135,13 @@ class IndiceRAG:
     vector_store: QdrantVectorStore
     chunker_type: str = "recursive"
     chunker_kwargs: Dict[str, Any] | None = None
+    persist: bool = False
+    alignment_engine: Any = None
+    alignments: Dict[int, Any] | None = None
 
     def chiudi(self) -> None:
+        if self.persist:
+            return
         try:
             if self.client.collection_exists(self.collection_name):
                 self.client.delete_collection(self.collection_name)
@@ -160,17 +187,73 @@ class LLMQueryExpansion(_PromptMixinCompat, BaseQueryTransform):
         )
 
 
+class LLMQueryDecomposition(_PromptMixinCompat, BaseQueryTransform):
+    """Genera sotto-domande e le unisce in una query di ricerca tracciabile."""
+
+    def __init__(self, llm, prompt: str = DECOMPOSITION_PROMPT):
+        super().__init__()
+        self._llm = llm
+        self._prompt = prompt
+        self.last_subquestions: List[str] = []
+
+    def _run(self, query_bundle: QueryBundle, metadata: Dict) -> QueryBundle:
+        prompt = self._prompt.format(query_str=query_bundle.query_str)
+        risposta = self._llm.complete(prompt).text.strip()
+        sotto = [
+            riga.strip(" -•\t")
+            for riga in risposta.splitlines()
+            if riga.strip(" -•\t")
+        ]
+        if not sotto:
+            sotto = [query_bundle.query_str]
+        self.last_subquestions = sotto
+        return QueryBundle(
+            query_str=query_bundle.query_str,
+            custom_embedding_strs=sotto,
+        )
+
+
+
 def _nuovo_collection_name(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:10]}"
+
+
+def qdrant_point_id(chunk_id: Any) -> str:
+    """UUID deterministico per Qdrant a partire dal chunk_id testuale.
+
+    Qdrant rifiuta ID arbitrari (es. ``q0_c0``): il punto usa un UUID stabile,
+    mentre il ``chunk_id`` originale resta in ``metadata`` per metriche,
+    ranking e report. Lo stesso chunk ottiene sempre lo stesso punto.
+    """
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"ragbench:{chunk_id}"))
+
+
+def _nuovo_client() -> qdrant_client.QdrantClient:
+    chiave = (QDRANT_LOCATION, QDRANT_PATH, QDRANT_HOST, QDRANT_PORT)
+    if chiave in _QDRANT_CLIENTS:
+        return _QDRANT_CLIENTS[chiave]
+    if QDRANT_LOCATION:
+        kwargs: Dict[str, Any] = {"location": QDRANT_LOCATION}
+        if QDRANT_PATH and QDRANT_LOCATION != ":memory:":
+            kwargs["path"] = QDRANT_PATH
+        client = qdrant_client.QdrantClient(**kwargs)
+    elif QDRANT_PATH:
+        client = qdrant_client.QdrantClient(path=QDRANT_PATH)
+    else:
+        client = qdrant_client.QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
+    _QDRANT_CLIENTS[chiave] = client
+    return client
 
 
 def crea_vector_store(
     collection_name: Optional[str] = None,
     prefix: str = "ragbench",
+    ricrea: bool = True,
+    client: Optional[qdrant_client.QdrantClient] = None,
 ) -> tuple[QdrantVectorStore, str, qdrant_client.QdrantClient]:
-    client = qdrant_client.QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
+    client = client or _nuovo_client()
     name = collection_name or _nuovo_collection_name(prefix)
-    if client.collection_exists(name):
+    if ricrea and client.collection_exists(name):
         client.delete_collection(name)
     vector_store = QdrantVectorStore(
         client=client,
@@ -181,58 +264,81 @@ def crea_vector_store(
     return vector_store, name, client
 
 
-def _crea_splitter(chunker_type: str, **kwargs):
-    chunk_size = kwargs.get("chunk_size", DATASET_DEFAULTS["chunk_size"])
-    chunk_overlap = kwargs.get("chunk_overlap", DATASET_DEFAULTS["chunk_overlap"])
-    if chunker_type == "fixed":
-        return TokenTextSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
-    if chunker_type == "recursive":
-        return SentenceSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
-    if chunker_type == "sentence":
-        return SentenceWindowNodeParser.from_defaults(
-            window_size=kwargs.get("sentence_window", 1),
-            sentence_splitter=_split_frasi,
-        )
-    if chunker_type == "semantic":
-        return SemanticSplitterNodeParser(
-            buffer_size=kwargs.get(
-                "semantic_buffer_size", DATASET_DEFAULTS["semantic_buffer_size"]
-            ),
-            breakpoint_percentile_threshold=kwargs.get(
-                "semantic_threshold", DATASET_DEFAULTS["semantic_threshold"]
-            ),
-            embed_model=Settings.embed_model,
-            sentence_splitter=_split_frasi,
-        )
-    raise ValueError(f"Chunker sconosciuto: {chunker_type}")
-
-
 def costruisci_indice(
     documents: List[Document],
     chunker_type: str = "recursive",
     collection_prefix: str = "ragbench",
+    samples: Optional[List[Any]] = None,
+    use_cache: bool = True,
+    dataset_id: Optional[str] = None,
+    dataset_config: Optional[str] = None,
+    split: Optional[str] = None,
+    sample_ids: Optional[List[str]] = None,
     **chunker_kwargs,
 ) -> IndiceRAG:
+    from cache import chiave_indice
     from data import assegna_chunk_ids
 
-    splitter = _crea_splitter(chunker_type, **chunker_kwargs)
+    Settings.embed_model = get_embed_model()
+    splitter = crea_splitter(
+        chunker_type,
+        embed_model=get_embed_model() if chunker_type == "semantic" else None,
+        **chunker_kwargs,
+    )
     nodes = splitter.get_nodes_from_documents(documents)
     if not nodes:
         raise ValueError("Nessun nodo prodotto dal chunker selezionato.")
     nodes = assegna_chunk_ids(list(nodes))
-    vector_store, name, client = crea_vector_store(prefix=collection_prefix)
-    storage_context = StorageContext.from_defaults(vector_store=vector_store)
-    index = VectorStoreIndex(
-        nodes,
-        storage_context=storage_context,
-        show_progress=False,
+    alignment_engine, alignments = _annota_provenienza(
+        nodes, chunker_type, chunker_kwargs, samples
     )
+    # Qdrant accetta solo interi o UUID come point ID: il chunk_id testuale
+    # resta nei metadati (metriche/ranking), l'ID interno è un UUID stabile.
+    for node in nodes:
+        chunk_id = node.metadata.get("chunk_id")
+        if chunk_id:
+            node.id_ = qdrant_point_id(chunk_id)
+
+    collection_name = None
+    if use_cache:
+        import config
+
+        chiave = chiave_indice(
+            documents=documents,
+            chunker_type=chunker_type,
+            chunker_params=chunker_kwargs,
+            embed_model=config.EMBED_MODEL,
+            dataset_id=dataset_id or config.RAGBENCH_DATASET_ID,
+            dataset_config=dataset_config or config.RAGBENCH_CONFIG,
+            split=split or config.RAGBENCH_SPLIT,
+            sample_ids=sample_ids,
+        )
+        collection_name = f"{collection_prefix}_{chiave}"
+
+    client = _nuovo_client()
+    riusa = bool(
+        collection_name
+        and client.collection_exists(collection_name)
+        and _conta_punti(client, collection_name) == len(nodes)
+    )
+    vector_store, name, client = crea_vector_store(
+        collection_name=collection_name,
+        prefix=collection_prefix,
+        ricrea=not riusa,
+        client=client,
+    )
+    storage_context = StorageContext.from_defaults(vector_store=vector_store)
+    if riusa:
+        index = VectorStoreIndex.from_vector_store(
+            vector_store=vector_store,
+            embed_model=get_embed_model(),
+        )
+    else:
+        index = VectorStoreIndex(
+            nodes,
+            storage_context=storage_context,
+            show_progress=False,
+        )
     return IndiceRAG(
         index=index,
         nodes=nodes,
@@ -241,7 +347,59 @@ def costruisci_indice(
         vector_store=vector_store,
         chunker_type=chunker_type,
         chunker_kwargs=dict(chunker_kwargs),
+        persist=bool(use_cache and collection_name),
+        alignment_engine=alignment_engine,
+        alignments=alignments,
     )
+
+
+def _conta_punti(client: qdrant_client.QdrantClient, collection_name: str) -> int:
+    try:
+        info = client.get_collection(collection_name)
+        return int(getattr(info, "points_count", 0) or 0)
+    except Exception:
+        return -1
+
+
+
+def _annota_provenienza(
+    nodes: List[Any],
+    chunker_type: str,
+    chunker_kwargs: Dict[str, Any],
+    samples: Optional[List[Any]],
+) -> tuple[Any, Dict[int, Any]]:
+    """Aggiunge ai nodi chunker, parametri e sentence_ids tramite l'engine."""
+    from ground_truth import GroundTruthAlignmentEngine
+
+    for node in nodes:
+        node.metadata["chunker"] = chunker_type
+        node.metadata["chunker_params"] = dict(chunker_kwargs)
+        node.metadata.setdefault(
+            "document_id",
+            f"q{node.metadata.get('question_id', -1)}_d{node.metadata.get('doc_idx', 0)}",
+        )
+    if not samples:
+        return None, {}
+    engine = GroundTruthAlignmentEngine(samples)
+    by_question: Dict[int, List[Any]] = {}
+    for node in nodes:
+        by_question.setdefault(int(node.metadata.get("question_id", -1)), []).append(node)
+    alignments: Dict[int, Any] = {}
+    for question_idx, nodi in by_question.items():
+        try:
+            risultato = engine.align_index(question_idx, nodi)
+        except IndexError:
+            continue
+        alignments[question_idx] = risultato
+        per_chunk = {c.chunk_id: c for c in risultato.chunks}
+        for node in nodi:
+            chunk = per_chunk.get(str(node.metadata.get("chunk_id")))
+            if chunk is None:
+                continue
+            node.metadata["sentence_ids"] = list(chunk.sentence_ids)
+            node.metadata["document_id"] = chunk.document_id
+    return engine, alignments
+
 
 
 def costruisci_retriever(
@@ -278,6 +436,7 @@ def costruisci_retriever(
 def costruisci_postprocessors(
     reranker: Optional[str],
     top_n: int = 3,
+    device: str = "cpu",
 ) -> List[Any]:
     if reranker in (None, "none", "baseline"):
         return []
@@ -286,23 +445,35 @@ def costruisci_postprocessors(
             SentenceTransformerRerank(
                 model="cross-encoder/ms-marco-MiniLM-L-6-v2",
                 top_n=top_n,
-                device="cpu",
+                device=device,
             )
         ]
+    if reranker == "flashrank":
+        try:
+            from llama_index.postprocessor.flashrank import FlashRankRerank
+        except Exception as exc:  # pragma: no cover - dipende dall'extra
+            raise ImportError(
+                "FlashRank richiede 'llama-index-postprocessor-flashrank-rerank'. "
+                "Installalo con: uv add llama-index-postprocessor-flashrank-rerank"
+            ) from exc
+        return [FlashRankRerank(top_n=top_n)]
     if reranker == "llm":
-        return [LLMRerank(llm=Settings.llm, top_n=top_n)]
+        return [LLMRerank(llm=get_llm(), top_n=top_n)]
     raise ValueError(f"Reranker sconosciuto: {reranker}")
+
 
 
 def costruisci_query_transform(nome: Optional[str]):
     if nome in (None, "none", "baseline"):
         return None
     if nome == "hyde":
-        return HyDEQueryTransform(llm=Settings.llm, include_original=True)
+        return HyDEQueryTransform(llm=get_llm(), include_original=True)
     if nome == "rewriting":
-        return LLMQueryRewrite(Settings.llm)
+        return LLMQueryRewrite(get_llm())
     if nome == "expansion":
-        return LLMQueryExpansion(Settings.llm)
+        return LLMQueryExpansion(get_llm())
+    if nome in ("decomposition", "subquestion", "sub_question"):
+        return LLMQueryDecomposition(get_llm())
     raise ValueError(f"Query transform sconosciuto: {nome}")
 
 
@@ -313,9 +484,13 @@ def costruisci_prompt(prompting: str) -> PromptTemplate:
         return FEW_SHOT_PROMPT
     if prompting == "structured":
         return STRUCTURED_PROMPT
-    if prompting == "decomposition":
-        return DEFAULT_TEXT_QA_PROMPT
-    raise ValueError(f"Prompting sconosciuto: {prompting}")
+    if prompting == "context_formatting":
+        return CONTEXT_FORMATTING_PROMPT
+    raise ValueError(
+        f"Prompting sconosciuto: {prompting}. La decomposizione è query "
+        "processing, non prompting."
+    )
+
 
 
 def costruisci_subquestion_engine(
@@ -354,7 +529,7 @@ def costruisci_subquestion_engine(
     base_engine = RetrieverQueryEngine.from_args(
         retriever=retriever,
         node_postprocessors=postprocessors,
-        llm=Settings.llm,
+        llm=get_llm(),
         response_mode=ResponseMode.COMPACT,
     )
     tool = QueryEngineTool(
@@ -365,13 +540,13 @@ def costruisci_subquestion_engine(
         ),
     )
     synthesizer = get_response_synthesizer(
-        llm=Settings.llm,
+        llm=get_llm(),
         response_mode=ResponseMode.COMPACT,
     )
-    question_gen = LLMQuestionGenerator.from_defaults(llm=Settings.llm)
+    question_gen = LLMQuestionGenerator.from_defaults(llm=get_llm())
     return SubQuestionQueryEngine.from_defaults(
         query_engine_tools=[tool],
-        llm=Settings.llm,
+        llm=get_llm(),
         question_gen=question_gen,
         response_synthesizer=synthesizer,
         use_async=False,

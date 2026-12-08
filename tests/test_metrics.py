@@ -1,0 +1,148 @@
+"""Test delle metriche retrieval con risultati attesi noti."""
+
+import math
+
+import pytest
+
+from data import normalizza_campione
+from ground_truth import GroundTruthAlignmentEngine
+from metrics import (
+    aggrega_metriche,
+    calcola_metriche_livello,
+    deduplica_ids,
+    valuta_retrieval_campione,
+)
+
+
+def test_deduplica_preserva_ordine():
+    assert deduplica_ids(["a", "b", "a", "", "c", "b"]) == ["a", "b", "c"]
+
+
+def test_precision_recall_mrr_ndcg_map_hit():
+    r = calcola_metriche_livello(["a", "b", "c", "d"], ["a", "c"], 3, "chunk")
+    assert r.evaluable
+    assert r.metrics["precision"] == pytest.approx(2 / 3)
+    assert r.metrics["recall"] == pytest.approx(1.0)
+    assert r.metrics["mrr"] == pytest.approx(1.0)
+    idcg = 1 + 1 / math.log2(3)
+    assert r.metrics["ndcg"] == pytest.approx((1 + 1 / math.log2(4)) / idcg)
+    assert r.metrics["map"] == pytest.approx((1 + 2 / 3) / 2)
+    assert r.metrics["hit_rate"] == 1.0
+
+
+def test_ranking_with_irrelevant_first():
+    r = calcola_metriche_livello(["x", "a", "c"], ["a", "c"], 3, "chunk")
+    assert r.metrics["precision"] == pytest.approx(2 / 3)
+    assert r.metrics["recall"] == pytest.approx(1.0)
+    assert r.metrics["mrr"] == pytest.approx(0.5)
+    idcg = 1 + 1 / math.log2(3)
+    assert r.metrics["ndcg"] == pytest.approx(
+        (1 / math.log2(3) + 1 / math.log2(4)) / idcg
+    )
+    assert r.metrics["map"] == pytest.approx((1 / 2 + 2 / 3) / 2)
+
+
+def test_duplicates_do_not_count_twice():
+    r = calcola_metriche_livello(["a", "a", "b"], ["a", "b"], 2, "chunk")
+    assert r.retrieved_ids == ["a", "b"]
+    assert r.metrics["precision"] == pytest.approx(1.0)
+    assert r.metrics["recall"] == pytest.approx(1.0)
+
+
+def test_no_relevant_annotations_are_not_zero():
+    r = calcola_metriche_livello(["a"], [], 3, "chunk")
+    assert r.evaluable is False
+    assert r.reason == "no_relevant_annotations"
+    assert all(v is None for k, v in r.metrics.items() if not k.startswith("_"))
+
+
+def test_k_larger_than_retrieved_uses_fixed_denominator():
+    r = calcola_metriche_livello(["a"], ["a"], 5, "chunk")
+    assert r.metrics["precision"] == pytest.approx(1 / 5)
+    assert r.metrics["recall"] == pytest.approx(1.0)
+
+
+def _campione():
+    return normalizza_campione(
+        {
+            "id": "s1",
+            "question": "Q?",
+            "documents": ["Alpha beta. Gamma delta. Epsilon zeta."],
+            "response": "A",
+            "documents_sentences": [
+                [
+                    ["0a", "Alpha beta."],
+                    ["0b", "Gamma delta."],
+                    ["0c", "Epsilon zeta."],
+                ]
+            ],
+            "all_relevant_sentence_keys": ["0b", "0c"],
+        }
+    )
+
+
+def test_sentence_level_independent_of_chunking():
+    engine = GroundTruthAlignmentEngine([_campione()])
+    fine = engine.align(
+        "s1",
+        [
+            {"chunk_id": "c1", "question_id": "s1", "doc_idx": 0, "text": "Alpha beta."},
+            {"chunk_id": "c2", "question_id": "s1", "doc_idx": 0, "text": "Gamma delta."},
+            {"chunk_id": "c3", "question_id": "s1", "doc_idx": 0, "text": "Epsilon zeta."},
+        ],
+    )
+    coarse = engine.align(
+        "s1",
+        [
+            {
+                "chunk_id": "big1",
+                "question_id": "s1",
+                "doc_idx": 0,
+                "text": "Alpha beta. Gamma delta.",
+            },
+            {
+                "chunk_id": "big2",
+                "question_id": "s1",
+                "doc_idx": 0,
+                "text": "Epsilon zeta.",
+            },
+        ],
+    )
+    v_fine = valuta_retrieval_campione(["c1", "c2", "c3"], fine, k=3)
+    v_coarse = valuta_retrieval_campione(["big1", "big2"], coarse, k=3)
+    # Segmentazioni diverse, stessa sequenza di frasi recuperate: le metriche
+    # sentence-level coincidono.
+    assert v_fine["sentence"]["metrics"]["recall"] == 1.0
+    assert v_coarse["sentence"]["metrics"]["recall"] == 1.0
+    assert v_fine["sentence"]["metrics"]["mrr"] == v_coarse["sentence"]["metrics"]["mrr"]
+    assert v_fine["sentence"]["metrics"]["ndcg"] == v_coarse["sentence"]["metrics"]["ndcg"]
+
+
+
+def test_chunk_and_sentence_metrics_are_separate():
+    engine = GroundTruthAlignmentEngine([_campione()])
+    alignment = engine.align(
+        "s1",
+        [
+            {"chunk_id": "c1", "question_id": "s1", "doc_idx": 0, "text": "Alpha beta."},
+            {"chunk_id": "c2", "question_id": "s1", "doc_idx": 0, "text": "Gamma delta."},
+            {"chunk_id": "c3", "question_id": "s1", "doc_idx": 0, "text": "Epsilon zeta."},
+        ],
+    )
+    risultato = valuta_retrieval_campione(["c2"], alignment, k=1)
+    assert risultato["chunk"]["level"] == "chunk"
+    assert risultato["sentence"]["level"] == "sentence"
+    assert risultato["chunk"]["evaluable"]
+    assert risultato["sentence"]["evaluable"]
+
+
+def test_aggregazione_esclude_non_valutabili():
+    risultati = [
+        {"chunk": {"evaluable": True, "metrics": {"recall": 1.0}}},
+        {"chunk": {"evaluable": False, "reason": "no_gold_chunk_mapped", "metrics": {}}},
+    ]
+    agg = aggrega_metriche(risultati, "chunk")
+    assert agg["n_valutabili"] == 1
+    assert agg["n_non_valutabili"] == 1
+    assert agg["motivi_esclusione"]["no_gold_chunk_mapped"] == 1
+    assert agg["metriche"]["recall"]["mean"] == 1.0

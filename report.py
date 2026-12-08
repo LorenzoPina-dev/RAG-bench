@@ -1,6 +1,12 @@
-import glob
+"""Report e analisi statistica delle run RAG-bench."""
+
+from __future__ import annotations
+
 import json
 import os
+import random
+from statistics import mean
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 import matplotlib
 
@@ -8,87 +14,231 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from config import RESULTS_DIR
+import config
+from metrics import percentile
+from runs import RunStore
 
 
-def _riga_da_risultato(path: str) -> dict:
-    with open(path, encoding="utf-8") as handle:
-        data = json.load(handle)
-    cfg = data["config"]
-    row = {
-        "esperimento": data["esperimento"],
-        "config": cfg["nome"],
-        "chunker": cfg["chunker"],
-        "retrieval": cfg["retrieval"],
-        "top_k": cfg["top_k"],
-        "reranker": cfg["reranker"],
-        "query_transform": cfg["query_transform"],
-        "prompting": cfg["prompting"],
-        "k_effettivo": data["k_effettivo"],
-        "num_campioni": data["num_campioni"],
+def carica_run(run_id: str) -> Dict[str, Any]:
+    store = RunStore()
+    manifest = store.carica_manifest(run_id)
+    risultati = store.carica_risultati(run_id)
+    if not manifest or not risultati:
+        raise FileNotFoundError(f"Run non trovata o incompleta: {run_id}")
+    dettagli = []
+    path = os.path.join(store.percorso(run_id), "details.jsonl")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            dettagli = [json.loads(riga) for riga in fh if riga.strip()]
+    return {"manifest": manifest, "results": risultati, "details": dettagli}
+
+
+def _stat_metriche(blocco: Dict[str, Any]) -> Dict[str, Any]:
+    out = {
+        "n_valutabili": blocco.get("n_valutabili"),
+        "n_non_valutabili": blocco.get("n_non_valutabili"),
+        "motivi_esclusione": blocco.get("motivi_esclusione"),
     }
-    row.update({f"retrieval_{k}": v for k, v in data["retrieval"].items()})
-    row.update({f"ragas_{k}": v for k, v in data["ragas"].items()})
-    row.update({f"perf_{k}": v for k, v in data["performance"].items()})
-    return row
+    for nome, stat in (blocco.get("metriche") or {}).items():
+        out[f"{nome}_mean"] = stat.get("mean")
+        out[f"{nome}_std"] = stat.get("std")
+        out[f"{nome}_median"] = stat.get("median")
+    return out
 
 
-def carica_dataframe() -> pd.DataFrame:
-    path_pattern = os.path.join(RESULTS_DIR, "*.json")
-    rows = [_riga_da_risultato(path) for path in sorted(glob.glob(path_pattern))]
-    return pd.DataFrame(rows)
+def riepilogo_run(run_id: str) -> Dict[str, Any]:
+    run = carica_run(run_id)
+    risultati = run["results"]
+    riga: Dict[str, Any] = {
+        "run_id": run_id,
+        "experiment": run["manifest"].get("experiment_name"),
+        "dataset": run["manifest"].get("dataset"),
+        "dataset_subset": run["manifest"].get("dataset_subset"),
+        "split": run["manifest"].get("split"),
+        "status": run["manifest"].get("status"),
+        "config": json.dumps(risultati.get("config"), default=str),
+        "retrieval_mode": risultati.get("retrieval_mode"),
+        "k_effettivo": risultati.get("k_effettivo"),
+        "candidate_pool": risultati.get("candidate_pool"),
+        "num_campioni": risultati.get("num_campioni"),
+    }
+    for livello in ("chunk", "sentence"):
+        for chiave, valore in _stat_metriche(
+            risultati.get("retrieval", {}).get(livello, {})
+        ).items():
+            riga[f"{livello}_{chiave}"] = valore
+    for nome, valore in (risultati.get("ragas") or {}).items():
+        riga[f"ragas_{nome}"] = valore
+    riga["ragas_reason"] = risultati.get("ragas_reason")
+    for nome, valore in (risultati.get("performance") or {}).items():
+        riga[f"perf_{nome}"] = valore
+    return riga
 
 
-def genera_grafici(df: pd.DataFrame) -> None:
-    if df.empty:
+def _bootstrap_ci(
+    valori: Sequence[float],
+    n_boot: int = 2000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> Optional[Dict[str, float]]:
+    if not valori:
+        return None
+    rng = random.Random(seed)
+    medie = []
+    n = len(valori)
+    for _ in range(n_boot):
+        campione = [valori[rng.randrange(n)] for _ in range(n)]
+        medie.append(mean(campione))
+    medie.sort()
+    return {
+        "mean": mean(valori),
+        "ci_low": medie[int((alpha / 2) * n_boot)],
+        "ci_high": medie[int((1 - alpha / 2) * n_boot) - 1],
+        "n": n,
+    }
+
+
+def _valori_per_query(
+    run: Dict[str, Any], livello: str, metrica: str
+) -> Dict[str, float]:
+    out = {}
+    for riga in run["details"]:
+        blocco = (riga.get("retrieval") or {}).get(livello) or {}
+        if not blocco.get("evaluable"):
+            continue
+        valore = (blocco.get("metrics") or {}).get(metrica)
+        if isinstance(valore, (int, float)):
+            out[str(riga.get("sample_id"))] = float(valore)
+    return out
+
+
+def confronto_paired(
+    run_a: Dict[str, Any], run_b: Dict[str, Any], livello: str, metrica: str
+) -> Optional[Dict[str, float]]:
+    """Bootstrap paired sulle stesse query; None se non ci sono query comuni."""
+    a = _valori_per_query(run_a, livello, metrica)
+    b = _valori_per_query(run_b, livello, metrica)
+    comuni = sorted(set(a) & set(b))
+    if not comuni:
+        return None
+    differenze = [a[q] - b[q] for q in comuni]
+    return _bootstrap_ci(differenze)
+
+
+def confronta_run(run_ids: Sequence[str]) -> List[Dict[str, Any]]:
+    store = RunStore()
+    righe = [riepilogo_run(run_id) for run_id in run_ids]
+    df = pd.DataFrame(righe)
+    colonne = [
+        "run_id",
+        "experiment",
+        "dataset_subset",
+        "split",
+        "retrieval_mode",
+        "k_effettivo",
+        "chunk_recall_mean",
+        "sentence_recall_mean",
+        "sentence_mrr_mean",
+        "sentence_ndcg_mean",
+        "sentence_map_mean",
+    ]
+    colonne = [c for c in colonne if c in df.columns]
+    print(df[colonne].to_string(index=False))
+
+    if len(run_ids) >= 2:
+        base = carica_run(run_ids[0])
+        print(f"\nConfronti paired rispetto a {run_ids[0]}:")
+        for run_id in run_ids[1:]:
+            altro = carica_run(run_id)
+            for livello in ("chunk", "sentence"):
+                for metrica in ("recall", "ndcg", "mrr", "map"):
+                    ci = confronto_paired(base, altro, livello, metrica)
+                    if ci:
+                        print(
+                            f"  {run_id} {livello}/{metrica}: "
+                            f"delta={ci['mean']:+.4f} "
+                            f"CI95=[{ci['ci_low']:+.4f}, {ci['ci_high']:+.4f}] "
+                            f"n={ci['n']}"
+                        )
+    return righe
+
+
+def _grafico_latenze(run_id: str, details: List[Dict[str, Any]], outdir: str) -> None:
+    latenze = [
+        r.get("total_latency_s") for r in details if r.get("total_latency_s") is not None
+    ]
+    if not latenze:
         return
+    fig, ax = plt.subplots(figsize=(8, 4))
+    ax.hist(latenze, bins=min(30, max(5, len(latenze) // 2)))
+    ax.set_title(f"Latenza per query - {run_id}")
+    ax.set_xlabel("secondi")
+    ax.set_ylabel("query")
+    p50 = percentile(latenze, 50)
+    p95 = percentile(latenze, 95)
+    ax.axvline(p50, color="orange", linestyle="--", label=f"p50={p50:.2f}s")
+    ax.axvline(p95, color="red", linestyle="--", label=f"p95={p95:.2f}s")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(os.path.join(outdir, "latency.png"), dpi=150)
+    plt.close(fig)
 
-    metriche_retrieval = [
-        colonna
-        for colonna in ["retrieval_ndcg", "retrieval_mrr", "retrieval_recall", "retrieval_precision"]
-        if colonna in df.columns
-    ]
-    metriche_ragas = [
-        colonna for colonna in df.columns if colonna.startswith("ragas_")
-    ]
 
-    for esperimento, gruppo in df.groupby("esperimento"):
-        if metriche_retrieval:
-            ax = gruppo.set_index("config")[metriche_retrieval].plot.bar(
-                figsize=(12, 5), rot=30
-            )
-            ax.set_title(f"Retrieval - {esperimento}")
-            ax.set_ylabel("score")
-            plt.tight_layout()
-            plt.savefig(
-                os.path.join(RESULTS_DIR, f"{esperimento}_retrieval.png"), dpi=150
-            )
-            plt.close()
+def _grafico_metriche(riepilogo: Dict[str, Any], outdir: str) -> None:
+    coppie = []
+    for livello in ("chunk", "sentence"):
+        for metrica in ("recall", "precision", "mrr", "ndcg", "map", "hit_rate"):
+            valore = riepilogo.get(f"{livello}_{metrica}_mean")
+            if valore is not None:
+                coppie.append((f"{livello}_{metrica}", valore))
+    if not coppie:
+        return
+    nomi, valori = zip(*coppie)
+    fig, ax = plt.subplots(figsize=(12, 4))
+    ax.bar(range(len(nomi)), valori)
+    ax.set_xticks(range(len(nomi)), nomi, rotation=45, ha="right")
+    ax.set_ylabel("score")
+    ax.set_title("Metriche retrieval per livello")
+    ax.grid(axis="y", alpha=0.2)
+    fig.tight_layout()
+    fig.savefig(os.path.join(outdir, "retrieval_metrics.png"), dpi=150)
+    plt.close(fig)
 
-        if metriche_ragas:
-            ax = gruppo.set_index("config")[metriche_ragas].plot.bar(
-                figsize=(12, 5), rot=30
-            )
-            ax.set_title(f"RAGAS - {esperimento}")
-            ax.set_ylabel("score")
-            plt.tight_layout()
-            plt.savefig(
-                os.path.join(RESULTS_DIR, f"{esperimento}_ragas.png"), dpi=150
-            )
-            plt.close()
+
+def genera_report_run(run_id: str, outdir: Optional[str] = None) -> Dict[str, Any]:
+    run = carica_run(run_id)
+    outdir = outdir or os.path.join(config.RESULTS_DIR, "reports", run_id)
+    os.makedirs(outdir, exist_ok=True)
+
+    riepilogo = riepilogo_run(run_id)
+    with open(os.path.join(outdir, "riepilogo.json"), "w", encoding="utf-8") as fh:
+        json.dump(riepilogo, fh, ensure_ascii=False, indent=2, default=str)
+    with open(os.path.join(outdir, "config.json"), "w", encoding="utf-8") as fh:
+        json.dump(run["manifest"], fh, ensure_ascii=False, indent=2, default=str)
+
+    _grafico_latenze(run_id, run["details"], outdir)
+    _grafico_metriche(riepilogo, outdir)
+
+    df = pd.DataFrame([riepilogo])
+    df.to_csv(os.path.join(outdir, "riepilogo.csv"), index=False)
+    print(f"Report salvato in {outdir}")
+    return riepilogo
 
 
 def main():
-    df = carica_dataframe()
-    if df.empty:
-        print(f"Nessun risultato trovato in {RESULTS_DIR}.")
+    store = RunStore()
+    run_ids = [m["run_id"] for m in store.elenca() if m.get("status") == "completed"]
+    if not run_ids:
+        print(f"Nessuna run completata in {store.base_dir}.")
         return
-    os.makedirs(RESULTS_DIR, exist_ok=True)
-    csv_path = os.path.join(RESULTS_DIR, "riepilogo.csv")
+    righe = [riepilogo_run(run_id) for run_id in run_ids]
+    df = pd.DataFrame(righe)
+    csv_path = os.path.join(config.RESULTS_DIR, "riepilogo.csv")
+    os.makedirs(config.RESULTS_DIR, exist_ok=True)
     df.to_csv(csv_path, index=False)
-    genera_grafici(df)
     print(f"Riepilogo salvato in {csv_path}")
-    print(f"Grafici salvati in {RESULTS_DIR}")
+    for run_id in run_ids:
+        genera_report_run(run_id)
 
 
 if __name__ == "__main__":

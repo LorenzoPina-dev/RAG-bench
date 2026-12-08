@@ -1,5 +1,8 @@
+import os
 import subprocess
 import sys
+
+os.environ.setdefault("OPENSSL_CONF", "/dev/null")
 
 SCRIPTS = [
     "esperimento_0_baseline.py",
@@ -8,6 +11,7 @@ SCRIPTS = [
     "esperimento_3_reranking.py",
     "esperimento_4_query_processing.py",
     "esperimento_5_prompting.py",
+    "esperimento_6_chunking_metrics.py",
 ]
 
 
