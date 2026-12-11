@@ -303,19 +303,39 @@ def cmd_study(args) -> int:
         if args.min_chunks < 1:
             raise ValueError("--min-chunks deve essere >= 1")
         if args.only_config:
-            phases = [
+            matching_phases = [
                 phase for phase in phases
-                if args.only_config in _study_plan(dataset="techqa", chunk_sizes=chunk_sizes,
-                    k_values=k_values, phases=[phase])["phases"][phase]
-                or args.only_config in _study_plan(dataset="cuad", chunk_sizes=chunk_sizes,
-                    k_values=k_values, phases=[phase])["phases"][phase]
+                if any(
+                    args.only_config in _study_plan(
+                        dataset=dataset_name,
+                        chunk_sizes=chunk_sizes,
+                        k_values=k_values,
+                        phases=[phase],
+                    )["phases"][phase]
+                    for dataset_name in (["techqa", "cuad"] if args.dataset == "both" else [args.dataset])
+                )
             ]
+            if not matching_phases:
+                raise ValueError(f"--only-config non corrisponde a nessuna configurazione: {args.only_config}")
+            phases = matching_phases
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
 
     datasets = ["techqa", "cuad"] if args.dataset == "both" else [args.dataset]
     plans = [_study_plan(ds, chunk_sizes, k_values, phases) for ds in datasets]
+    if args.only_config:
+        for plan in plans:
+            plan["phases"] = {
+                phase: [name for name in names if name == args.only_config]
+                for phase, names in plan["phases"].items()
+            }
+            plan["phases"] = {
+                phase: names for phase, names in plan["phases"].items() if names
+            }
+            plan["planned_configurations"] = sum(
+                len(names) for names in plan["phases"].values()
+            )
     if args.plan or args.dry_run:
         for plan in plans:
             print(json.dumps(plan, ensure_ascii=False, indent=2))
@@ -338,7 +358,7 @@ def cmd_study(args) -> int:
     config.NUM_SAMPLES = args.samples
     config.RETRIEVAL_MODE = args.retrieval_mode
     config.RAGAS_ENABLED = not args.no_ragas
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
 
     for dataset_name in datasets:
         config.RAGBENCH_CONFIG = dataset_name
