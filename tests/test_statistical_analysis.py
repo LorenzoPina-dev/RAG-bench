@@ -61,3 +61,26 @@ def test_bootstrap_rejects_nonfinite_values_and_invalid_parameters():
         paired_bootstrap({"a": 0.0}, {"a": 1.0}, alpha=1.0)
     with pytest.raises(ValueError, match="n_boot"):
         paired_bootstrap({"a": 0.0}, {"a": 1.0}, n_boot=0)
+
+
+
+def test_paired_bootstrap_reports_cohen_dz_and_hedges_gz():
+    result = paired_bootstrap(
+        {"a": 0.0, "b": 0.0, "c": 0.0, "d": 0.0},
+        {"a": 1.0, "b": 2.0, "c": 3.0, "d": 4.0},
+        n_boot=200,
+        seed=3,
+    )
+    assert result["cohens_dz"] is not None
+    assert result["hedges_gz"] is not None
+    assert abs(result["hedges_gz"]) < abs(result["cohens_dz"])
+
+
+def test_cluster_bootstrap_effect_size_uses_contract_macro_deltas():
+    a = {"a1": 0.0, "b1": 0.0, "b2": 0.0, "b3": 0.0}
+    b = {"a1": 0.0, "b1": 1.0, "b2": 2.0, "b3": 3.0}
+    clusters = {"a1": "contract-a", "b1": "contract-b", "b2": "contract-b", "b3": "contract-b"}
+    result = paired_cluster_bootstrap(a, b, clusters, n_boot=200, seed=3)
+    assert result["cluster_macro_cohens_dz"] is not None
+    assert result["cluster_macro_hedges_gz"] is not None
+    assert result["task_weighted_cohens_dz"] is not None
