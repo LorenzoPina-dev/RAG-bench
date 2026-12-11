@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 import re
 import unicodedata
 from collections import Counter
@@ -327,14 +328,39 @@ def calcola_metriche_embedding(
             aligned.append((vector, sentence_ids))
         n = len(aligned)
         total_pairs = n * (n - 1) // 2
-        step = max(1, math.ceil(total_pairs / 100_000))
+        pair_sample_count = min(total_pairs, 100_000)
+        pair_sampling_seed = 42
+        # Uniform deterministic sample of pair indices. This avoids the
+        # quadratic-time walk through every pair when the vector set is large.
+        pair_indices = (
+            random.Random(pair_sampling_seed).sample(
+                range(total_pairs), pair_sample_count
+            )
+            if pair_sample_count < total_pairs
+            else list(range(total_pairs))
+        )
+
+        def pair_from_index(pair_index: int) -> tuple[int, int]:
+            low, high = 0, n - 2
+            while low < high:
+                middle = (low + high + 1) // 2
+                prefix = middle * (2 * n - middle - 1) // 2
+                if prefix <= pair_index:
+                    low = middle
+                else:
+                    high = middle - 1
+            i = low
+            prefix = i * (2 * n - i - 1) // 2
+            return i, i + 1 + (pair_index - prefix)
+
         positive, negative = [], []
-        for pair_index, (i, j) in enumerate(combinations(range(n), 2)):
-            if pair_index % step:
-                continue
+        valid_pair_count = 0
+        for pair_index in pair_indices:
+            i, j = pair_from_index(pair_index)
             score = _cosine(aligned[i][0], aligned[j][0])
             if score is None:
                 continue
+            valid_pair_count += 1
             (positive if aligned[i][1] & aligned[j][1] else negative).append(score)
         pos_n, neg_n = len(positive), len(negative)
         if positive and negative:
@@ -354,6 +380,14 @@ def calcola_metriche_embedding(
         "positive_negative_margin": margin, "mean_positive_similarity": pos_mean,
         "mean_negative_similarity": neg_mean, "n_positive_pairs": pos_n,
         "n_negative_pairs": neg_n, "positive_negative_margin_reason": margin_reason,
+        "n_total_candidate_pairs": total_pairs if nodes is not None and alignment is not None else None,
+        "n_sampled_candidate_pairs": pair_sample_count if nodes is not None and alignment is not None else None,
+        "n_valid_cosine_pairs": valid_pair_count if nodes is not None and alignment is not None else None,
+        "pair_sampling_fraction": (
+            pair_sample_count / total_pairs if nodes is not None and alignment is not None and total_pairs else None
+        ),
+        "pair_sampling_seed": pair_sampling_seed if nodes is not None and alignment is not None else None,
+        "pair_sampling_strategy": "uniform_without_replacement" if nodes is not None and alignment is not None else None,
         "similarity_scope": "gold_sentence_overlap_between_chunk_pairs",
     }
 
