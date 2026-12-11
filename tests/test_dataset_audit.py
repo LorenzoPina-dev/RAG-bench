@@ -81,3 +81,40 @@ def test_cuad_contract_overlap_is_reported_even_when_questions_differ():
     overlap = result["pairwise_overlaps"][0]
     assert overlap["task_ids"]["count"] == 0
     assert overlap["contract_ids"]["count"] == 1
+
+
+
+def test_conflicting_gold_is_not_double_counted_as_missing_gold():
+    first = techqa_pair(999, "GPT")
+    second = techqa_pair(999, "Claude")
+    first["documents_sentences"] = [[
+        ["0a", "Sentence A."], ["0b", "Sentence B."]
+    ]]
+    second["documents_sentences"] = [[
+        ["0a", "Sentence A."], ["0b", "Sentence B."]
+    ]]
+    first["all_relevant_sentence_keys"] = ["0a"]
+    second["all_relevant_sentence_keys"] = ["0b"]
+
+    audit, canonical = audit_records(
+        [first, second], dataset="techqa", split="validation"
+    )
+    summary = audit["summary"]
+    assert len(canonical) == 1
+    assert summary["conflicting_annotations"] == 1
+    assert summary["annotation_conflict_rate"] == 1.0
+    assert summary["missing_gold_tasks"] == 0
+    assert summary["missing_gold_rate"] == 0.0
+    assert summary["gold_non_evaluable_tasks"] == 1
+
+
+def test_dataset_audit_reports_annotation_rates_and_token_distributions():
+    rows = [techqa_pair(1, "GPT"), techqa_pair(2, "GPT")]
+    rows[1]["all_relevant_sentence_keys"] = []
+    audit, _ = audit_records(rows, dataset="techqa", split="validation")
+    summary = audit["summary"]
+    assert summary["missing_gold_tasks"] == 1
+    assert summary["missing_gold_rate"] == 0.5
+    assert summary["invalid_reference_rate"] == 0.0
+    assert summary["gold_token_count"] > 0
+    assert summary["distributions"]["corpus_length_tokens"]["n"] == 2
