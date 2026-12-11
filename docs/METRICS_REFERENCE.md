@@ -13,8 +13,16 @@ Let R be the unique relevant units and L_K the unique retrieved units up to K.
 | MRR | reciprocal rank of first relevant result; 0 if none | chunk/sentence |
 | MAP@K | mean precision at relevant ranks with K-limited normalization | chunk/sentence |
 | nDCG@K | binary-gain DCG / ideal DCG | chunk/sentence |
+| Retrieved Count@K | unique returned units in the visible prefix (not a quality score) | chunk/sentence |
+| First Relevant Rank | expected rank of the first relevant item in the complete ranking | chunk/sentence |
+| First Relevant Rank Bounds | minimum/maximum possible first relevant rank when items are tied | chunk/sentence |
+| First Relevant Rank@K | expected first relevant rank conditional on a relevant item occurring within K; null when the top-K hit probability is zero | chunk/sentence |
 
-Strict/inclusive variants remain separate. Sentence IDs are deduplicated.
+Strict/inclusive variants remain separate. Sentence IDs are deduplicated. When multiple
+sentences belong to the same retrieved chunk, they are treated as a tied rank group:
+reported metrics are expectations over every uniform permutation within that group,
+not values from an arbitrary sentence order. Precision uses the fixed denominator K.
+MAP@K uses the K-limited denominator min(number of relevant units, K).
 
 ## Evidence
 For each gold sentence, matched token intervals from retrieved chunks are unioned before counting.
@@ -33,6 +41,21 @@ For each gold sentence, matched token intervals from retrieved chunks are unione
 | Unique Gold Sentences@K | number of gold sentence IDs with non-zero recovery |
 
 Strict evidence accepts full sentence matches only; inclusive evidence unions full and partial intervals.
+Within each retrieved chunk, token intervals are unioned before counting contributions;
+overlap between different retrieved chunks is counted as duplicate evidence.
+
+## Chunking preservation and boundaries
+Gold Sentence Fragmentation Rate = gold sentences whose complete token span can be
+reconstructed only by combining at least two chunks / all valid gold sentences.
+It does not count a partly recovered but still incomplete sentence as successfully
+fragmented/reconstructed.
+
+Gold Boundary Break Rate = gold sentences crossed by at least one exact chunk start or
+end offset strictly inside the source sentence / valid gold sentences with exact source
+offsets. It is calculated only when every evaluated gold sentence and every chunk has an
+exact, verified source offset. Otherwise the value is null and a reason is recorded.
+This is different from fragmentation: an overlap may preserve a complete sentence in
+one chunk even when another chunk boundary also crosses it.
 
 ## Corpus coverage
 Chunk Coverage@K = unique retrieved chunk IDs / total task chunks. Token Coverage@K = unique source tokens intersected by the union of exact source-character offsets / all source-document tokens. Gold Evidence Coverage@K = unique gold tokens covered / total gold tokens. Their denominators are different. Token Coverage is only reported from exact source offsets; offset-aligned fraction is a separate diagnostic.
@@ -47,4 +70,6 @@ Fixed K uses a common result count. Fixed Context Budget retains whole ranked ch
 TechQA: paired bootstrap over task_id. CuAD: primary contract-clustered paired bootstrap, template-clustered sensitivity and crossed-cluster pigeonhole sensitivity. Crossed task weights are products of contract and template bootstrap multiplicities and require statistical review.
 
 ## RAGAS and performance
-Context Precision/Recall, Faithfulness, Answer Relevancy and Answer Correctness are judge/reference-based RAG quality metrics, not exact IR metrics. Generated dataset response is not a human gold answer. System latency and evaluation/judge latency must be separate; index build time is not query latency. GPU and token metrics depend on backend observability.
+Context Precision/Recall, Faithfulness, Answer Relevancy and Answer Correctness are judge/reference-based RAG quality metrics, not exact IR metrics. Generated dataset response is not a human gold answer. System latency and evaluation/judge latency must be separate; index build time is not query latency. GPU and token metrics depend on backend observability. Retrieval-only runs mark answer
+quality metrics as not applicable (null); an empty answer is not scored as a failed
+generation. Estimated token counts are explicitly not model-reported usage.
