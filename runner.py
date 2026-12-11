@@ -1363,6 +1363,7 @@ def valuta_su_dataset(
         candidate_pool_evaluation = None
         before_reranking_evaluation = None
         before_budget_evaluation = None
+        reranking_delta = None
         before_budget_evidence = None
         if (
             cfg.retrieval_mode in ("controlled", "per_question")
@@ -1387,12 +1388,11 @@ def valuta_su_dataset(
             before_budget_evidence = diagnostiche_evidenza(
                 alignment, pre_budget_results, source_documents=sample.documents
             )
-        if before_reranking_evaluation is not None:
-            reranking_deltas_all.append(
-                _delta_metriche_retrieval(
-                    before_reranking_evaluation, before_budget_evaluation or {}
-                )
+        if before_reranking_evaluation is not None and before_budget_evaluation is not None:
+            reranking_delta = _delta_metriche_retrieval(
+                before_reranking_evaluation, before_budget_evaluation
             )
+            reranking_deltas_all.append(reranking_delta)
         candidate_pool_evaluations.append(candidate_pool_evaluation or {})
         before_reranking_evaluations.append(before_reranking_evaluation or {})
         before_budget_evaluations.append(before_budget_evaluation or {})
@@ -1446,7 +1446,7 @@ def valuta_su_dataset(
             "retrieval_before_reranking": before_reranking_evaluation,
             "retrieval_before_context_budget": before_budget_evaluation,
             "evidence_before_context_budget": before_budget_evidence,
-            "retrieval_deltas": reranking_deltas_all[-1] if reranking_deltas_all else None,
+            "retrieval_deltas": reranking_delta,
             "candidate_ids": esito.candidate_ids,
             "evidence_diagnostics": evidence_diagnostics,
             "retrieval": valutazione,
