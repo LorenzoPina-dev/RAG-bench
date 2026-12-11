@@ -563,8 +563,11 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
     if phase == "query_processing":
         return [
             ("query_processing.query_expansion_ratio.mean", "Query Expansion Ratio"),
-            ("query_processing.number_generated_subqueries.mean", "Generated Subqueries"),
+            ("query_processing.number_generated_subqueries.mean", "Unique Generated Subqueries"),
+            ("query_processing.duplicate_subquery_rate.mean", "Duplicate Subquery Rate"),
             ("query_processing.duplicate_results_across_subqueries.mean", "Duplicate Results Across Subqueries"),
+            ("query_processing.pairwise_subquery_result_jaccard_mean.mean", "Pairwise Result Jaccard"),
+            ("query_processing.pairwise_subquery_result_overlap_mean.mean", "Pairwise Result Overlap"),
         ] + common
     if phase == "reranking":
         return [
@@ -652,6 +655,9 @@ def genera_report_fase(
         "embedding.positive_negative_margin.mean": "maximize",
         "query_processing.duplicate_results_across_subqueries.mean": "minimize",
         "query_processing.duplicate_result_rate_across_subqueries.mean": "minimize",
+        "query_processing.duplicate_subquery_rate.mean": "minimize",
+        "query_processing.pairwise_subquery_result_jaccard_mean.mean": "minimize",
+        "query_processing.pairwise_subquery_result_overlap_mean.mean": "minimize",
         "generation_metrics.token_f1.mean": "maximize",
         "generation_metrics.exact_match.mean": "maximize",
         "ragas.faithfulness": "maximize",
