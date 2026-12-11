@@ -164,7 +164,7 @@ def cmd_audit(args) -> int:
         split=args.split,
         revision=config.RAGBENCH_REVISION,
     )
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     output = Path(config.RESULTS_DIR) / args.dataset / "dataset_audit" / stamp
     json_path, md_path = write_audit_report(audit, output)
     summary = audit["summary"]
@@ -232,6 +232,10 @@ def _study_plan(dataset: str, chunk_sizes: list[int], k_values: list[int], phase
     chunking_configs = [
         f"recursive_{size}_{round(size * 0.20)}" for size in chunk_sizes
     ]
+    flashrank_enabled = os.getenv("ENABLE_FLASHRANK", "").strip().lower() in {"1", "true", "yes", "on"}
+    rerankers = ["baseline", "cross_encoder", "llm"]
+    if flashrank_enabled:
+        rerankers.append("flashrank")
     phase_configs = {
         "chunking": chunking_configs,
         "retrieval": [
@@ -241,7 +245,7 @@ def _study_plan(dataset: str, chunk_sizes: list[int], k_values: list[int], phase
         ],
         "reranking": [
             f"{strategy}_pool{profile['candidate_k']}_top{profile['rerank_top_n']}"
-            for strategy in ("baseline", "cross_encoder", "flashrank", "llm")
+            for strategy in rerankers
         ],
         "query_processing": [
             "baseline", "query_rewriting", "query_expansion", "hyde",
@@ -508,8 +512,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.getenv("RAGBENCH_DEDUP_QUESTIONS", "1").strip().lower()
         in {"1", "true", "yes", "on"},
         help=(
-            "Elimina le righe con stessa (domanda, documenti). TechQA passa da "
-            "304 righe a 152 task distinti; CuAD resta a 510."
+            "Canonicalizza i task TechQA/CuAD prima del campionamento; conserva "
+            "le varianti di risposta e segnala i conflitti nelle annotazioni."
         ),
     )
     p_run.add_argument("--dry-run", action="store_true")
