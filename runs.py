@@ -308,8 +308,8 @@ class RunStore:
         for nome, valore in (risultato.get("performance") or {}).items():
             riga[f"perf_{nome}"] = valore
         for section in (
-            "chunking", "embedding", "embedding_build_metrics",
-            "query_processing", "reranking", "generation_metrics",
+            "retrieval", "chunking", "embedding", "embedding_build_metrics",
+            "query_processing", "reranking", "generation_metrics", "ragas",
         ):
             flatten_numeric(risultato.get(section) or {}, section)
         with open(path, "w", encoding="utf-8", newline="") as fh:
