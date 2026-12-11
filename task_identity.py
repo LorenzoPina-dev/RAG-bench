@@ -90,7 +90,10 @@ def task_identity(
 ) -> dict[str, str | None]:
     """Build deterministic IDs; split is metadata, not part of task identity."""
     question = normalize_text(record.get("question"))
-    documents = sorted(normalize_documents(record.get("documents")))
+    # Keep source-document order: document indices are referenced by gold
+    # sentence IDs and provenance offsets, so sorting can merge non-equivalent
+    # tasks whose documents happen to contain the same texts in another order.
+    documents = normalize_documents(record.get("documents"))
     dataset_key = str(dataset).strip().lower()
 
     if dataset_key == "cuad":
@@ -234,6 +237,8 @@ def canonicalize_task_records(
             sentence_variants = {canonical_json(p["documents_sentences"]) for p in payloads}
             if len(sentence_variants) > 1:
                 base["documents_sentences"] = []
+                base["all_utilized_sentence_keys"] = []
+                base["unsupported_response_sentence_keys"] = []
             conflicts.append(
                 {
                     "task_id": task_id,
