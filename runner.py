@@ -300,7 +300,11 @@ def diagnostiche_evidenza(
         # removed from DCG (their redundancy is measured separately).
         gain_by_chunk = {}
         for chunk in alignment.chunks:
-            gain_intervals = []
+            # matched_intervals are sentence-local token coordinates. They
+            # must be unioned within each sentence, then summed across
+            # sentences; merging different sentences would collapse offsets
+            # that happen to start at zero.
+            chunk_gain = 0
             for sentence_id in gold_ids:
                 match = (chunk.sentence_matches.get(sentence_id) or {})
                 if not inclusive and match.get("status") != "full":
@@ -310,12 +314,13 @@ def diagnostiche_evidenza(
                     len(re.findall(r"\w+", sentence.sentence_text, re.UNICODE))
                     if sentence else 0
                 )
-                gain_intervals.extend(
+                gain_intervals = [
                     (max(0, int(a)), min(n_tokens, int(b)))
                     for a, b in (match.get("matched_intervals") or [])
                     if n_tokens and int(b) > int(a)
-                )
-            gain_by_chunk[chunk.chunk_id] = covered(gain_intervals)
+                ]
+                chunk_gain += min(covered(gain_intervals), n_tokens)
+            gain_by_chunk[chunk.chunk_id] = chunk_gain
         gains = [gain_by_chunk.get(item.chunk_id, 0) for item in retrieved]
         dcg = sum(gain / math.log2(rank + 1) for rank, gain in enumerate(gains, 1))
         ideal_gains = sorted(gain_by_chunk.values(), reverse=True)[:len(retrieved)]
