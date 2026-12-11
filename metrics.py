@@ -352,32 +352,24 @@ def calcola_con_ir_measures(
         relevant = set(deduplica_ids(relevant_ids))
         qrels = {"q": {rid: 1 for rid in relevant}}
         run = {f"q": {rid: float(len(retrieved) - i) for i, rid in enumerate(retrieved)}}
-        misure = [
-            Precision @ k,
-            Recall @ k,
-            RR @ k,
-            nDCG @ k,
-            AP @ k,
-            HitRate @ k,
-        ]
-        risultati = ir_measures.calc_aggregate(misure, qrels, run)
-        mapping = {
-            "precision": "Precision",
-            "recall": "Recall",
-            "mrr": "RR",
-            "ndcg": "nDCG",
-            "map": "AP",
-            "hit_rate": "HitRate",
+        # Keep the measure objects as dictionary keys. Their printable
+        # names are abbreviated by ir-measures (e.g. P@K, R@K, AP@K), so
+        # matching by the Python class name silently returned None for several
+        # metrics even when calc_aggregate had computed them.
+        misure = {
+            "precision": Precision @ k,
+            "recall": Recall @ k,
+            "mrr": RR @ k,
+            "ndcg": nDCG @ k,
+            "map": AP @ k,
+            "hit_rate": HitRate @ k,
         }
-        out = {}
-        for chiave, nome in mapping.items():
-            valore = None
-            for metrica, v in risultati.items():
-                if str(metrica).lower().startswith(nome.lower()):
-                    valore = float(v)
-                    break
-            out[chiave] = valore
-        return out
+        risultati = ir_measures.calc_aggregate(list(misure.values()), qrels, run)
+        return {
+            nome: float(risultati[metrica])
+            for nome, metrica in misure.items()
+            if metrica in risultati
+        }
     except Exception:
         return None
 
