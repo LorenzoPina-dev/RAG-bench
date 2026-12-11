@@ -576,14 +576,25 @@ def calcola_metriche_generazione(
     """Exact match and multiset token P/R/F1 against verified reference only."""
     answer_text, reference = str(answer or ""), str(verified_reference or "")
     pred, gold = _words(answer_text), _words(reference)
-    has_reference = bool(reference.strip())
+    reference_available = bool(reference.strip())
+    has_reference = reference_available and bool(gold)
+    reference_reason = (
+        None if has_reference
+        else (
+            "verified_reference_answer_unavailable"
+            if not reference_available
+            else "verified_reference_has_no_word_tokens"
+        )
+    )
     result = {
-        "reference_available": has_reference, "answer_empty": not bool(answer_text.strip()),
+        "reference_available": reference_available,
+        "reference_has_word_tokens": bool(gold) if reference_available else None,
+        "answer_empty": not bool(answer_text.strip()),
         "answer_token_count": len(pred), "reference_token_count": len(gold) if has_reference else None,
         "answer_reference_length_ratio": len(pred) / len(gold) if has_reference and gold else None,
         "exact_match": None, "token_precision": None, "token_recall": None, "token_f1": None,
         "token_jaccard": None,
-        "generation_metrics_reason": None if has_reference else "verified_reference_answer_unavailable",
+        "generation_metrics_reason": reference_reason,
         "structured_output_expected": bool(structured_output), "structured_output_valid_json": None,
     }
     if has_reference:
