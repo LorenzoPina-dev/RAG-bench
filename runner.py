@@ -956,10 +956,19 @@ def valuta_su_dataset(
         "evidence_complete_recall_at_k",
         "gold_sentence_recovery_rate_at_k",
         "evidence_mrr",
+        "first_relevant_evidence_rank",
+        "first_complete_evidence_rank",
+        "evidence_fragmentation_mean_chunks",
+        "evidence_fragmentation_mean_chunks_to_complete",
         "duplicate_evidence_rate",
+        "unique_gold_sentences_at_k",
+        "n_gold_evidences",
         "chunk_coverage_at_k",
         "token_coverage_at_k",
-        "evidence_fragmentation_mean_chunks",
+        "offset_aligned_chunk_fraction",
+        "retrieved_token_count",
+        "source_tokens_total",
+        "source_tokens_covered",
     )
     evidence_aggregate = {}
     for metric_name in evidence_metric_names:
@@ -971,6 +980,35 @@ def valuta_su_dataset(
         evidence_aggregate[metric_name] = {
             "n": len(values),
             "mean": sum(values) / len(values) if values else None,
+        }
+
+    # Micro aggregation pools evidence tokens/sentences before division;
+    # it is intentionally distinct from the macro mean across tasks above.
+    for policy in ("strict", "inclusive"):
+        evidence_rows = [
+            detail
+            for item in evidence_diagnostics_all
+            for detail in (
+                (item.get(f"gold_evidence_{policy}") or {}).get("gold_evidence_details") or []
+            )
+            if isinstance(detail.get("gold_tokens"), (int, float))
+        ]
+        gold_tokens_total = sum(int(row["gold_tokens"]) for row in evidence_rows)
+        covered_tokens_total = sum(int(row.get("retrieved_gold_tokens") or 0) for row in evidence_rows)
+        valid_evidence_count = len(evidence_rows)
+        complete_count = sum(bool(row.get("complete")) for row in evidence_rows)
+        recovered_count = sum(int(row.get("retrieved_gold_tokens") or 0) > 0 for row in evidence_rows)
+        evidence_aggregate[f"micro_{policy}_gold_token_coverage"] = {
+            "n": valid_evidence_count,
+            "mean": covered_tokens_total / gold_tokens_total if gold_tokens_total else None,
+        }
+        evidence_aggregate[f"micro_{policy}_complete_recall"] = {
+            "n": valid_evidence_count,
+            "mean": complete_count / valid_evidence_count if valid_evidence_count else None,
+        }
+        evidence_aggregate[f"micro_{policy}_sentence_recovery_rate"] = {
+            "n": valid_evidence_count,
+            "mean": recovered_count / valid_evidence_count if valid_evidence_count else None,
         }
     retrieval_aggregato = {
         "evidence": evidence_aggregate,
