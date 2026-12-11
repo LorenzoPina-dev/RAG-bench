@@ -577,8 +577,9 @@ def calcola_metriche_reranking(
     """Compare initial and final ranking on the *same* candidate pool.
 
     Unselected candidates are appended in their original relative order, so
-    both correlations compare complete permutations and baseline top-k keeps
-    correlation 1.0 when no reordering happened.
+    rank correlations are computed only over candidates present in both lists.
+    Dropped candidates have no observed reranker rank and are never assigned
+    an invented bottom rank. Top-k set overlap is reported separately.
     """
     if k < 1:
         raise ValueError("K deve essere >= 1")
@@ -595,8 +596,14 @@ def calcola_metriche_reranking(
         "selected_outside_candidate_pool_count": len(outside),
         "reranker_pool_integrity": not outside,
         "retained_candidate_fraction": len(valid) / n if n else None, "top_k": k,
-        "top_k_jaccard": None, "kendall_tau_b_full_candidate_pool": None,
-        "spearman_rank_correlation_full_candidate_pool": None,
+        "top_k_jaccard": None,
+        "top_k_overlap_count": None,
+        "top_k_retention_precision": None,
+        "top_k_retention_recall": None,
+        "kendall_tau_b_retained_candidates": None,
+        "spearman_rank_correlation_retained_candidates": None,
+        "n_common_candidates": len(valid),
+        "rank_correlation_scope": "intersection_of_initial_and_reranked_candidate_sets",
         "mean_absolute_rank_displacement_retained": None, "reranking_reason": None,
     }
     if not n:
@@ -608,15 +615,26 @@ def calcola_metriche_reranking(
     base_top, new_top = set(candidates[:k]), set(valid[:k])
     union = base_top | new_top
     result["top_k_jaccard"] = len(base_top & new_top) / len(union) if union else 1.0
-    selected_set = set(valid)
-    final_order = valid + [x for x in candidates if x not in selected_set]
     initial_rank = {x: i + 1 for i, x in enumerate(candidates)}
-    final_rank = {x: i + 1 for i, x in enumerate(final_order)}
-    initial = [initial_rank[x] for x in candidates]
-    final = [final_rank[x] for x in candidates]
-    result["kendall_tau_b_full_candidate_pool"] = _kendall_tau_b(initial, final)
-    result["spearman_rank_correlation_full_candidate_pool"] = _spearman(initial, final)
-    result["mean_absolute_rank_displacement_retained"] = mean(abs(initial_rank[x] - final_rank[x]) for x in valid) if valid else None
+    retained_initial_ranks = [initial_rank[x] for x in valid]
+    retained_reranked_ranks = list(range(1, len(valid) + 1))
+    result["top_k_overlap_count"] = len(base_top & new_top)
+    result["top_k_retention_precision"] = (
+        len(base_top & new_top) / len(new_top) if new_top else None
+    )
+    result["top_k_retention_recall"] = (
+        len(base_top & new_top) / len(base_top) if base_top else None
+    )
+    result["kendall_tau_b_retained_candidates"] = _kendall_tau_b(
+        retained_initial_ranks, retained_reranked_ranks
+    )
+    result["spearman_rank_correlation_retained_candidates"] = _spearman(
+        retained_initial_ranks, retained_reranked_ranks
+    )
+    result["mean_absolute_rank_displacement_retained"] = (
+        mean(abs(initial_rank[x] - rank) for rank, x in enumerate(valid, 1))
+        if valid else None
+    )
     return result
 
 
