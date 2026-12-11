@@ -142,6 +142,13 @@ def test_end_to_end_run_and_report(tmp_path, monkeypatch):
     for nome in ("manifest.json", "results.json", "details.jsonl", "metrics.csv"):
         assert os.path.exists(os.path.join(directory, nome))
 
+    with open(os.path.join(directory, "metrics.csv"), encoding="utf-8") as fh:
+        colonne = fh.readline().strip().split(",")
+    assert "chunk_strict_recall_mean" in colonne
+    assert "chunk_inclusive_recall_mean" in colonne
+    assert "sentence_strict_recall_mean" in colonne
+    assert "sentence_inclusive_recall_mean" in colonne
+
     manifest = store.carica_manifest(run_id)
     assert manifest["status"] == "completed"
     assert manifest["config_hash"]
@@ -171,7 +178,7 @@ def test_resume_trova_la_run_completata(tmp_path, monkeypatch):
     from runner import config_dict_run
 
     cfg = ConfigEsperimento(nome="integration_resume", top_k=3, candidate_k=3)
-    config_dict = config_dict_run(cfg)
+    config_dict = config_dict_run(cfg, num_samples=len(samples))
 
     primo = valuta_su_dataset(
         FakePipeline(nodes, samples, cfg),

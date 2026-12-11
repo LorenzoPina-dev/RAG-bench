@@ -14,12 +14,16 @@ def _bool_env(name: str, default: bool) -> bool:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
-
+ENABLE_FLASHRANK = _bool_env(
+    "ENABLE_FLASHRANK",
+    False,
+)
 # Runtime / models
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen3.5:9b")
 LLM_BASE_URL = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "600"))
 LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0"))
+LLM_CONTEXT_WINDOW = int(os.getenv("LLM_CONTEXT_WINDOW", "8192"))
 LLM_THINKING = _bool_env("LLM_THINKING", False)
 
 EMBED_MODEL = os.getenv("EMBED_MODEL", "BAAI/bge-small-en-v1.5")
@@ -32,25 +36,18 @@ QDRANT_PATH = os.getenv("QDRANT_PATH")  # local persistent path
 
 # Dataset
 RAGBENCH_DATASET_ID = os.getenv("RAGBENCH_DATASET_ID", "galileo-ai/ragbench")
-RAGBENCH_CONFIG = os.getenv("RAGBENCH_CONFIG", "covidqa")
+RAGBENCH_CONFIG = os.getenv("RAGBENCH_CONFIG", "techqa")
 RAGBENCH_SPLIT = os.getenv("RAGBENCH_SPLIT", "validation")
+RAGBENCH_REVISION = os.getenv(
+    "RAGBENCH_REVISION", "97808f3e5fd16ede40bbff6c2949af8139b2eb7b"
+)
 NUM_SAMPLES = int(os.getenv("NUM_SAMPLES", "20"))
 RANDOM_SEED = int(os.getenv("RANDOM_SEED", "42"))
 SAMPLING_STRATEGY = os.getenv("SAMPLING_STRATEGY", "seeded")  # seeded|first|all
 
 ALL_RAGBENCH_CONFIGS = [
-    "covidqa",
-    "cuad",
-    "delucionqa",
-    "emanual",
-    "expertqa",
-    "finqa",
-    "hagrid",
-    "hotpotqa",
-    "msmarco",
-    "pubmedqa",
-    "tatqa",
     "techqa",
+    "cuad",
 ]
 RAGBENCH_CONFIGS = [
     nome.strip()
@@ -60,6 +57,7 @@ RAGBENCH_CONFIGS = [
 
 # RAGAS
 RAGAS_ENABLED = _bool_env("RAGAS_ENABLED", True)
+RAGAS_LLM_MODEL = os.getenv("RAGAS_LLM_MODEL", "qwen3.5:4b")
 RAGAS_BATCH_SIZE = int(os.getenv("RAGAS_BATCH_SIZE", "4"))
 RAGAS_MAX_TOKENS = int(os.getenv("RAGAS_MAX_TOKENS", "4096"))
 RAGAS_TEMPERATURE = float(os.getenv("RAGAS_TEMPERATURE", "0"))
@@ -90,8 +88,26 @@ DATASET_DEFAULTS = {
     "semantic_threshold": 85,
 }
 
+# Override del chunker per le fasi successive alla gridsearch di chunking.
+# Vuoto = usa il profilo del subset. Es. RAGBENCH_CHUNKER=recursive
+# RAGBENCH_CHUNK_SIZE=256 RAGBENCH_CHUNK_OVERLAP=51.
+RAGBENCH_CHUNKER = os.getenv("RAGBENCH_CHUNKER", "").strip().lower()
+RAGBENCH_CHUNK_SIZE = int(os.getenv("RAGBENCH_CHUNK_SIZE", "0") or 0)
+_overlap_env = os.getenv("RAGBENCH_CHUNK_OVERLAP")
+RAGBENCH_CHUNK_OVERLAP = int(_overlap_env) if _overlap_env else None
+# K e pool del top config, iniettati dopo la selezione del chunker vincente.
+RAGBENCH_TOP_K = int(os.getenv("RAGBENCH_TOP_K", "0") or 0)
+RAGBENCH_POOL = int(os.getenv("RAGBENCH_POOL", "0") or 0)
+
+# Deduplica righe con stessa (domanda, documenti) prima del campionamento.
+# TechQA ripete ogni domanda con due generatori: senza dedup il retrieval
+# valuta 304 righe per 152 task distinti.
+RAGBENCH_DEDUP_QUESTIONS = os.getenv(
+    "RAGBENCH_DEDUP_QUESTIONS", "0"
+).strip().lower() in {"1", "true", "yes", "on"}
+
 # Retrieval mode
-RETRIEVAL_MODE = os.getenv("RETRIEVAL_MODE", "controlled")  # controlled|global
+RETRIEVAL_MODE = os.getenv("RETRIEVAL_MODE", "controlled")  # controlled|per_question|global
 
 # Reproducibility
 SAVE_FORMAT = os.getenv("SAVE_FORMAT", "json")  # json|jsonl

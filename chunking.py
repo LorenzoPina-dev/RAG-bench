@@ -26,7 +26,7 @@ from llama_index.core.node_parser import (
     TokenTextSplitter,
     get_leaf_nodes,
 )
-from llama_index.core.schema import BaseNode
+from llama_index.core.schema import BaseNode, TextNode
 from llama_index.core.utils import get_tokenizer as _get_tokenizer
 
 from config import DATASET_DEFAULTS, EMBED_MODEL
@@ -220,7 +220,37 @@ class _HierarchicalLeafChunker:
             documents, show_progress=show_progress, **kwargs
         )
         return get_leaf_nodes(all_nodes)
-
+class _SentenceOnlyChunker:
+    def get_nodes_from_documents(
+        self,
+        documents,
+        show_progress: bool = False,
+        **kwargs,
+    ):
+        nodes = []
+        for document in documents:
+            text = getattr(
+                document,
+                "text",
+                None
+            ) or document.get_content()
+            sentences = split_frasi(text)
+            for idx, sentence in enumerate(sentences):
+                sentence = sentence.strip()
+                if not sentence:
+                    continue
+                metadata = dict(
+                    getattr(document, "metadata", {}) or {}
+                )
+                metadata["sentence_index"] = idx
+                metadata["chunking_strategy"] = "sentence"
+                nodes.append(
+                    TextNode(
+                        text=sentence,
+                        metadata=metadata,
+                    )
+                )
+        return nodes
 
 # ============================================================
 # Factory
@@ -258,6 +288,8 @@ def crea_splitter(
             chunking_tokenizer_fn=split_frasi,
         )
     if chunker_type == "sentence":
+        return _SentenceOnlyChunker()
+    if chunker_type == "sentence_window":
         return _SentenceWindowChunker.from_defaults(
             window_size=kwargs.get("sentence_window", 1),
             sentence_splitter=split_frasi,
@@ -277,9 +309,14 @@ def crea_splitter(
             max_chunk_size=kwargs.get("max_chunk_size"),
         )
     if chunker_type == "hierarchical":
+        sizes = kwargs.get("chunk_sizes", [2048, 512, 128])
+        overlap = kwargs.get("chunk_overlap")
+        if overlap is None:
+            # default proporzionale alla foglia: evita esplosione chunk
+            overlap = max(20, min(sizes) // 4)
         parser = HierarchicalNodeParser.from_defaults(
-            chunk_sizes=kwargs.get("chunk_sizes", [2048, 512, 128]),
-            chunk_overlap=chunk_overlap,
+            chunk_sizes=sizes,
+            chunk_overlap=overlap,
         )
         return _HierarchicalLeafChunker(parser)
     raise ValueError(f"Chunker sconosciuto: {chunker_type}")

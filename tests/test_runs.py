@@ -73,9 +73,13 @@ def test_manifest_contiene_metadati_di_riproducibilita(tmp_path):
         "chunker",
         "retriever",
         "config_hash",
+        "git_dirty",
+        "source_fingerprint",
         "status",
     ):
         assert campo in manifest
+    assert isinstance(manifest["git_dirty"], bool)
+    assert len(manifest["source_fingerprint"]) == 64
 
 
 def test_cli_datasets_non_richiede_rete(capsys):
@@ -83,8 +87,8 @@ def test_cli_datasets_non_richiede_rete(capsys):
 
     assert main(["datasets"]) == 0
     out = capsys.readouterr().out
-    assert "covidqa" in out
     assert "techqa" in out
+    assert "cuad" in out
 
 
 def test_cli_run_config_non_valida_fallisce_prima_del_download():
@@ -96,16 +100,26 @@ def test_cli_run_config_non_valida_fallisce_prima_del_download():
 def test_confronto_paired_stesse_query():
     from report import confronto_paired
 
+    manifest = {
+        "dataset": "galileo-ai/ragbench",
+        "dataset_subset": "synthetic",
+        "split": "validation",
+        "sampling_seed": 42,
+        "num_samples": 2,
+        "config": {"dataset_revision": None, "sampling_strategy": "seeded"},
+    }
     run_a = {
+        "manifest": manifest,
         "details": [
-            {"sample_id": "a", "retrieval": {"sentence": {"evaluable": True, "metrics": {"recall": 1.0}}}},
-            {"sample_id": "b", "retrieval": {"sentence": {"evaluable": True, "metrics": {"recall": 0.0}}}},
+            {"question_id": "q1", "sample_id": "shared-doc", "retrieval": {"sentence": {"evaluable": True, "metrics": {"recall": 1.0}}}},
+            {"question_id": "q2", "sample_id": "shared-doc", "retrieval": {"sentence": {"evaluable": True, "metrics": {"recall": 0.0}}}},
         ]
     }
     run_b = {
+        "manifest": manifest,
         "details": [
-            {"sample_id": "a", "retrieval": {"sentence": {"evaluable": True, "metrics": {"recall": 0.0}}}},
-            {"sample_id": "b", "retrieval": {"sentence": {"evaluable": True, "metrics": {"recall": 0.0}}}},
+            {"question_id": "q1", "sample_id": "shared-doc", "retrieval": {"sentence": {"evaluable": True, "metrics": {"recall": 0.0}}}},
+            {"question_id": "q2", "sample_id": "shared-doc", "retrieval": {"sentence": {"evaluable": True, "metrics": {"recall": 0.0}}}},
         ]
     }
     ci = confronto_paired(run_a, run_b, "sentence", "recall")

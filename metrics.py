@@ -17,7 +17,7 @@ import math
 import os
 import time
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from llama_index.core.schema import NodeWithScore
 
@@ -43,8 +43,7 @@ def estrai_retrieved_ids(nodes: Sequence[NodeWithScore], deduplica: bool = True)
     ids = []
     for node in nodes:
         metadata = getattr(getattr(node, "node", None), "metadata", {}) or {}
-        chunk_id = metadata.get("chunk_id")
-        if chunk_id:
+        if chunk_id := metadata.get("chunk_id"):
             ids.append(str(chunk_id))
         else:
             ids.append(str(metadata.get("doc_id", "")))
@@ -95,11 +94,23 @@ def _vuote(reason: Optional[str]) -> Dict[str, Optional[float]]:
     return {nome: None for nome in NOMI_METRICHE} | {"_reason": reason}
 
 
-def _precision_at_k(retrieved: List[str], relevant: set[str], k: int) -> float:
-    retrieved_k = retrieved[:k]
+def _precision_at_k(
+    retrieved: List[str],
+    relevant: set[str],
+    k: int,
+    n_available: Optional[int] = None,
+) -> float:
+    """Precision@K con K effettivo = min(K, unità disponibili nel corpus).
+
+    Se il corpus della domanda ha meno di K unità (es. 4 chunk con K=5) il
+    massimo ottenibile con il K nominale sarebbe n/K < 1: si divide invece
+    per il numero di unità che il retriever poteva davvero restituire.
+    """
     if k <= 0:
         return 0.0
-    return sum(1 for rid in retrieved_k if rid in relevant) / k
+    k_eff = k if not n_available else min(k, int(n_available))
+    retrieved_k = retrieved[:k_eff]
+    return sum(1 for rid in retrieved_k if rid in relevant) / max(k_eff, 1)
 
 
 def _recall_at_k(retrieved: List[str], relevant: set[str], k: int) -> float:
@@ -110,10 +121,14 @@ def _recall_at_k(retrieved: List[str], relevant: set[str], k: int) -> float:
 
 
 def _mrr(retrieved: List[str], relevant: set[str]) -> float:
-    for rank, rid in enumerate(retrieved, 1):
-        if rid in relevant:
-            return 1.0 / rank
-    return 0.0
+    return next(
+        (
+            1.0 / rank
+            for rank, rid in enumerate(retrieved, 1)
+            if rid in relevant
+        ),
+        0.0,
+    )
 
 
 def _ndcg_at_k(retrieved: List[str], relevant: set[str], k: int) -> float:
@@ -170,9 +185,9 @@ def calcola_metriche_livello(
         )
 
     metrics = {
-        "precision": _precision_at_k(retrieved, relevant, k),
+        "precision": _precision_at_k(retrieved, relevant, k, n_available),
         "recall": _recall_at_k(retrieved, relevant, k),
-        "mrr": _mrr(retrieved, relevant),
+        "mrr": _mrr(retrieved[:k], relevant),
         "ndcg": _ndcg_at_k(retrieved, relevant, k),
         "map": _average_precision_at_k(retrieved, relevant, k),
         "hit_rate": _hit_rate_at_k(retrieved, relevant, k),
@@ -277,44 +292,70 @@ def valuta_retrieval_campione(
     restituiti separatamente e non vanno mediati insieme.
     """
     retrieved_chunks = deduplica_ids(retrieved_chunk_ids)
-
-    # Chunk-level: un chunk è gold se contiene almeno una frase gold completa.
-    gold_chunks = alignment.gold_chunk_ids
-    chunk_metrics = calcola_metriche_livello(
-        retrieved_chunks,
-        gold_chunks,
-        k,
-        level="chunk",
-        n_available=len(alignment.chunks),
-    )
-    if not gold_chunks and alignment.gold_sentence_ids:
-        chunk_metrics.evaluable = False
-        chunk_metrics.reason = "no_gold_chunk_mapped"
-        chunk_metrics.metrics = _vuote("no_gold_chunk_mapped")
-
-    # Sentence-level: valuta tutte le frasi estratte dai top-k chunk recuperati.
     retrieved_chunks_k = retrieved_chunks[:k] if k > 0 else retrieved_chunks
-    retrieved_sentences = alignment.sentence_ranking(retrieved_chunks_k)
-    sentence_k = len(retrieved_sentences) if retrieved_sentences else k
-    sentence_metrics = calcola_metriche_livello(
-        retrieved_sentences,
-        alignment.gold_sentence_ids,
-        sentence_k,
-        level="sentence",
-        n_available=len(alignment.sentence_records),
+
+    def _eval_chunk(gold_chunks: List[str], level: str) -> Dict[str, Any]:
+        m = calcola_metriche_livello(
+            retrieved_chunks,
+            gold_chunks,
+            k,
+            level=level,
+            n_available=len(alignment.chunks),
+        )
+        if not gold_chunks and alignment.gold_sentence_ids:
+            m.evaluable = False
+            m.reason = "no_gold_chunk_mapped"
+            m.metrics = _vuote("no_gold_chunk_mapped")
+        return m.as_dict()
+
+    def _eval_sentence(retrieved_sentences: List[str], level: str) -> Dict[str, Any]:
+        sentence_k = len(retrieved_sentences) if retrieved_sentences else k
+        m = calcola_metriche_livello(
+            retrieved_sentences,
+            alignment.gold_sentence_ids,
+            sentence_k,
+            level=level,
+            n_available=len(alignment.sentence_records),
+        )
+        if not alignment.evaluable:
+            m.evaluable = False
+            m.reason = alignment.reason or "gold_alignment_not_evaluable"
+            m.metrics = _vuote(m.reason)
+        return m.as_dict()
+
+    strict_chunk = _eval_chunk(alignment.gold_chunk_ids_strict, "chunk_strict")
+    inclusive_chunk = _eval_chunk(alignment.gold_chunk_ids_inclusive, "chunk_inclusive")
+    strict_sentence = _eval_sentence(
+        alignment.sentence_ranking_strict(retrieved_chunks_k), "sentence_strict"
     )
-    if alignment.gold_sentence_ids and not alignment.sentence_to_chunks:
-        sentence_metrics.evaluable = False
-        sentence_metrics.reason = "no_gold_sentence_mapped"
-        sentence_metrics.metrics = _vuote("no_gold_sentence_mapped")
+    inclusive_sentence = _eval_sentence(
+        alignment.sentence_ranking_inclusive(retrieved_chunks_k), "sentence_inclusive"
+    )
+    # Compatibilità: chiavi storiche = strict, con level storico.
+    chunk_compat = dict(strict_chunk, level="chunk")
+    sentence_compat = dict(strict_sentence, level="sentence")
 
     return {
-        "chunk": chunk_metrics.as_dict(),
-        "sentence": sentence_metrics.as_dict(),
+        "chunk": chunk_compat,
+        "sentence": sentence_compat,
+        "chunk_strict": strict_chunk,
+        "chunk_inclusive": inclusive_chunk,
+        "sentence_strict": strict_sentence,
+        "sentence_inclusive": inclusive_sentence,
         "gold_sentence_coverage": alignment.gold_sentence_coverage,
+        "sentence_evaluation_policy":
+            "all_unique_sentences_inside_top_k_chunks",
+        "sentence_evaluation_k":
+            len(
+                alignment.sentence_ranking_strict(
+                    retrieved_chunks_k
+                )
+            ),
         "mapping_evaluable": alignment.evaluable,
         "mapping_reason": alignment.reason,
-        "n_gold_chunks": len(gold_chunks),
+        "n_gold_chunks": len(alignment.gold_chunk_ids_strict),
+        "n_gold_chunks_strict": len(alignment.gold_chunk_ids_strict),
+        "n_gold_chunks_inclusive": len(alignment.gold_chunk_ids_inclusive),
         "n_gold_sentences": len(alignment.gold_sentence_ids),
         "n_unmapped_gold_sentences": len(alignment.unmapped_gold_sentence_ids),
     }
@@ -331,6 +372,9 @@ def aggrega_metriche(risultati: Sequence[Dict[str, Any]], level: str) -> Dict[st
     motivi: Dict[str, int] = {}
     for risultato in risultati:
         blocco = risultato.get(level) or {}
+        # compat: risultati vecchi possono avere solo chunk/sentence strict
+        if not blocco and level in {"chunk_strict", "sentence_strict"}:
+            blocco = risultato.get(level.split("_")[0]) or {}
         if not blocco.get("evaluable"):
             motivo = blocco.get("reason") or "not_evaluable"
             motivi[motivo] = motivi.get(motivo, 0) + 1
@@ -391,20 +435,36 @@ def costruisci_campioni_ragas(
     return EvaluationDataset(samples=samples)
 
 
-def _converti_risultato_ragas(risultato) -> Dict[str, Optional[float]]:
+def _converti_risultato_ragas(risultato):
     scores = getattr(risultato, "scores", None)
     if not scores:
-        return {}
-    metriche = scores[0].keys()
-    risultato_medio: Dict[str, Optional[float]] = {}
-    for nome in metriche:
-        valori = []
-        for sample in scores:
-            valore = sample.get(nome)
-            if isinstance(valore, (int, float)) and not math.isnan(float(valore)):
-                valori.append(float(valore))
-        risultato_medio[nome] = sum(valori) / len(valori) if valori else None
-    return risultato_medio
+        return {}, []
+    per_sample = []
+    for row in scores:
+        converted = {
+            nome: float(valore) if isinstance(valore, (int, float)) else None
+            for nome, valore in row.items()
+        }
+        per_sample.append(converted)
+    nomi_metriche = (
+        per_sample[0].keys()
+        if per_sample
+        else []
+    )
+    medie = {}
+    for nome in nomi_metriche:
+        valori = [
+            row[nome]
+            for row in per_sample
+            if row.get(nome) is not None
+            and not math.isnan(row[nome])
+        ]
+        medie[nome] = (
+            sum(valori) / len(valori)
+            if valori
+            else None
+        )
+    return medie, per_sample
 
 
 def costruisci_llm_ragas():
@@ -418,7 +478,7 @@ def costruisci_llm_ragas():
         base_url = f"{base_url}/v1"
     client = OpenAI(base_url=base_url, api_key="ollama")
     return llm_factory(
-        config.LLM_MODEL,
+        config.RAGAS_LLM_MODEL,
         provider="openai",
         client=client,
         mode=Mode.JSON,
@@ -435,7 +495,10 @@ def valuta_con_ragas(
     metriche: Optional[List] = None,
     batch_size: int = 4,
     raise_exceptions: bool = False,
-) -> Dict[str, Optional[float]]:
+) -> Tuple[
+    Dict[str, Optional[float]],
+    List[Dict[str, Optional[float]]]
+]:
     import warnings
 
     from ragas import evaluate
@@ -458,13 +521,26 @@ def valuta_con_ragas(
 
         embeddings = get_embed_model()
     llm = llm or costruisci_llm_ragas()
-    metriche = metriche or [
-        context_precision,
-        context_recall,
-        faithfulness,
-        answer_relevancy,
-        answer_correctness,
-    ]
+    campioni = getattr(dataset, "samples", [])
+
+    has_verified_references = (
+        bool(campioni)
+        and all(
+            getattr(sample, "reference", None)
+            for sample in campioni
+        )
+    )
+    if metriche is None:
+        metriche = [
+            faithfulness,
+            answer_relevancy,
+        ]
+        if has_verified_references:
+            metriche.extend([
+                context_precision,
+                context_recall,
+                answer_correctness,
+            ])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         risultato = evaluate(
@@ -488,7 +564,10 @@ def calcola_metriche_ragas(
     embeddings=None,
     metriche: Optional[List] = None,
     batch_size: int = 4,
-) -> Dict[str, Optional[float]]:
+) -> Tuple[
+    Dict[str, Optional[float]],
+    List[Dict[str, Optional[float]]]
+]:
     dataset = costruisci_campioni_ragas(domande, risposte, contesti, riferimenti)
     return valuta_con_ragas(
         dataset,
@@ -498,6 +577,46 @@ def calcola_metriche_ragas(
         batch_size=batch_size,
     )
 
+def calcola_trace_sentence_proxy(
+    all_sentence_ids,
+    relevant_sentence_ids,
+    utilized_sentence_ids,
+):
+    """
+    Calcola una versione sentence-level delle metriche TRACe.
+
+    ATTENZIONE:
+    Sono proxy basati sul numero di frasi, non una replica esatta
+    delle metriche TRACe originali basate sulla lunghezza degli span.
+    """
+
+    D = set(all_sentence_ids)
+    R = set(relevant_sentence_ids) & D
+    U = set(utilized_sentence_ids) & D
+
+    relevance = (
+        len(R) / len(D)
+        if D else None
+    )
+
+    utilization = (
+        len(U) / len(D)
+        if D else None
+    )
+
+    completeness = (
+        len(R & U) / len(R)
+        if R else None
+    )
+
+    return {
+        "relevance_sentence_proxy": relevance,
+        "utilization_sentence_proxy": utilization,
+        "completeness_sentence_proxy": completeness,
+        "n_context_sentences": len(D),
+        "n_relevant_sentences": len(R),
+        "n_utilized_sentences": len(U),
+    }
 
 # ============================================================
 # Metriche di performance
@@ -657,15 +776,18 @@ class PerformanceProfiler:
     def termina(self) -> None:
         if self._t0 is None:
             return
-        self.registra("total", time.perf_counter() - self._t0)
+        self.metriche["run_duration_s"] = (
+            time.perf_counter() - self._t0
+        )
         ram = self.ram_mb()
         if ram is not None:
             self._campioni_ram.append(ram)
             self._peak_ram = max(self._peak_ram or ram, ram)
+        self.metriche["ram_end_mb"] = ram
         self._t0 = None
 
     def registra(self, fase: str, secondi: float) -> None:
-        self.fasi.setdefault(fase, []).append(float(secondi))
+        self.fasi.setdefault(fase, []).append(secondi)
 
     def fase(self, nome: str):
         profiler = self
@@ -701,7 +823,7 @@ class PerformanceProfiler:
                 else None
             ),
             "ram_start_mb": self._ram0,
-            "ram_peak_mb": self._peak_ram,
+            "ram_max_sampled_mb": self._peak_ram,
             "ram_delta_mb": ram_delta,
             "latenza_media_s": (sum(latenze) / len(latenze)) if latenze else None,
             "latenza_mediana_s": percentile(latenze, 50) if latenze else None,

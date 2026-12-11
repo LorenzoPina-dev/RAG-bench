@@ -5,9 +5,9 @@ dataset [`galileo-ai/ragbench`](https://huggingface.co/datasets/galileo-ai/ragbe
 chunking, retrieval, reranking, query processing, prompting, valutazione RAGAS
 e monitoraggio delle prestazioni.
 
-Lo stack resta quello del progetto originale: Python, LlamaIndex, Hugging Face
+Lo stack del progetto: Python, LlamaIndex, Hugging Face
 Datasets, Qdrant, Ollama, Sentence Transformers/FlashRank, RAGAS, `ir-measures`,
-Pandas e Matplotlib. Non vengono introdotti LangChain, Haystack o LangGraph.
+Pandas e Matplotlib.
 
 L'idea centrale è variare **una sola componente alla volta** mantenendo fissi
 dataset, campioni, corpus, modello di embedding, LLM e infrastruttura.
@@ -62,7 +62,7 @@ Le impostazioni si controllano tramite variabili d'ambiente (vedi `config.py`):
 | Variabile | Default | Descrizione |
 | --- | --- | --- |
 | `RAGBENCH_DATASET_ID` | `galileo-ai/ragbench` | Dataset Hugging Face |
-| `RAGBENCH_CONFIG` | `covidqa` | Sotto-dataset RAGBench |
+| `RAGBENCH_CONFIG` | `techqa` | Sotto-dataset RAGBench (`techqa` o `cuad`) |
 | `RAGBENCH_SPLIT` | `validation` | Split (`train`, `validation`, `test`) |
 | `NUM_SAMPLES` | `20` | Numero di domande (`0` = tutte) |
 | `RANDOM_SEED` | `42` | Seed del campionamento |
@@ -75,11 +75,12 @@ Le impostazioni si controllano tramite variabili d'ambiente (vedi `config.py`):
 | `QDRANT_PATH` | vuoto | Storage locale persistente |
 | `RETRIEVAL_MODE` | `controlled` | `controlled` (filtro `question_id`) o `global` |
 | `RAGAS_ENABLED` | `true` | Abilita le metriche RAGAS |
+| `RAGAS_LLM_MODEL` | `qwen3.5:4b` | Modello Ollama usato come judge RAGAS |
 | `RAGAS_BATCH_SIZE` | `4` | Batch size RAGAS |
 | `RAGAS_MAX_TOKENS` | `4096` | Token massimi per le chiamate RAGAS |
 | `RESULTS_DIR` | `results` | Cartella dei risultati |
 | `RUNS_DIR` | `results/runs` | Cartella delle run |
-| `RAGBENCH_CONFIGS` | tutti i subset | Lista separata da virgole per l'esperimento 6 |
+| `RAGBENCH_CONFIGS` | `techqa,cuad` | Lista separata da virgole; usata da `analizza_dataset.py` |
 | `CHUNK_METHODS` | quattro metodi | Metodi di chunking dell'esperimento 6 |
 | `CHUNK_RESULTS_DIR` | `results/chunking` | Output dell'esperimento 6 |
 | `CHUNK_SAVE_TEXT` | `true` | Salva il testo dei chunk in JSONL gzip |
@@ -166,19 +167,30 @@ adapter NVIDIA (NVML) e AMD Linux (sysfs), con fallback CPU-safe e valori
 
 ## Esperimenti
 
-| Nome CLI | Componente variata |
-| --- | --- |
-| `baseline` | Recursive 512/102, hybrid retrieval, top-5, zero-shot |
-| `chunking` | Fixed, recursive, sentence window, semantic, hierarchical |
-| `retrieval` | Dense, sparse (BM25), hybrid × Top-K (3, 5, 10) |
-| `reranking` | Baseline, cross-encoder, FlashRank, LLM, **stesso candidate pool** |
-| `query_processing` | Rewriting, expansion, HyDE, decomposition |
-| `prompting` | Zero-shot, few-shot, structured, context formatting |
+Gli esperimenti sono divisi per livello in `livelli/` (un modulo per fase) e
+`experiments.py` resta come facade per CLI, test e script. Ogni livello espone
+`LIVELLO`, `NOMI` e `configurazioni(prof, subset, nome)`.
+
+| Nome CLI | Modulo | Componente variata |
+| --- | --- | --- |
+| `baseline` | `livelli/chunking.py` | Recursive + hybrid + zero-shot |
+| `chunking`, `chunking_grid` | `livelli/chunking.py` | Fixed, recursive e semantic su 64/128/256 (override con `CHUNK_GRID_SIZES` e `CHUNK_GRID_METHODS`) |
+| `retrieval` | `livelli/retrieval.py` | Dense, sparse (BM25), hybrid × Top-K per sotto-dataset |
+| `reranking` | `livelli/reranking.py` | Baseline, cross-encoder e LLM, **stesso candidate pool** |
+| `query_processing` | `livelli/query_processing.py` | Rewriting, expansion, HyDE, decomposition |
+| `prompting` | `livelli/prompting.py` | Zero-shot, few-shot, structured, context formatting |
+| `composizione`, `best_generation` | `livelli/composizione.py` | Tecniche cumulative e configurazione finale |
 
 Il reranking è confrontato a parità di pool: baseline e reranker ricevono gli
 stessi `candidate_k` chunk; la baseline prende i primi `top_k`, il reranker
 riordina lo stesso pool. La decomposizione è trattata come **query processing**,
 non come prompting.
+
+I profili di riferimento sono in `livelli/base.py`: TechQA usa recursive 128/26,
+Top-10 e pool 20; CuAD recursive 256/51, Top-20 e pool 30. Nello studio long
+context il chunker vincente viene forzato con `-Chunker fixed -ChunkSize 256
+-ChunkOverlap 51`. Il sweep retrieval usa K=5/10/20 per TechQA e K=5/10/20/30
+per CuAD.
 
 Tutti i prompt e le istruzioni di query processing sono in inglese, coerenti con
 RAGBench in inglese.
@@ -190,10 +202,10 @@ RAGBench in inglese.
 uv run ragbench-rag datasets
 
 # Un esperimento completo
-uv run ragbench-rag run --experiment chunking --dataset covidqa --split validation --samples 20 --seed 42
+uv run ragbench-rag run --experiment chunking --dataset techqa --split validation --samples 20 --seed 42
 
 # Una singola configurazione, senza RAGAS
-uv run ragbench-rag run --experiment reranking --config cross_encoder_pool10_top3 --no-ragas
+uv run ragbench-rag run --experiment reranking --config cross_encoder_pool8_top3 --no-ragas
 
 # Riprende le configurazioni già completate senza sovrascrivere
 uv run ragbench-rag run --experiment retrieval --resume
@@ -206,9 +218,12 @@ uv run ragbench-rag compare --runs <run_id_a> <run_id_b>
 uv run ragbench-rag report --run <run_id>
 ```
 
-Gli script storici (`esperimento_0_baseline.py`, ...,
-`esperimento_5_prompting.py`) restano disponibili come wrapper sottili di
-`experiments.esegui_esperimento`.
+Gli script storici sono stati spostati in `old/` (`esperimento_0_baseline.py`,
+..., `esperimento_6_chunking_metrics.py`, `run_all.py`) e in
+`scripts/old/` (vecchi orchestratori e report degli studi precedenti).
+Restano attivi solo `scripts/run_longcontext_study.ps1`,
+`scripts/report_chunk_grid.py`, `scripts/report_livelli.py` e
+`scripts/aggregate_runs.py`.
 
 ## Riproducibilità e run store
 
@@ -222,9 +237,49 @@ Ogni esecuzione crea una directory `results/runs/<run_id>/` con:
 - `metrics.csv`: riepilogo tabellare compatibile con Pandas/Parquet.
 
 Le run non vengono mai sovrascritte: un `run_id` già esistente produce
-`FileExistsError`. `--resume` cerca una run completata con lo stesso hash di
-configurazione e la salta. I vecchi JSON/CSV in `results/` vengono mantenuti
-come export di compatibilità.
+`FileExistsError`. `--resume` cerca una run completata con lo stesso hash
+semantico di configurazione (senza il fingerprint del codice) e la salta. Per
+le run più vecchie l'hash viene ricalcolato dalla `config` nel manifest. I
+vecchi JSON/CSV in `results/` vengono mantenuti come export di compatibilità.
+
+### Artefatti intermedi per livello
+
+Oltre alle run, ogni livello salva su disco i propri risultati per domanda in
+`results/.artefatti/<livello>/<chiave>.jsonl` (override con
+`RAGBENCH_ARTEFATTI_DIR`):
+
+- `retrieval`: query trasformata e pool di candidati (`chunk_id`, punteggio);
+- `reranking`: chunk selezionati dopo il reranking;
+- `generazione`: risposta e contesto usato.
+
+La chiave è un hash del contenuto degli input (dataset, revision, split,
+campioni, chunker, strategia, modelli, prompt) più una versione per livello. Il
+livello successivo carica l'artefatto invece di rifare il lavoro: cambiare solo
+prompt o reranker riusa il pool di retrieval, mentre se un `chunk_id` non
+esiste più l'artefatto viene ignorato e ricalcolato. Le righe sono in JSONL e
+l'ultima riga per `sample_id` vince, così un rilancio interrotto si corregge.
+
+`results/reports/livelli_summary.md` e `.csv` raccolgono per subset e livello
+configurazioni, metriche di retrieval, RAGAS, performance e conteggi degli
+artefatti:
+
+```bash
+python scripts/report_livelli.py --study-dir results/study_longcontext_20261210
+```
+
+### Cache dei chunk (CuAD)
+
+CuAD riusa ogni contratto per cinque domande. `chunk_cache.py` salva su disco
+i chunk e i loro embedding con chiave `(testo del documento, chunker,
+parametri, modello di embedding)`, in `results/.chunk-cache/`. In
+`framework_base.costruisci_nodi` i documenti con lo stesso testo vengono
+chunkati una sola volta e i nodi vengono clonati per ogni occorrenza, usando
+la provenienza della domanda corrente. Il corpus caricato in Qdrant resta
+comunque solo quello della domanda (modalità `per_question`).
+
+L'allineamento frase↔chunk usa tokenizzazione memorizzata e un prefiltro a
+n-grammi prima di `SequenceMatcher`: su CuAD riduce il costo di circa 7 volte
+senza cambiare la semantica dei match.
 
 ## Report
 
@@ -236,27 +291,23 @@ come export di compatibilità.
 - grafici di latenza (istogramma con p50/p95) e metriche retrieval;
 - `riepilogo.json`, `riepilogo.csv`, `config.json` e PNG per ogni run.
 
-## Esperimento 6: metriche di chunking su tutti i subset
+## Esperimento 6 (storico): metriche di chunking
 
-`esperimento_6_chunking_metrics.py` esegue **solo** caricamento, chunking,
-salvataggio e metriche; non costruisce indici vettoriali e non esegue retrieval.
-L'unica eccezione è lo splitter `semantic`, che usa gli embedding solo per
-individuare i confini tra chunk.
-
-Ora usa gli stessi campioni normalizzati e lo stesso
-`GroundTruthAlignmentEngine` delle metriche di retrieval, quindi la definizione
-di frase contenuta è una sola in tutto il progetto.
+Lo script è in `old/esperimento_6_chunking_metrics.py`. Esegue **solo**
+caricamento, chunking, salvataggio e metriche; non costruisce indici vettoriali
+e non esegue retrieval. L'unica eccezione è lo splitter `semantic`, che usa gli
+embedding solo per individuare i confini tra chunk.
 
 ```bash
-uv run esperimento_6_chunking_metrics.py
+uv run python old/esperimento_6_chunking_metrics.py
 
-# intero split di tutti i subset
-NUM_SAMPLES=0 uv run esperimento_6_chunking_metrics.py
+# intero split dei due subset
+NUM_SAMPLES=0 uv run python old/esperimento_6_chunking_metrics.py
 
-# prova rapida su due subset
-RAGBENCH_CONFIGS=delucionqa,hotpotqa NUM_SAMPLES=5 \
-  CHUNK_METHODS=fixed_64_16,sentence_window_1 \
-  uv run esperimento_6_chunking_metrics.py
+# prova rapida sui due subset
+RAGBENCH_CONFIGS=techqa,cuad NUM_SAMPLES=5 \
+  CHUNK_METHODS=fixed_64_13,recursive_64_13 \
+  uv run python old/esperimento_6_chunking_metrics.py
 ```
 
 Output in `results/chunking/`:

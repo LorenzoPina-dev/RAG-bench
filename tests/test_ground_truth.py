@@ -104,6 +104,26 @@ def test_split_sentence_is_flagged_but_not_full_gold():
     assert "0b" not in per_chunk["c1"].sentence_ids
 
 
+def test_align_merges_partial_and_full_matches_for_same_sentence():
+    sample = normalizza_campione(
+        {
+            "id": "s3",
+            "question": "Q?",
+            "documents": ["Alpha beta gamma delta."],
+            "documents_sentences": [[["0a", "Alpha beta gamma delta."]]],
+            "all_relevant_sentence_keys": ["0a"],
+        }
+    )
+    result = GroundTruthAlignmentEngine([sample]).align(
+        "s3",
+        [
+            {"chunk_id": "partial", "question_id": "s3", "doc_idx": 0, "text": "Alpha beta gamma."},
+            {"chunk_id": "full", "question_id": "s3", "doc_idx": 0, "text": "Alpha beta gamma delta."},
+        ],
+    )
+    assert result.gold_sentence_coverage == 1.0
+
+
 def test_duplicate_sentence_not_counted_twice_in_ranking():
     chunk_sentences = {
         "c1": ["0a", "0b"],

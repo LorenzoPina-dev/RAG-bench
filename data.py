@@ -8,6 +8,7 @@ from config import (
     NUM_SAMPLES,
     RAGBENCH_CONFIG,
     RAGBENCH_DATASET_ID,
+    RAGBENCH_REVISION,
     RAGBENCH_SPLIT,
     RANDOM_SEED,
     SAMPLING_STRATEGY,
@@ -67,8 +68,22 @@ def carica_ragbench(
     dataset_id: str = RAGBENCH_DATASET_ID,
     seed: int = RANDOM_SEED,
     strategy: str = SAMPLING_STRATEGY,
+    revision: Optional[str] = RAGBENCH_REVISION,
+    dedup_questions: bool = False,
 ) -> Dataset:
-    dataset = load_dataset(dataset_id, config, split=split)
+    dataset = load_dataset(dataset_id, config, split=split, revision=revision)
+    if dedup_questions:
+        # Dedup PRIMA del campionamento: altrimenti --samples N restituirebbe
+        # meno di N task distinti (TechQA ha ogni domanda due volte).
+        visti: set[str] = set()
+        indici_unici: List[int] = []
+        for idx, record in enumerate(dataset):
+            chiave = _chiave_dedup(record)
+            if chiave in visti:
+                continue
+            visti.add(chiave)
+            indici_unici.append(idx)
+        dataset = dataset.select(indici_unici)
     indici = seleziona_indici(len(dataset), num_samples, seed=seed, strategy=strategy)
     if len(indici) != len(dataset):
         dataset = dataset.select(indici)
@@ -82,25 +97,27 @@ def carica_ragbench(
 
 @dataclass
 class DatasetSample:
-    """Rappresentazione normalizzata e indipendente dallo schema HF.
-
-    Mantiene i campi necessari alla valutazione sentence-level senza perdere
-    i dati originali (``original_data``).
-    """
-
     sample_id: str
     question: str
     documents: List[str]
-    reference_answer: str
+    # Risposta generata originariamente nel dataset RAGBench
+    original_generated_response: str
     relevant_sentence_ids: List[str]
     utilized_sentence_ids: List[str]
+    # Risposta verificata indipendentemente, se disponibile
+    verified_reference_answer: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
     original_data: Dict[str, Any] = field(default_factory=dict)
 
-    # Alias usato dai vecchi esperimenti.
     @property
     def response(self) -> str:
-        return self.reference_answer
+        """Compatibilità con il vecchio codice."""
+        return self.original_generated_response
+
+    @property
+    def reference_answer(self) -> Optional[str]:
+        """Risposta di riferimento verificata, se disponibile."""
+        return self.verified_reference_answer
 
 
 def _valore(item: Any) -> Any:
@@ -184,7 +201,19 @@ def normalizza_campione(record: Dict[str, Any], sample_id: Optional[str] = None)
     sid = str(_valore(record.get("id")) or sample_id or "")
     question = str(_valore(record.get("question")) or "")
     documents = _normalizza_lista_documenti(record.get("documents"))
-    reference = str(_valore(record.get("response")) or "")
+    original_response = str(
+        _valore(record.get("response")) or ""
+    )
+
+    # Questo campo deve provenire da una nostra annotazione verificata.
+    # Non utilizzare mai response come fallback.
+    verified_reference = (
+        _valore(record.get("human_verified_answer"))
+        or _valore(record.get("verified_reference_answer"))
+    )
+
+    if verified_reference is not None:
+        verified_reference = str(verified_reference).strip() or None
     rilevanti = _chiavi_rilevanti(record, "all_relevant_sentence_keys")
     utilizzate = _chiavi_rilevanti(record, "all_utilized_sentence_keys")
     frasi = estrai_frasi_originali(record)
@@ -192,24 +221,64 @@ def normalizza_campione(record: Dict[str, Any], sample_id: Optional[str] = None)
         frase["question_id"] = sid
     metadata = {
         "dataset_name": _valore(record.get("dataset_name")),
-        "generation_model_name": _valore(record.get("generation_model_name")),
-        "annotating_model_name": _valore(record.get("annotating_model_name")),
+        "generation_model_name":
+            _valore(record.get("generation_model_name")),
+        "annotating_model_name":
+            _valore(record.get("annotating_model_name")),
         "n_documents": len(documents),
         "n_sentences": len(frasi),
         "has_relevant_annotations": bool(rilevanti),
         "has_utilized_annotations": bool(utilizzate),
         "sentences": frasi,
+        # Annotazioni riferite alla risposta ORIGINALE.
+        "trace_original": {
+            "relevance_score":
+                _valore(record.get("relevance_score")),
+            "utilization_score":
+                _valore(record.get("utilization_score")),
+            "completeness_score":
+                _valore(record.get("completeness_score")),
+            "adherence_score":
+                _valore(record.get("adherence_score")),
+            "unsupported_response_sentence_keys":
+                _chiavi_rilevanti(
+                    record,
+                    "unsupported_response_sentence_keys"
+                ),
+            "sentence_support_information":
+                _valore(record.get("sentence_support_information")),
+            "overall_supported_explanation":
+                _valore(record.get("overall_supported_explanation")),
+            "relevance_explanation":
+                _valore(record.get("relevance_explanation")),
+        },
     }
     return DatasetSample(
         sample_id=sid,
         question=question,
         documents=documents,
-        reference_answer=reference,
+        original_generated_response=original_response,
+        verified_reference_answer=verified_reference,
         relevant_sentence_ids=rilevanti,
         utilized_sentence_ids=utilizzate,
         metadata=metadata,
         original_data=record,
     )
+
+
+def _chiave_dedup(record: Dict[str, Any]) -> str:
+    """Chiave (domanda, documenti) per eliminare righe duplicate.
+
+    TechQA contiene ogni domanda due volte con la stessa domanda e gli stessi
+    documenti, ma risposte generate da modelli diversi. Per il retrieval sono
+    lo stesso task. CuAD invece ripete il template di domanda su contratti
+    diversi, quindi la coppia (domanda, documenti) resta distinta.
+    """
+    import hashlib
+
+    domanda = str(record.get("question") or "")
+    documenti = "||".join(str(d) for d in (record.get("documents") or []))
+    return hashlib.md5(f"{domanda}||{documenti}".encode("utf-8")).hexdigest()
 
 
 def carica_campioni_normalizzati(
@@ -219,6 +288,7 @@ def carica_campioni_normalizzati(
     dataset_id: str = RAGBENCH_DATASET_ID,
     seed: int = RANDOM_SEED,
     strategy: str = SAMPLING_STRATEGY,
+    dedup_questions: bool = False,
 ) -> List[DatasetSample]:
     dataset = carica_ragbench(
         config=config,
@@ -227,6 +297,7 @@ def carica_campioni_normalizzati(
         dataset_id=dataset_id,
         seed=seed,
         strategy=strategy,
+        dedup_questions=dedup_questions,
     )
     campioni: List[DatasetSample] = []
     for idx, record in enumerate(dataset):
@@ -322,30 +393,33 @@ def frase_contenuta_parzialmente(chunk_text: str, frase: str) -> bool:
 def _campo(sample: Any, nome: str, default: Any = None) -> Any:
     """Legge un campo da DatasetSample, dict o riga HF."""
     if isinstance(sample, DatasetSample):
-        if nome in ("question", "documents"):
-            return getattr(sample, nome)
-        if nome in ("response", "reference_answer"):
-            return sample.reference_answer
-        if nome in ("all_relevant_sentence_keys", "relevant_sentence_ids"):
-            return sample.relevant_sentence_ids
-        if nome in ("all_utilized_sentence_keys", "utilized_sentence_ids"):
-            return sample.utilized_sentence_ids
-        if nome == "documents_sentences":
-            grouped: Dict[int, List[List[str]]] = {}
-            for frase in sample.metadata.get("sentences", []):
-                grouped.setdefault(int(frase.get("doc_idx", 0)), []).append(
-                    [frase["sentence_id"], frase["sentence_text"]]
-                )
-            if not grouped:
-                return []
-            return [grouped.get(i, []) for i in range(max(grouped) + 1)]
-        if nome == "id":
-            return sample.sample_id
-        return getattr(sample, nome, default)
+        return _extracted_from__campo_4(nome, sample, default)
     if hasattr(sample, "get"):
         valore = sample.get(nome, default)
         return _valore(valore) if valore is not default else default
     return default
+
+
+# TODO Rename this here and in `_campo`
+def _extracted_from__campo_4(nome, sample, default):
+    if nome in {"question", "documents"}:
+        return getattr(sample, nome)
+    if nome == "response":
+        return sample.original_generated_response
+    if nome == "reference_answer":
+        return sample.verified_reference_answer
+    if nome in ("all_relevant_sentence_keys", "relevant_sentence_ids"):
+        return sample.relevant_sentence_ids
+    if nome in ("all_utilized_sentence_keys", "utilized_sentence_ids"):
+        return sample.utilized_sentence_ids
+    if nome == "documents_sentences":
+        grouped: Dict[int, List[List[str]]] = {}
+        for frase in sample.metadata.get("sentences", []):
+            grouped.setdefault(int(frase.get("doc_idx", 0)), []).append(
+                [frase["sentence_id"], frase["sentence_text"]]
+            )
+        return [grouped.get(i, []) for i in range(max(grouped) + 1)] if grouped else []
+    return sample.sample_id if nome == "id" else getattr(sample, nome, default)
 
 
 def costruisci_documenti(samples: Iterable[Any]) -> list[Document]:
@@ -353,21 +427,20 @@ def costruisci_documenti(samples: Iterable[Any]) -> list[Document]:
     documents = []
     for question_idx, sample in enumerate(samples):
         testi = _campo(sample, "documents", []) or []
-        for doc_idx, testo in enumerate(testi):
-            if not str(testo).strip():
-                continue
-            documents.append(
-                Document(
-                    text=str(testo),
-                    metadata={
-                        "corpus_id": f"q{question_idx}",
-                        "question_id": question_idx,
-                        "sample_id": str(_campo(sample, "id", "") or ""),
-                        "doc_idx": doc_idx,
-                        "num_source_docs": len(testi),
-                    },
-                )
+        documents.extend(
+            Document(
+                text=str(testo),
+                metadata={
+                    "corpus_id": f"q{question_idx}",
+                    "question_id": question_idx,
+                    "sample_id": str(_campo(sample, "id", "") or ""),
+                    "doc_idx": doc_idx,
+                    "num_source_docs": len(testi),
+                },
             )
+            for doc_idx, testo in enumerate(testi)
+            if str(testo).strip()
+        )
     return documents
 
 

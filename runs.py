@@ -18,6 +18,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from importlib import metadata
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 import config
@@ -37,6 +38,51 @@ def _git_commit() -> Optional[str]:
     except Exception:
         pass
     return None
+
+
+def _git_dirty() -> Optional[bool]:
+    try:
+        out = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=normal"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+        )
+        if out.returncode == 0:
+            return bool(out.stdout.strip())
+    except Exception:
+        pass
+    return None
+
+
+def _source_fingerprint() -> Optional[str]:
+    root = Path(__file__).resolve().parent
+    try:
+        out = subprocess.run(
+            ["git", "ls-files", "-co", "--exclude-standard"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            cwd=root,
+        )
+        if out.returncode != 0:
+            return None
+        paths = [
+            root / relative
+            for relative in out.stdout.splitlines()
+            if Path(relative).suffix.lower() in {".py", ".toml", ".lock", ".cfg"}
+        ]
+        digest = hashlib.sha256()
+        for path in sorted(paths):
+            if path.is_file():
+                digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(path.read_bytes())
+                digest.update(b"\0")
+        return digest.hexdigest()
+    except Exception:
+        return None
 
 
 def _versioni() -> Dict[str, str]:
@@ -71,6 +117,8 @@ class RunManifest:
     num_samples: Optional[int]
     timestamp: str
     git_commit: Optional[str]
+    git_dirty: Optional[bool]
+    source_fingerprint: Optional[str]
     python_version: str
     platform: str
     library_versions: Dict[str, str]
@@ -104,8 +152,18 @@ class RunStore:
 
     @staticmethod
     def hash_config(config_dict: Dict[str, Any]) -> str:
+        """Hash semantico: solo gli ingredienti della configurazione.
+
+        Il commit/fingerprint del codice resta nel manifest ma non entra
+        nell'hash, così un refactor senza cambio di semantica non invalida le
+        run già completate né gli artefatti intermedi.
+        """
         return hashlib.sha256(
-            json.dumps(config_dict, sort_keys=True, default=str).encode("utf-8")
+            json.dumps(
+                {"config": config_dict},
+                sort_keys=True,
+                default=str,
+            ).encode("utf-8")
         ).hexdigest()[:16]
 
     def esiste(self, run_id: str) -> bool:
@@ -136,9 +194,7 @@ class RunStore:
         if os.path.exists(directory):
             raise FileExistsError(f"Run già esistente: {run_id}")
         os.makedirs(directory)
-        config_hash = hashlib.sha256(
-            json.dumps(config_dict, sort_keys=True, default=str).encode("utf-8")
-        ).hexdigest()[:16]
+        config_hash = self.hash_config(config_dict)
         manifest = RunManifest(
             run_id=run_id,
             experiment_name=experiment_name,
@@ -149,6 +205,8 @@ class RunStore:
             num_samples=num_samples,
             timestamp=datetime.now(timezone.utc).isoformat(),
             git_commit=_git_commit(),
+            git_dirty=_git_dirty(),
+            source_fingerprint=_source_fingerprint(),
             python_version=sys.version,
             platform=platform.platform(),
             library_versions=_versioni(),
@@ -202,7 +260,14 @@ class RunStore:
     def _salva_csv(self, run_id: str, risultato: Dict[str, Any]) -> None:
         path = os.path.join(self.percorso(run_id), "metrics.csv")
         riga = {"run_id": run_id}
-        for livello in ("chunk", "sentence"):
+        for livello in (
+            "chunk",
+            "sentence",
+            "chunk_strict",
+            "chunk_inclusive",
+            "sentence_strict",
+            "sentence_inclusive",
+        ):
             blocco = risultato.get("retrieval", {}).get(livello, {})
             for nome, stat in (blocco.get("metriche") or {}).items():
                 riga[f"{livello}_{nome}_mean"] = stat.get("mean")
@@ -230,7 +295,14 @@ class RunStore:
         csv_path = os.path.join(config.RESULTS_DIR, f"{esperimento}.csv")
         riga = {"run_id": run_id, "esperimento": esperimento}
         riga.update({f"config_{k}": v for k, v in risultato.get("config", {}).items()})
-        for livello in ("chunk", "sentence"):
+        for livello in (
+            "chunk",
+            "sentence",
+            "chunk_strict",
+            "chunk_inclusive",
+            "sentence_strict",
+            "sentence_inclusive",
+        ):
             for nome_m, stat in (
                 risultato.get("retrieval", {}).get(livello, {}).get("metriche", {})
             ).items():
@@ -241,13 +313,23 @@ class RunStore:
         riga.update(
             {f"perf_{k}": v for k, v in (risultato.get("performance") or {}).items()}
         )
-        scrivi_header = not os.path.exists(csv_path)
-        with open(csv_path, "a", encoding="utf-8", newline="") as fh:
-            writer = csv.DictWriter(
-                fh, fieldnames=list(riga.keys()), extrasaction="ignore"
-            )
-            if scrivi_header:
-                writer.writeheader()
+        # Header = unione delle colonne: se la nuova riga ha colonne non
+        # presenti (es. ragas_*, config diversa) il file viene riscritto, così
+        # nessun valore viene scartato in silenzio.
+        righe_esistenti: List[Dict[str, Any]] = []
+        colonne: List[str] = []
+        if os.path.exists(csv_path):
+            with open(csv_path, encoding="utf-8", newline="") as fh:
+                reader = csv.DictReader(fh)
+                colonne = list(reader.fieldnames or [])
+                righe_esistenti = list(reader)
+        nuove = [c for c in riga.keys() if c not in colonne]
+        colonne.extend(nuove)
+        with open(csv_path, "w", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=colonne, restval="")
+            writer.writeheader()
+            for esistente in righe_esistenti:
+                writer.writerow({k: v for k, v in esistente.items() if k in colonne})
             writer.writerow(riga)
 
     def elenca(self) -> List[Dict[str, Any]]:
@@ -261,13 +343,23 @@ class RunStore:
     def cerca_completata(
         self, experiment_name: str, config_hash: str
     ) -> Optional[str]:
-        """Restituisce il run_id di una run completata con la stessa config."""
+        """Restituisce il run_id di una run completata con la stessa config.
+
+        Le run più vecchie hanno un hash che includeva il fingerprint del
+        codice: se l'hash salvato non coincide, lo si ricalcola dalla config
+        nel manifest con lo schema semantico attuale.
+        """
         for manifest in self.elenca():
             if (
-                manifest.get("experiment_name") == experiment_name
-                and manifest.get("config_hash") == config_hash
-                and manifest.get("status") == "completed"
+                manifest.get("experiment_name") != experiment_name
+                or manifest.get("status") != "completed"
             ):
+                continue
+            salvato = manifest.get("config_hash")
+            if salvato == config_hash:
+                return manifest.get("run_id")
+            config_salvata = manifest.get("config")
+            if config_salvata and self.hash_config(config_salvata) == config_hash:
                 return manifest.get("run_id")
         return None
 

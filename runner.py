@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import time
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
-from llama_index.core import QueryBundle, get_response_synthesizer
-from llama_index.core.response_synthesizers.type import ResponseMode
-from llama_index.core.vector_stores import ExactMatchFilter, MetadataFilters
-from llama_index.retrievers.bm25 import BM25Retriever
+from llama_index.core import QueryBundle, get_response_synthesizer# type: ignore
+from llama_index.core.response_synthesizers.type import ResponseMode # type: ignore
+from llama_index.core.schema import NodeWithScore # type: ignore
+from llama_index.core.vector_stores import ExactMatchFilter, MetadataFilters# type: ignore
+from llama_index.retrievers.bm25 import BM25Retriever# type: ignore
 
 import config
+from artefatti import Artefatti, chiave, firma_corpus
 from cache import BM25Cache
 from framework_base import (
     IndiceRAG,
@@ -31,6 +34,75 @@ from metrics import (
 )
 from retrieval import RetrievedChunk, normalizza_risultati
 from runs import RunStore
+
+
+def diagnostiche_evidenza(alignment: Any, retrieved: List[RetrievedChunk]) -> Dict[str, Any]:
+    """Metriche token-level dell'evidenza gold nel contesto effettivamente recuperato."""
+    by_id = {chunk.chunk_id: chunk for chunk in alignment.chunks}
+    gold_ids = list(alignment.gold_sentence_ids)
+    if not gold_ids:
+        return {
+            "evidence_coverage_at_k": None,
+            "evidence_complete_recall_at_k": None,
+            "evidence_fragmentation_mean_chunks_to_complete": None,
+            "context_precision_at_k": None,
+            "n_gold_evidences": 0,
+            "gold_evidence_details": [],
+        }
+
+    def merge(intervals: List[Any]) -> List[tuple[int, int]]:
+        out: List[tuple[int, int]] = []
+        for start, end in sorted((int(a), int(b)) for a, b in intervals if b > a):
+            if out and start <= out[-1][1]:
+                out[-1] = (out[-1][0], max(out[-1][1], end))
+            else:
+                out.append((start, end))
+        return out
+
+    per_evidence = []
+    relevant_context_tokens = 0
+    all_context_tokens = sum(len(re.findall(r"\w+", chunk.text, re.UNICODE)) for chunk in retrieved)
+    for sid in gold_ids:
+        source_record = next((s for s in alignment.sentence_records if s.sentence_id == sid), None)
+        total = len(re.findall(r"\w+", source_record.sentence_text, re.UNICODE)) if source_record else 0
+        cumulative: List[Any] = []
+        contributing = 0
+        chunks_to_complete = None
+        for result in retrieved:
+            record = by_id.get(result.chunk_id)
+            match = (record.sentence_matches.get(sid) or {}) if record else {}
+            intervals = match.get("matched_intervals") or []
+            if intervals:
+                contributing += 1
+                cumulative.extend(intervals)
+                if chunks_to_complete is None and total and sum(b - a for a, b in merge(cumulative)) >= total:
+                    chunks_to_complete = contributing
+            relevant_context_tokens += sum(b - a for a, b in merge(intervals))
+        covered = sum(b - a for a, b in merge(cumulative))
+        coverage = min(covered / total, 1.0) if total else None
+        per_evidence.append({
+            "sentence_id": sid,
+            "gold_tokens": total,
+            "retrieved_gold_tokens": min(covered, total),
+            "coverage": coverage,
+            "complete": bool(total and covered >= total),
+            "n_contributing_chunks": contributing,
+            "chunks_to_complete_in_rank_order": chunks_to_complete,
+        })
+    valid = [item for item in per_evidence if item["coverage"] is not None]
+    gold_tokens = sum(item["gold_tokens"] for item in valid)
+    covered_tokens = sum(item["retrieved_gold_tokens"] for item in valid)
+    complete = sum(item["complete"] for item in valid)
+    completion_counts = [item["chunks_to_complete_in_rank_order"] for item in valid if item["chunks_to_complete_in_rank_order"] is not None]
+    return {
+        "evidence_coverage_at_k": covered_tokens / gold_tokens if gold_tokens else None,
+        "evidence_complete_recall_at_k": complete / len(valid) if valid else None,
+        "evidence_fragmentation_mean_chunks_to_complete": sum(completion_counts) / len(completion_counts) if completion_counts else None,
+        "context_precision_at_k": min(relevant_context_tokens, all_context_tokens) / all_context_tokens if all_context_tokens else None,
+        "n_gold_evidences": len(valid),
+        "gold_evidence_details": per_evidence,
+        "tokenization": "unicode word tokens; interval matching from gold-to-chunk alignment",
+    }
 
 
 @dataclass
@@ -68,6 +140,7 @@ class EsitoPipeline:
     transformed_query: str
     timings: Dict[str, Optional[float]] = field(default_factory=dict)
     subquestions: Optional[List[str]] = None
+    cache_hit: bool = False
 
 
 class PipelineRAG:
@@ -76,21 +149,35 @@ class PipelineRAG:
         indice: IndiceRAG,
         cfg: ConfigEsperimento,
         samples: Optional[List[Any]] = None,
-        retrieval_cache: Optional[Dict[Any, Any]] = None,
+        dataset_config: Optional[str] = None,
+        scrivi_artefatti: bool = True,
+        esperimento: str = "",
     ):
         self.indice = indice
         self.cfg = cfg
         self.samples = samples or []
+        self.dataset_config = dataset_config or config.RAGBENCH_CONFIG
+        self.esperimento = esperimento
         self._bm25 = BM25Cache()
         self._retrievers: Dict[Any, Any] = {}
-        self._retrieval_cache = retrieval_cache
         self._nodi_per_domanda: Dict[int, List[Any]] = {}
         for node in self.indice.nodes:
             qid = int(node.metadata.get("question_id", -1))
             self._nodi_per_domanda.setdefault(qid, []).append(node)
+        # Mappa chunk_id -> nodo, per ricostruire i risultati intermedi salvati.
+        self._nodi_per_chunk: Dict[str, Any] = {}
+        for node in self.indice.nodes:
+            chunk_id = str((node.metadata or {}).get("chunk_id") or "")
+            if chunk_id:
+                self._nodi_per_chunk[chunk_id] = node
+        self._sample_ids = {
+            idx: str(sample.sample_id)
+            for idx, sample in enumerate(self.samples)
+        }
         self._alignments: Dict[int, Any] = dict(
             getattr(indice, "alignments", None) or {}
         )
+        self._indici_temporanei: Dict[int, Any] = {}
         self._engine = getattr(indice, "alignment_engine", None) or (
             GroundTruthAlignmentEngine(self.samples) if self.samples else None
         )
@@ -109,6 +196,136 @@ class PipelineRAG:
                 response_mode=ResponseMode.COMPACT,
             )
 
+        self._artefatti = Artefatti(scrivi=scrivi_artefatti)
+        self._chiavi = self._chiavi_livelli()
+        self._righe = {
+            livello: self._artefatti.carica(livello, chiave)
+            for livello, chiave in self._chiavi.items()
+        }
+
+    # ---------- artefatti ----------
+
+    def _chiavi_livelli(self) -> Dict[str, str]:
+        """Chiavi stabili dei tre livelli, sensibili solo agli ingredienti."""
+        corpus = firma_corpus(
+            dataset=config.RAGBENCH_DATASET_ID,
+            revision=config.RAGBENCH_REVISION,
+            subset=self.dataset_config,
+            split=config.RAGBENCH_SPLIT,
+            sample_ids=[
+                self._sample_ids[idx] for idx in sorted(self._sample_ids)
+            ],
+            chunker=self.cfg.chunker,
+            chunker_kwargs=self.cfg.chunker_kwargs,
+            embed_model=config.EMBED_MODEL,
+        )
+        retrieval = chiave(
+            "retrieval",
+            {
+                "corpus": corpus,
+                "retrieval": self.cfg.retrieval,
+                "pool": self.cfg.pool_size,
+                "sparse_top_k": self.cfg.sparse_top_k,
+                "mode": self.cfg.retrieval_mode,
+                "query_transform": self.cfg.query_transform,
+                "llm": config.LLM_MODEL,
+                "embed_model": config.EMBED_MODEL,
+            },
+        )
+        reranking = chiave(
+            "reranking",
+            {
+                "retrieval": retrieval,
+                "reranker": self.cfg.reranker,
+                "rerank_top_n": self.cfg.rerank_top_n,
+                "top_k": self.cfg.top_k,
+            },
+        )
+        generazione = chiave(
+            "generazione",
+            {
+                "reranking": reranking,
+                "prompting": self.cfg.prompting,
+                "retrieval_only": self.cfg.retrieval_only,
+                "llm": config.LLM_MODEL,
+                "context_window": config.LLM_CONTEXT_WINDOW,
+            },
+        )
+        result = {
+            "retrieval": retrieval,
+            "reranking": reranking,
+            "generazione": generazione,
+        }
+        info = {
+            "subset": self.dataset_config,
+            "split": config.RAGBENCH_SPLIT,
+            "esperimento": self.esperimento,
+            "config": self.cfg.nome,
+            "samples": len(self.samples),
+            "retrieval": self.cfg.retrieval,
+            "pool": self.cfg.pool_size,
+            "reranker": self.cfg.reranker,
+            "query_transform": self.cfg.query_transform,
+            "prompting": self.cfg.prompting,
+        }
+        for livello, valore in result.items():
+            self._artefatti.scrivi_meta(livello, valore, **info)
+        return result
+
+    def _riga(self, livello: str, sample_id: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Riga salvata del livello per un campione, se disponibile."""
+        if not sample_id:
+            return None
+        righe = getattr(self, "_righe", None) or {}
+        return (righe.get(livello) or {}).get(sample_id)
+
+    def _salva(self, livello: str, riga: Dict[str, Any]) -> None:
+        self._artefatti.aggiungi(livello, self._chiavi[livello], riga)
+
+    def _registra(
+        self,
+        livello: str,
+        sample_id: Optional[str],
+        question_id: Optional[int],
+        contenuto: Dict[str, Any],
+    ) -> None:
+        """Salva la riga del livello e la tiene in memoria per i riusi successivi."""
+        righe = getattr(self, "_righe", None)
+        if not sample_id or righe is None:
+            return
+        riga = {
+            "sample_id": sample_id,
+            "question_id": question_id,
+            **contenuto,
+        }
+        self._salva(livello, riga)
+        righe[livello][sample_id] = riga
+
+    @staticmethod
+    def _righe_da_nodi(nodi: List[Any]) -> List[Dict[str, Any]]:
+        """Forma serializzabile di un elenco di ``NodeWithScore``."""
+        righe: List[Dict[str, Any]] = []
+        for nodo in nodi:
+            node = getattr(nodo, "node", nodo)
+            metadata = getattr(node, "metadata", None) or {}
+            chunk_id = str(metadata.get("chunk_id") or getattr(node, "node_id", ""))
+            righe.append(
+                {"chunk_id": chunk_id, "score": getattr(nodo, "score", None)}
+            )
+        return righe
+
+    def _nodi_da_righe(self, righe: List[Dict[str, Any]]) -> Optional[List[Any]]:
+        """Ricostruisce i nodi salvati; None se un chunk non esiste più."""
+        if not righe:
+            return []
+        nodi = []
+        for voce in righe:
+            nodo = self._nodi_per_chunk.get(str(voce.get("chunk_id")))
+            if nodo is None:
+                return None
+            nodi.append(NodeWithScore(node=nodo, score=voce.get("score")))
+        return nodi
+
     # ---------- retrieval ----------
 
     def _filtri(self, question_id: int):
@@ -117,55 +334,65 @@ class PipelineRAG:
         )
 
     def _nodi_domanda(self, question_id: int) -> List[Any]:
-        return self._nodi_per_domanda.get(int(question_id), [])
+        return self._nodi_per_domanda.get(question_id, [])
 
     def _retriever_per_domanda(self, question_id: int):
-        chiave = (self.cfg.retrieval, int(question_id), self.cfg.pool_size)
+        chiave = self.cfg.retrieval, question_id, self.cfg.pool_size
         if chiave in self._retrievers:
             return self._retrievers[chiave]
 
-        if self.cfg.retrieval == "sparse":
-            nodi = self._nodi_domanda(question_id)
-            chiave_bm25 = (int(question_id), self.cfg.pool_size)
-            retriever = self._bm25.get(chiave_bm25, nodi)
-            if retriever is None:
-                retriever = BM25Retriever.from_defaults(
-                    nodes=nodi,
-                    similarity_top_k=self.cfg.pool_size,
-                )
-                self._bm25.put(chiave_bm25, nodi, retriever)
-        else:
-            retriever = costruisci_retriever(
-                self.indice,
-                strategy=self.cfg.retrieval,
-                top_k=self.cfg.pool_size,
-                sparse_top_k=self.cfg.sparse_top_k or self.cfg.pool_size,
-                filters=self._filtri(question_id),
-            )
+        retriever = costruisci_retriever(
+            self.indice,
+            strategy=self.cfg.retrieval,
+            top_k=self.cfg.pool_size,
+            sparse_top_k=self.cfg.sparse_top_k or self.cfg.pool_size,
+            filters=self._filtri(question_id),
+        )
         self._retrievers[chiave] = retriever
         return retriever
+
+    def _retriever_per_question(self, question_id: int):
+        """Indice temporaneo con solo i nodi della domanda.
+
+        La collezione viene creata, interrogata e cancellata per ogni domanda:
+        nessun punto di altre domande esiste nel corpus al momento della query.
+        """
+        from framework_base import costruisci_indice_da_nodi
+
+        nodi = self._nodi_domanda(question_id)
+        if not nodi:
+            raise ValueError(f"Nessun nodo per la domanda {question_id}")
+        indice = costruisci_indice_da_nodi(
+            nodi,
+            alignment_engine=self._engine,
+            alignments={question_id: self._alignments.get(question_id)},
+        )
+        self._indici_temporanei[question_id] = indice
+        return costruisci_retriever(
+            indice,
+            strategy=self.cfg.retrieval,
+            top_k=self.cfg.pool_size,
+            sparse_top_k=self.cfg.sparse_top_k or self.cfg.pool_size,
+            filters=None,
+        )
+
+    def _chiudi_indice_temporaneo(self, question_id: int) -> None:
+        indice = self._indici_temporanei.pop(question_id, None)
+        if indice is not None:
+            indice.chiudi()
 
     def _retriever_globale(self):
         chiave = ("global", self.cfg.retrieval, self.cfg.pool_size)
         if chiave in self._retrievers:
             return self._retrievers[chiave]
-        if self.cfg.retrieval == "sparse":
-            chiave_bm25 = ("global", self.cfg.pool_size)
-            retriever = self._bm25.get(chiave_bm25, self.indice.nodes)
-            if retriever is None:
-                retriever = BM25Retriever.from_defaults(
-                    nodes=self.indice.nodes,
-                    similarity_top_k=self.cfg.pool_size,
-                )
-                self._bm25.put(chiave_bm25, self.indice.nodes, retriever)
-        else:
-            retriever = costruisci_retriever(
-                self.indice,
-                strategy=self.cfg.retrieval,
-                top_k=self.cfg.pool_size,
-                sparse_top_k=self.cfg.sparse_top_k or self.cfg.pool_size,
-                filters=None,
-            )
+
+        retriever = costruisci_retriever(
+            self.indice,
+            strategy=self.cfg.retrieval,
+            top_k=self.cfg.pool_size,
+            sparse_top_k=self.cfg.sparse_top_k or self.cfg.pool_size,
+            filters=None,
+        )
         self._retrievers[chiave] = retriever
         return retriever
 
@@ -174,6 +401,8 @@ class PipelineRAG:
             return self._retriever_globale()
         if self.cfg.retrieval_mode == "controlled":
             return self._retriever_per_domanda(question_id)
+        if self.cfg.retrieval_mode == "per_question":
+            return self._retriever_per_question(question_id)
         if self.cfg.retrieval_mode == "global":
             return self._retriever_globale()
         raise ValueError(f"retrieval_mode sconosciuto: {self.cfg.retrieval_mode}")
@@ -192,58 +421,100 @@ class PipelineRAG:
     # ---------- esecuzione ----------
 
     def esegui(self, question: str, question_id: Optional[int] = None) -> EsitoPipeline:
+        original_bundle = QueryBundle(query_str=question)
+        qid = int(question_id) if question_id is not None else None
+        sid = getattr(self, "_sample_ids", {}).get(qid) if qid is not None else None
         timings: Dict[str, Optional[float]] = {}
+
+        # Livello generazione: risposta già calcolata per questa configurazione.
+        riga_gen = self._riga("generazione", sid)
+        if riga_gen is not None:
+            nodi = self._nodi_da_righe(riga_gen.get("selected") or [])
+            if nodi is not None:
+                timings.update(
+                    {
+                        "query_processing_s": None,
+                        "retrieval_s": None,
+                        "rerank_s": None,
+                        "generation_s": None,
+                    }
+                )
+                return EsitoPipeline(
+                    retrieved=normalizza_risultati(nodi),
+                    answer=riga_gen.get("answer", ""),
+                    transformed_query=riga_gen.get("transformed_query", question),
+                    timings=timings,
+                    subquestions=riga_gen.get("subquestions"),
+                    cache_hit=True,
+                )
+
+        # Livello retrieval: pool di candidati già calcolato per la stessa query.
+        riga_retr = self._riga("retrieval", sid)
+        candidati = None
+        transformed_query = question
         subquestions = None
-        query_bundle = QueryBundle(query_str=question)
+        riuso = False
+        if riga_retr is not None:
+            candidati = self._nodi_da_righe(riga_retr.get("candidates") or [])
+            if candidati is not None:
+                transformed_query = riga_retr.get("query_str") or question
+                subquestions = riga_retr.get("subquestions")
+                timings.update({"query_processing_s": None, "retrieval_s": None})
+                riuso = True
+            else:
+                riga_retr = None
 
-        cache_key = None
-        if self._retrieval_cache is not None and question_id is not None:
-            import json
-
-            cache_key = (
-                int(question_id),
-                question,
-                self.cfg.chunker,
-                json.dumps(self.cfg.chunker_kwargs or {}, sort_keys=True, default=str),
-                self.cfg.retrieval,
-                self.cfg.top_k,
-                self.cfg.pool_size,
-                self.cfg.sparse_top_k,
-                self.cfg.reranker,
-                self.cfg.rerank_top_n,
-                self.cfg.query_transform,
-                self.cfg.retrieval_mode,
-            )
-
-        cached = self._retrieval_cache.get(cache_key) if cache_key is not None else None
-        if cached is not None:
-            selezionati, transformed_query, subquestions, cached_timings = cached
-            timings.update(cached_timings)
-            query_bundle = QueryBundle(query_str=transformed_query)
-        else:
+        if candidati is None:
+            retrieval_bundle = original_bundle
             t0 = time.perf_counter()
             if self.query_transform is not None:
-                query_bundle = self.query_transform.run(query_bundle)
-                subquestions = getattr(self.query_transform, "last_subquestions", None)
+                retrieval_bundle = self.query_transform.run(original_bundle)
+                subquestions = getattr(
+                    self.query_transform, "last_subquestions", None
+                )
             timings["query_processing_s"] = time.perf_counter() - t0
-            transformed_query = query_bundle.query_str
+            transformed_query = retrieval_bundle.query_str
 
             retriever = self._retriever(question_id)
             t0 = time.perf_counter()
-            if subquestions and len(subquestions) > 1:
-                candidati = _retrieve_rrf(retriever, subquestions, self.cfg.pool_size)
-            else:
-                candidati = retriever.retrieve(query_bundle)
+            try:
+                if subquestions and len(subquestions) > 1:
+                    candidati = _retrieve_rrf(
+                        retriever, subquestions, self.cfg.pool_size
+                    )
+                else:
+                    candidati = retriever.retrieve(retrieval_bundle)
+            finally:
+                if self.cfg.retrieval_mode == "per_question":
+                    self._chiudi_indice_temporaneo(question_id)
             timings["retrieval_s"] = time.perf_counter() - t0
             # Pool identico per baseline e reranker.
             candidati = list(candidati)[: self.cfg.pool_size]
+            self._registra(
+                "retrieval",
+                sid,
+                qid,
+                {
+                    "query_str": transformed_query,
+                    "subquestions": subquestions,
+                    "candidates": self._righe_da_nodi(candidati),
+                },
+            )
 
+        # Livello reranking: selezione già calcolata per questo pool/reranker.
+        riga_rer = self._riga("reranking", sid)
+        selezionati = (
+            self._nodi_da_righe(riga_rer.get("selected") or [])
+            if riga_rer is not None
+            else None
+        )
+        if selezionati is None:
             t0 = time.perf_counter()
             if self.postprocessors:
                 selezionati = list(candidati)
                 for postprocessor in self.postprocessors:
                     selezionati = postprocessor.postprocess_nodes(
-                        selezionati, query_bundle=query_bundle
+                        selezionati, query_bundle=original_bundle
                     )
                 selezionati = list(selezionati)[: self.cfg.rerank_top_n]
             else:
@@ -252,28 +523,42 @@ class PipelineRAG:
             timings["rerank_s"] = (
                 time.perf_counter() - t0 if self.postprocessors else 0.0
             )
-            if cache_key is not None and self._retrieval_cache is not None:
-                self._retrieval_cache[cache_key] = (
-                    selezionati,
-                    transformed_query,
-                    subquestions,
-                    dict(timings),
-                )
+            self._registra(
+                "reranking",
+                sid,
+                qid,
+                {"selected": self._righe_da_nodi(selezionati)},
+            )
+        else:
+            timings["rerank_s"] = None
+            riuso = True
 
         if self.cfg.retrieval_only or self.synthesizer is None:
             answer = ""
             timings["generation_s"] = 0.0
         else:
             t0 = time.perf_counter()
-            response = self.synthesizer.synthesize(query_bundle, nodes=selezionati)
+            response = self.synthesizer.synthesize(original_bundle, nodes=selezionati)
             timings["generation_s"] = time.perf_counter() - t0
             answer = str(response)
+        self._registra(
+            "generazione",
+            sid,
+            qid,
+            {
+                "answer": answer,
+                "transformed_query": transformed_query,
+                "subquestions": subquestions,
+                "selected": self._righe_da_nodi(selezionati),
+            },
+        )
         return EsitoPipeline(
             retrieved=normalizza_risultati(selezionati),
             answer=answer,
             transformed_query=transformed_query,
             timings=timings,
             subquestions=subquestions,
+            cache_hit=riuso,
         )
 
 
@@ -315,6 +600,8 @@ def config_dict_run(
         "esperimento": asdict(cfg),
         "k_effettivo": cfg.k_effettivo,
         "dataset": dataset if dataset is not None else config.RAGBENCH_DATASET_ID,
+        "dataset_revision": config.RAGBENCH_REVISION,
+        "sampling_strategy": config.SAMPLING_STRATEGY,
         "dataset_subset": (
             dataset_subset if dataset_subset is not None else config.RAGBENCH_CONFIG
         ),
@@ -327,20 +614,27 @@ def config_dict_run(
             embedding_model if embedding_model is not None else config.EMBED_MODEL
         ),
         "llm": llm if llm is not None else config.LLM_MODEL,
+        "llm_context_window": config.LLM_CONTEXT_WINDOW,
+        "ragas_llm": config.RAGAS_LLM_MODEL,
+        "ragas_enabled": config.RAGAS_ENABLED,
     }
 
 
 def _stampa_riepilogo(risultato: Dict[str, Any]) -> None:
     print(f"\n== {risultato['config']['nome']} (K={risultato['k_effettivo']}) ==")
-    for livello in ("chunk", "sentence"):
-        blocco = risultato["retrieval"][livello]
+    for livello in ("chunk_strict", "chunk_inclusive", "sentence_strict", "sentence_inclusive"):
+        blocco = (risultato.get("retrieval") or {}).get(livello) or {}
+        if not blocco:
+            continue
         print(
-            f"  {livello}: valutabili={blocco['n_valutabili']} "
-            f"non_valutabili={blocco['n_non_valutabili']}"
+            f"  {livello}: valutabili={blocco.get('n_valutabili', 0)} "
+            f"non_valutabili={blocco.get('n_non_valutabili', 0)}"
         )
-        for nome, stat in blocco["metriche"].items():
-            media = stat.get("mean")
-            print(f"    {nome}: {'n/a' if media is None else f'{media:.4f}'}")
+        metriche = blocco.get("metriche") or {}
+        for nome in ("precision", "recall", "mrr", "ndcg", "map", "hit_rate"):
+            media = (metriche.get(nome) or {}).get("mean")
+            if media is not None:
+                print(f"    {nome}: {media:.4f}")
     for nome, valore in risultato.get("ragas", {}).items():
         print(f"  ragas {nome}: {'n/a' if valore is None else f'{valore:.4f}'}")
 
@@ -357,11 +651,11 @@ def valuta_su_dataset(
     cfg = pipeline.cfg
     k = cfg.k_effettivo
     profiler = PerformanceProfiler()
-    profiler.imposta("n_chunks", len(pipeline.indice.nodes))
-    profiler.imposta("n_documents", len(samples))
+    profiler.imposta("n_samples", len(samples))
+    profiler.imposta("n_index_nodes", len(pipeline.indice.nodes))
     profiler.imposta(
-        "index_size",
-        len(pipeline.indice.nodes),
+        "n_source_documents",
+        sum(len(sample.documents) for sample in samples),
     )
     profiler.imposta("num_query_valutate", len(samples))
 
@@ -370,10 +664,14 @@ def valuta_su_dataset(
     domande, risposte, contesti, riferimenti = [], [], [], []
     latenze: List[float] = []
     token_retrieved: List[int] = []
-
+    chunk_per_domanda: Dict[int, int] = {}
+    for node in pipeline.indice.nodes:
+        qid = int(node.metadata.get("question_id", -1))
+        chunk_per_domanda[qid] = chunk_per_domanda.get(qid, 0) + 1
+    profiler.inizia()
     for idx, sample in enumerate(samples):
         question = sample.question
-        reference = sample.reference_answer
+        reference = sample.verified_reference_answer
         alignment = pipeline.alignment_for(idx)
 
         t0 = time.perf_counter()
@@ -386,9 +684,36 @@ def valuta_su_dataset(
                 profiler.registra(fase.removesuffix("_s"), secondi)
 
         retrieved_ids = [r.chunk_id for r in esito.retrieved]
-        valutazione = valuta_retrieval_campione(retrieved_ids, alignment, k=k)
+        if cfg.retrieval_mode in ("controlled", "per_question"):
+            valutazione = valuta_retrieval_campione(
+                retrieved_ids,
+                alignment,
+                k=k,
+            )
+        else:
+            reason = "global_mode_requires_pooled_qrels"
+            levels = (
+                "chunk",
+                "sentence",
+                "chunk_strict",
+                "chunk_inclusive",
+                "sentence_strict",
+                "sentence_inclusive",
+            )
+            valutazione = {
+                level: {
+                    "level": level,
+                    "evaluable": False,
+                    "reason": reason,
+                    "metrics": {},
+                }
+                for level in levels
+            }
+            valutazione["evaluation_scope"] = (
+                "global_without_pooled_relevance_judgments"
+            )
         valutazioni.append(valutazione)
-
+        evidence_diagnostics = diagnostiche_evidenza(alignment, esito.retrieved)
         context_texts = [r.text for r in esito.retrieved]
         domande.append(question)
         risposte.append(esito.answer)
@@ -401,27 +726,38 @@ def valuta_su_dataset(
         except Exception:
             token_retrieved.append(0)
 
-        dettagli.append(
-            {
-                "question_id": idx,
-                "sample_id": getattr(sample, "sample_id", str(idx)),
-                "question": question,
-                "reference": reference,
-                "answer": esito.answer,
-                "transformed_query": esito.transformed_query,
-                "subquestions": esito.subquestions,
-                "retrieved_ids": retrieved_ids,
-                "retrieved": [r.as_dict() for r in esito.retrieved],
-                "gold_chunk_ids": alignment.gold_chunk_ids,
-                "gold_sentence_ids": alignment.gold_sentence_ids,
-                "gold_sentence_coverage": alignment.gold_sentence_coverage,
-                "retrieval": valutazione,
-                "timings": esito.timings,
-                "total_latency_s": totale,
-            }
-        )
+        dettagli.append({
+            "question_id": idx,
+            "sample_id": sample.sample_id,
+            "n_chunks_question": chunk_per_domanda.get(idx, 0),
+            "question": question,
+            "original_generated_response":
+                sample.original_generated_response,
+            "verified_reference_answer": reference,
+            "answer": esito.answer,
+            # Mantiene il campo legacy, ma ora contiene solo il gold verificato.
+            "reference": reference,
+            "transformed_query": esito.transformed_query,
+            "subquestions": esito.subquestions,
+            "retrieved_ids": retrieved_ids,
+            "retrieved": [r.as_dict() for r in esito.retrieved],
+            "gold_chunk_ids": alignment.gold_chunk_ids,
+            "gold_sentence_ids": alignment.gold_sentence_ids,
+            "gold_sentence_coverage": alignment.gold_sentence_coverage,
+            "evidence_diagnostics": evidence_diagnostics,
+            "retrieval": valutazione,
+            "timings": esito.timings,
+            "total_latency_s": totale,
+            "retrieval_cache_hit": esito.cache_hit,
+            "latency_scope": (
+                "artifact_reuse" if esito.cache_hit else "full_pipeline"
+            ),
+            "trace_original": sample.metadata.get("trace_original", {}),
+            "original_utilized_sentence_ids": sample.utilized_sentence_ids,
+            "original_relevant_sentence_ids": sample.relevant_sentence_ids,
+        })
         print(f"  [{idx + 1}/{len(samples)}] {cfg.nome}")
-
+    profiler.termina()
     profiler.imposta(
         "retrieved_tokens_mean",
         (sum(token_retrieved) / len(token_retrieved)) if token_retrieved else None,
@@ -432,6 +768,10 @@ def valuta_su_dataset(
     retrieval_aggregato = {
         "chunk": aggrega_metriche(valutazioni, "chunk"),
         "sentence": aggrega_metriche(valutazioni, "sentence"),
+        "chunk_strict": aggrega_metriche(valutazioni, "chunk_strict"),
+        "chunk_inclusive": aggrega_metriche(valutazioni, "chunk_inclusive"),
+        "sentence_strict": aggrega_metriche(valutazioni, "sentence_strict"),
+        "sentence_inclusive": aggrega_metriche(valutazioni, "sentence_inclusive"),
     }
 
     ragas_enabled = (
@@ -444,15 +784,25 @@ def valuta_su_dataset(
     if ragas_enabled:
         print(f"  RAGAS su {len(domande)} campioni...")
         try:
-            ragas_metrics = calcola_metriche_ragas(
+            ragas_metrics, ragas_per_sample = calcola_metriche_ragas(
                 domande,
                 risposte,
                 contesti,
                 riferimenti,
                 batch_size=config.RAGAS_BATCH_SIZE,
             )
+            if len(ragas_per_sample) != len(dettagli):
+                raise ValueError(
+                    "Numero di risultati RAGAS diverso "
+                    "dal numero di campioni."
+                )
+            for dettaglio, scores in zip(
+                dettagli, ragas_per_sample
+            ):
+                dettaglio["ragas"] = scores
         except Exception as exc:  # RAGAS non deve far fallire il benchmark
             ragas_metrics = {}
+            ragas_per_sample = []
             ragas_reason = f"ragas_error: {type(exc).__name__}: {exc}"
             print(f"  RAGAS non disponibile: {ragas_reason}")
     else:
@@ -484,13 +834,13 @@ def valuta_su_dataset(
             dataset_subset=subset,
             split=config.RAGBENCH_SPLIT,
             sampling_seed=config.RANDOM_SEED,
-            num_samples=config.NUM_SAMPLES,
+            num_samples=len(samples),
             embedding_model=config.EMBED_MODEL,
             llm=config.LLM_MODEL,
             chunker=cfg.chunker,
             retriever=cfg.retrieval,
             reranker=cfg.reranker,
-            config_dict=config_dict_run(cfg, dataset_subset=subset),
+            config_dict=config_dict_run(cfg, dataset_subset=subset,num_samples=len(samples)),
             run_id=run_id,
         )
         risultato["run_id"] = run_id

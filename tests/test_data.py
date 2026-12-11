@@ -1,6 +1,7 @@
 """Test dello schema normalizzato e del campionamento deterministico."""
 
 from data import (
+    _chiave_dedup,
     carica_campioni_normalizzati,
     estrai_frasi_originali,
     estrai_frasi_rilevanti_dettagli,
@@ -27,6 +28,15 @@ def _record(**overrides):
     return record
 
 
+def test_dedup_key_ignora_il_generatore_ma_non_il_contratto():
+    base = _record()
+    altro_generatore = _record(response="Risposta diversa.", id="43")
+    assert _chiave_dedup(base) == _chiave_dedup(altro_generatore)
+
+    altro_contratto = _record(documents=["Contratto diverso, clausola 1."])
+    assert _chiave_dedup(base) != _chiave_dedup(altro_contratto)
+
+
 def test_sampling_is_deterministic_and_seeded():
     a = seleziona_indici(100, 10, seed=7)
     b = seleziona_indici(100, 10, seed=7)
@@ -50,7 +60,8 @@ def test_normalizza_campione_multidoc_and_annotations():
     assert sample.sample_id == "42"
     assert sample.question == "What is X?"
     assert sample.documents == ["Doc zero text. Second sentence.", "Doc one text."]
-    assert sample.reference_answer == "X is Y."
+    assert sample.original_generated_response == "X is Y."
+    assert sample.reference_answer is None
     assert sample.relevant_sentence_ids == ["0b", "1a"]
     assert sample.utilized_sentence_ids == ["1a"]
     assert sample.metadata["n_documents"] == 2
@@ -70,7 +81,8 @@ def test_missing_fields_and_nulls_do_not_become_gold():
         }
     )
     assert sample.documents == []
-    assert sample.reference_answer == ""
+    assert sample.original_generated_response == ""
+    assert sample.reference_answer is None
     assert sample.relevant_sentence_ids == []
     frasi, valutabile = estrai_frasi_rilevanti_dettagli(sample)
     assert frasi == []

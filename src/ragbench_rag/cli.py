@@ -61,6 +61,7 @@ def cmd_run(args) -> int:
     config.NUM_SAMPLES = args.samples
     config.RANDOM_SEED = args.seed
     config.SAMPLING_STRATEGY = args.sampling
+    config.RETRIEVAL_MODE = args.retrieval_mode
     if args.no_ragas:
         config.RAGAS_ENABLED = False
 
@@ -89,6 +90,7 @@ def cmd_run(args) -> int:
             num_samples=args.samples,
             seed=args.seed,
             strategy=args.sampling,
+            dedup_questions=args.dedup_questions,
         )
         print(f"Campioni caricati: {len(samples)}")
         risultati = esegui_esperimento(
@@ -159,13 +161,16 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[
             "baseline",
             "chunking",
+            "chunking_grid",
             "retrieval",
             "reranking",
             "query_processing",
             "prompting",
+            "best_pipeline",
+            "best_generation",
         ],
     )
-    p_run.add_argument("--dataset", default="covidqa")
+    p_run.add_argument("--dataset", default="techqa")
     p_run.add_argument("--split", default="validation", choices=["train", "validation", "test"])
     p_run.add_argument("--samples", type=int, default=20)
     p_run.add_argument("--seed", type=int, default=42)
@@ -180,6 +185,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Salta la generazione LLM e RAGAS (valuta solo il retrieval).",
     )
     p_run.add_argument("--resume", action="store_true")
+    p_run.add_argument(
+        "--dedup-questions",
+        action="store_true",
+        default=os.getenv("RAGBENCH_DEDUP_QUESTIONS", "").strip().lower()
+        in {"1", "true", "yes", "on"},
+        help=(
+            "Elimina le righe con stessa (domanda, documenti). TechQA passa da "
+            "304 righe a 152 task distinti; CuAD resta a 510."
+        ),
+    )
     p_run.add_argument("--dry-run", action="store_true")
     p_run.set_defaults(func=cmd_run)
 
@@ -194,6 +209,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("--run", required=True)
     p_report.add_argument("--outdir", default=None)
     p_report.set_defaults(func=cmd_report)
+    p_run.add_argument(
+        "--retrieval-mode",
+        choices=["controlled", "per_question", "global"],
+        default=os.getenv("RETRIEVAL_MODE", "controlled"),
+    )
 
     return parser
 

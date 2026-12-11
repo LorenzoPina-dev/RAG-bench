@@ -19,8 +19,8 @@ from metrics import percentile
 from runs import RunStore
 
 
-def carica_run(run_id: str) -> Dict[str, Any]:
-    store = RunStore()
+def carica_run(run_id: str, store: Optional[RunStore] = None) -> Dict[str, Any]:
+    store = store or RunStore()
     manifest = store.carica_manifest(run_id)
     risultati = store.carica_risultati(run_id)
     if not manifest or not risultati:
@@ -46,8 +46,8 @@ def _stat_metriche(blocco: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def riepilogo_run(run_id: str) -> Dict[str, Any]:
-    run = carica_run(run_id)
+def riepilogo_run(run_id: str, store: Optional[RunStore] = None) -> Dict[str, Any]:
+    run = carica_run(run_id, store=store)
     risultati = run["results"]
     riga: Dict[str, Any] = {
         "run_id": run_id,
@@ -62,10 +62,16 @@ def riepilogo_run(run_id: str) -> Dict[str, Any]:
         "candidate_pool": risultati.get("candidate_pool"),
         "num_campioni": risultati.get("num_campioni"),
     }
-    for livello in ("chunk", "sentence"):
+    for livello in (
+        "chunk_strict",
+        "chunk_inclusive",
+        "sentence_strict",
+        "sentence_inclusive",
+    ):
         for chiave, valore in _stat_metriche(
             risultati.get("retrieval", {}).get(livello, {})
         ).items():
+
             riga[f"{livello}_{chiave}"] = valore
     for nome, valore in (risultati.get("ragas") or {}).items():
         riga[f"ragas_{nome}"] = valore
@@ -108,14 +114,64 @@ def _valori_per_query(
             continue
         valore = (blocco.get("metrics") or {}).get(metrica)
         if isinstance(valore, (int, float)):
-            out[str(riga.get("sample_id"))] = float(valore)
+            out[_id_query(riga)] = float(valore)
     return out
+
+
+def _id_query(riga: Dict[str, Any]) -> str:
+    """Use a per-question key; sample_id may identify a source document shared by queries."""
+    query_id = riga.get("question_id")
+    if query_id is None:
+        query_id = riga.get("sample_id")
+    if query_id is None:
+        raise ValueError("Dettaglio senza question_id né sample_id")
+    return str(query_id)
+
+
+def verifica_stessa_coorte(run_a, run_b):
+    ma = run_a["manifest"]
+    mb = run_b["manifest"]
+    campi = (
+        "dataset",
+        "dataset_subset",
+        "split",
+        "sampling_seed",
+        "num_samples",
+    )
+    for campo in campi:
+        if ma.get(campo) != mb.get(campo):
+            raise ValueError(
+                f"Run non confrontabili: {campo} differente: "
+                f"{ma.get(campo)} vs {mb.get(campo)}"
+            )
+    config_a = ma.get("config") or {}
+    config_b = mb.get("config") or {}
+
+    for campo in ("dataset_revision", "sampling_strategy"):
+        if config_a.get(campo) != config_b.get(campo):
+            raise ValueError(
+                f"Run non confrontabili: {campo} differente: "
+                f"{config_a.get(campo)} vs {config_b.get(campo)}"
+            )
+    if ma.get("source_fingerprint") != mb.get("source_fingerprint"):
+        raise ValueError("Run non confrontabili: codice sorgente differente.")
+    ids_a_list = [_id_query(row) for row in run_a["details"]]
+    ids_b_list = [_id_query(row) for row in run_b["details"]]
+    if len(ids_a_list) != len(set(ids_a_list)) or len(ids_b_list) != len(set(ids_b_list)):
+        raise ValueError("question_id non univoco nelle run appaiate")
+    ids_a, ids_b = set(ids_a_list), set(ids_b_list)
+    if ids_a != ids_b:
+        raise ValueError(
+            "Le run non contengono esattamente "
+            "gli stessi campioni."
+        )
 
 
 def confronto_paired(
     run_a: Dict[str, Any], run_b: Dict[str, Any], livello: str, metrica: str
 ) -> Optional[Dict[str, float]]:
     """Bootstrap paired sulle stesse query; None se non ci sono query comuni."""
+    verifica_stessa_coorte(run_a, run_b)
     a = _valori_per_query(run_a, livello, metrica)
     b = _valori_per_query(run_b, livello, metrica)
     comuni = sorted(set(a) & set(b))
@@ -136,11 +192,13 @@ def confronta_run(run_ids: Sequence[str]) -> List[Dict[str, Any]]:
         "split",
         "retrieval_mode",
         "k_effettivo",
-        "chunk_recall_mean",
-        "sentence_recall_mean",
-        "sentence_mrr_mean",
-        "sentence_ndcg_mean",
-        "sentence_map_mean",
+        "chunk_strict_recall_mean",
+        "chunk_inclusive_recall_mean",
+        "sentence_strict_recall_mean",
+        "sentence_inclusive_recall_mean",
+        "sentence_strict_mrr_mean",
+        "sentence_strict_ndcg_mean",
+        "sentence_strict_map_mean",
     ]
     colonne = [c for c in colonne if c in df.columns]
     print(df[colonne].to_string(index=False))
@@ -150,7 +208,12 @@ def confronta_run(run_ids: Sequence[str]) -> List[Dict[str, Any]]:
         print(f"\nConfronti paired rispetto a {run_ids[0]}:")
         for run_id in run_ids[1:]:
             altro = carica_run(run_id)
-            for livello in ("chunk", "sentence"):
+            for livello in (
+                "chunk_strict",
+                "chunk_inclusive",
+                "sentence_strict",
+                "sentence_inclusive",
+            ):
                 for metrica in ("recall", "ndcg", "mrr", "map"):
                     ci = confronto_paired(base, altro, livello, metrica)
                     if ci:
@@ -186,7 +249,12 @@ def _grafico_latenze(run_id: str, details: List[Dict[str, Any]], outdir: str) ->
 
 def _grafico_metriche(riepilogo: Dict[str, Any], outdir: str) -> None:
     coppie = []
-    for livello in ("chunk", "sentence"):
+    for livello in (
+        "chunk_strict",
+        "chunk_inclusive",
+        "sentence_strict",
+        "sentence_inclusive",
+    ):
         for metrica in ("recall", "precision", "mrr", "ndcg", "map", "hit_rate"):
             valore = riepilogo.get(f"{livello}_{metrica}_mean")
             if valore is not None:

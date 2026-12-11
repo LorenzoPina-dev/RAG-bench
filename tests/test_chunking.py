@@ -103,7 +103,7 @@ def test_overlap_non_duplica_la_frase_nel_ranking_sentence_level():
     assert ranking.count("0b") == 1
 
 def test_analisi_chunking_usa_alignment_engine():
-    from esperimento_6_chunking_metrics import _analizza_corpus
+    from old.esperimento_6_chunking_metrics import _analizza_corpus
 
     samples = _samples()
     documents = costruisci_documenti(samples)

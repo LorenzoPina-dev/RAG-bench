@@ -59,7 +59,7 @@ def test_profilo_domanda_gold_e_chunk():
     assert profilo["n_gold_documents"] == 2
     assert profilo["n_utilized_gold"] == 1
     assert profilo["gold_sentence_ratio"] == pytest.approx(2 / 3)
-    assert profilo["chunks_64"] > profilo["chunks_512"]
+    assert profilo["chunks_64"] == profilo["chunks_512"] == 2
     assert profilo["gold_chunks_est_64"] >= profilo["n_gold_documents"]
     assert profilo["gold_chunks_est_512"] >= profilo["n_gold_documents"]
 
@@ -141,9 +141,9 @@ def test_raccomandazione_trova_un_chunk_size_utile():
         overlap_ratio=0.25,
     )
     assert rec["quality"] == "good"
-    assert rec["recommended_chunk_size"] == 512
+    assert rec["recommended_chunk_size"] == 1024
     assert rec["recommended_top_k"] == 20
-    assert rec["recommended_overlap"] == 128
+    assert rec["recommended_overlap"] == 256
 
 
 def test_raccomandazione_segnala_corpus_triviale():

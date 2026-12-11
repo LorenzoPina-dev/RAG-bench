@@ -35,8 +35,29 @@ plotly = ["plotly>=5.20.0"]
 ragbench-rag = "ragbench_rag:run"
 
 [build-system]
-requires = ["uv_build>=0.8.0,<0.9.0"]
-build-backend = "uv_build"
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ragbench_rag"]
+py-modules = [
+    "config",
+    "data",
+    "chunking",
+    "cache",
+    "framework_base",
+    "ground_truth",
+    "metrics",
+    "retrieval",
+    "runner",
+    "runs",
+    "experiments",
+    "report",
+    "analizza_dataset",
+]
+
+[tool.setuptools.package-dir]
+ragbench_rag = "src/ragbench_rag"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

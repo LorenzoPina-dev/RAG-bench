@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from data import DatasetSample, _campo, normalizza_testo
@@ -26,8 +27,30 @@ from data import DatasetSample, _campo, normalizza_testo
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
 
-def _token(testo: str) -> List[str]:
-    return _TOKEN_RE.findall(normalizza_testo(testo).lower())
+# L'allineamento confronta ogni chunk con ogni frase della stessa domanda:
+# normalizzazione e tokenizzazione sono chiamate milioni di volte sugli stessi
+# testi (ogni contratto CuAD è riusato da 5 domande). La cache è pura e senza
+# stato, quindi può essere condivisa senza rischi.
+@lru_cache(maxsize=100_000)
+def _token(testo: str) -> Tuple[str, ...]:
+    return tuple(_TOKEN_RE.findall(normalizza_testo(testo).lower()))
+
+
+@lru_cache(maxsize=100_000)
+def _token_testo(testo: str) -> str:
+    """Token concatenati: permette un match pieno in C invece che in Python."""
+    return " ".join(_token(testo))
+
+
+def _min_match_tokens(n: int, min_token_parziale: int = 3) -> int:
+    """Lunghezza minima di un blocco contiguo perché un match parziale valga."""
+    return min(min_token_parziale, max(2, (n + 3) // 4))
+
+
+def _kgrammi(token: Sequence[str], k: int) -> frozenset:
+    if k <= 0 or len(token) < k:
+        return frozenset()
+    return frozenset(token[i:i + k] for i in range(len(token) - k + 1))
 
 
 @dataclass(frozen=True)
@@ -94,17 +117,27 @@ class AlignmentResult:
     unaligned_sentence_ids: List[str]
     evaluable: bool
     reason: Optional[str] = None
+    sentence_coverage_by_id: Dict[str, float] = field(
+        default_factory=dict
+    )
 
     @property
     def gold_sentence_coverage(self) -> Optional[float]:
+        """
+        Copertura media stimata delle frasi gold,
+        pesata uniformemente per frase.
+        """
         if not self.gold_sentence_ids:
             return None
-        trovati = len(self.gold_sentence_ids) - len(self.unmapped_gold_sentence_ids)
-        return trovati / len(self.gold_sentence_ids)
+        scores = [
+            self.sentence_coverage_by_id.get(sentence_id, 0.0)
+            for sentence_id in self.gold_sentence_ids
+        ]
+        return sum(scores) / len(scores)
 
     @property
     def gold_chunk_ids(self) -> List[str]:
-        """Chunk che contengono almeno una frase gold completa."""
+        """Chunk che contengono almeno una frase gold completa (strict)."""
         gold = set(self.gold_sentence_ids)
         return [
             chunk.chunk_id
@@ -112,17 +145,57 @@ class AlignmentResult:
             if gold.intersection(chunk.sentence_ids)
         ]
 
+    @property
+    def gold_chunk_ids_strict(self) -> List[str]:
+        return self.gold_chunk_ids
+
+    @property
+    def gold_chunk_ids_inclusive(self) -> List[str]:
+        """Chunk che contengono una frase gold completa o parziale.
+
+        Inclusivo = match full/partial, oppure overlap contiguo significativo
+        (>=25% della frase e >=3 token) per coprire frasi spezzate.
+        """
+        gold = set(self.gold_sentence_ids)
+        out = []
+        for chunk in self.chunks:
+            trovato = False
+            for sid, match in chunk.sentence_matches.items():
+                if sid not in gold:
+                    continue
+                status = match.get("status")
+                cov = float(match.get("coverage") or 0.0)
+                matched = int(match.get("matched_tokens") or 0)
+                if status in ("full", "partial") or (matched >= 3 and cov >= 0.25):
+                    trovato = True
+                    break
+            if trovato:
+                out.append(chunk.chunk_id)
+        return out
 
     def sentence_ranking(self, ranked_chunk_ids: Sequence[str]) -> List[str]:
-        """Converte un ranking di chunk in un ranking di frasi.
-
-        Una frase compare alla posizione del primo chunk (miglior rank) che la
-        contiene. I duplicati vengono eliminati: la stessa informazione non
-        viene contata più volte.
-        """
+        """Converte un ranking di chunk in un ranking di frasi (strict)."""
         return ranking_frasi_da_chunk(
             ranked_chunk_ids, {c.chunk_id: c.sentence_ids for c in self.chunks}
         )
+
+    def sentence_ranking_strict(self, ranked_chunk_ids: Sequence[str]) -> List[str]:
+        return self.sentence_ranking(ranked_chunk_ids)
+
+    def sentence_ranking_inclusive(self, ranked_chunk_ids: Sequence[str]) -> List[str]:
+        """Ranking di frasi includendo match full/partial e overlap significativo."""
+        mapping: Dict[str, List[str]] = {}
+        for chunk in self.chunks:
+            ids = []
+            for sid, match in chunk.sentence_matches.items():
+                status = match.get("status")
+                cov = float(match.get("coverage") or 0.0)
+                matched = int(match.get("matched_tokens") or 0)
+                if status in ("full", "partial") or (matched >= 3 and cov >= 0.25):
+                    ids.append(sid)
+            ids = sorted(ids, key=lambda sid: _posizione_sentence(self.sentence_records, sid))
+            mapping[chunk.chunk_id] = ids
+        return ranking_frasi_da_chunk(ranked_chunk_ids, mapping)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -169,90 +242,88 @@ def _run_contiguo_comune(a: List[str], b: List[str]) -> Tuple[int, int, int]:
 def abbina_frase_a_chunk(
     chunk_text: str,
     sentence_text: str,
-    soglia_parziale: float = 0.6,
+    soglia_parziale: float = 0.25,
     min_token_parziale: int = 3,
 ) -> Dict[str, Any]:
     """Determina se un chunk contiene (in tutto o in parte) una frase.
 
-    - ``full``: la frase normalizzata è interamente nel chunk.
-    - ``partial``: il chunk copre una parte contigua e significativa della
-      frase (caso tipico di frase spezzata tra due chunk).
-    - ``none``: nessuna corrispondenza affidabile.
+        - ``full``: la frase normalizzata è interamente nel chunk.
+        - ``partial``: il chunk copre una parte contigua e significativa della
+        frase (caso tipico di frase spezzata tra due chunk).
+        - ``none``: nessuna corrispondenza affidabile.
 
-    Il match parziale non viene mai usato come gold a livello di chunk: serve
-    solo a documentare la frammentazione e a ricostruire la copertura a livello
-    di frase.
+        Il match parziale non viene mai usato come gold a livello di chunk: serve
+        solo a documentare la frammentazione e a ricostruire la copertura a livello
+        di frase.
     """
-    chunk_norm = normalizza_testo(chunk_text)
-    sentence_norm = normalizza_testo(sentence_text)
-    if not sentence_norm or not chunk_norm:
+    sentence_tokens = _token(sentence_text)
+    chunk_tokens = _token(chunk_text)
+
+    n = len(sentence_tokens)
+
+    if not sentence_tokens or not chunk_tokens:
         return {
             "status": "none",
             "coverage": 0.0,
-            "sentence_tokens": 0,
+            "sentence_tokens": n,
             "matched_tokens": 0,
+            "matched_intervals": [],
         }
 
-    sentence_tokens = _token(sentence_norm)
-    if not sentence_tokens:
-        return {
-            "status": "none",
-            "coverage": 0.0,
-            "sentence_tokens": 0,
-            "matched_tokens": 0,
-        }
+    full_match = (
+        n <= len(chunk_tokens)
+        and f" {_token_testo(sentence_text)} " in f" {_token_testo(chunk_text)} "
+    )
 
-    if sentence_norm in chunk_norm:
+    if full_match:
         return {
             "status": "full",
             "coverage": 1.0,
-            "sentence_tokens": len(sentence_tokens),
-            "matched_tokens": len(sentence_tokens),
+            "sentence_tokens": n,
+            "matched_tokens": n,
+            "matched_intervals": [(0, n)],
         }
 
-    chunk_tokens = _token(chunk_norm)
-    if not chunk_tokens:
-        return {
-            "status": "none",
-            "coverage": 0.0,
-            "sentence_tokens": len(sentence_tokens),
-            "matched_tokens": 0,
-        }
+    matcher = SequenceMatcher(
+        None,
+        sentence_tokens,
+        chunk_tokens,
+        autojunk=False,
+    )
 
-    # Caso tipico di frase spezzata: il chunk è una porzione contigua della
-    # frase (prefisso/suffix/parte interna).
-    if chunk_norm in sentence_norm:
-        copertura = len(chunk_tokens) / len(sentence_tokens)
-        if copertura >= soglia_parziale:
-            return {
-                "status": "partial",
-                "coverage": copertura,
-                "sentence_tokens": len(sentence_tokens),
-                "matched_tokens": len(chunk_tokens),
-            }
+    blocks = matcher.get_matching_blocks()
 
-    if len(chunk_tokens) < min_token_parziale:
-        return {
-            "status": "none",
-            "coverage": 0.0,
-            "sentence_tokens": len(sentence_tokens),
-            "matched_tokens": 0,
-        }
+    min_match_tokens = _min_match_tokens(n, min_token_parziale)
+    intervals = [
+        (block.a, block.a + block.size)
+        for block in blocks
+        if block.size >= min_match_tokens
+    ]
 
-    lunghezza, _, _ = _run_contiguo_comune(sentence_tokens, chunk_tokens)
-    copertura = lunghezza / len(sentence_tokens) if sentence_tokens else 0.0
-    if copertura >= soglia_parziale:
-        return {
-            "status": "partial",
-            "coverage": copertura,
-            "sentence_tokens": len(sentence_tokens),
-            "matched_tokens": lunghezza,
-        }
+    intervals = _merge_intervalli(intervals)
+
+    matched_tokens = sum(
+        end - start
+        for start, end in intervals
+    )
+
+    coverage = matched_tokens / n
+
+    if (
+        matched_tokens >= min_match_tokens
+        and coverage >= soglia_parziale
+    ):
+        status = "partial"
+
+    else:
+        status = "none"
+
     return {
-        "status": "none",
-        "coverage": copertura,
-        "sentence_tokens": len(sentence_tokens),
-        "matched_tokens": lunghezza,
+        "status": status,
+        "coverage": coverage,
+        "sentence_tokens": n,
+        "matched_tokens": matched_tokens,
+        "matched_intervals": intervals,
     }
 
 
@@ -386,11 +457,26 @@ class GroundTruthAlignmentEngine:
         gold: List[str],
         utilized: List[str],
         chunks: Sequence[Any],
+        intervalli_per_frase: Optional[Dict[
+            str,
+            List[Tuple[int, int]]
+        ]] = None,
     ) -> AlignmentResult:
-
+        intervalli_per_frase = intervalli_per_frase or {}
         per_documento: Dict[int, List[SentenceRecord]] = {}
         for sentence in sentence_records:
             per_documento.setdefault(sentence.doc_idx, []).append(sentence)
+
+        # Prefiltro esatto: un match parziale richiede almeno un blocco
+        # contiguo di ``min_match_tokens`` token comuni, quindi almeno un
+        # k-gramma comune. Se non c'è, ``abbina_frase_a_chunk`` darebbe "none"
+        # e possiamo evitare SequenceMatcher (la parte costosa). I k-grammi
+        # sono calcolati una volta per frase e una volta per chunk.
+        kgram_frasi: Dict[str, Tuple[int, frozenset]] = {}
+        for sentence in sentence_records:
+            tokens = _token(sentence.sentence_text)
+            k = _min_match_tokens(len(tokens))
+            kgram_frasi[sentence.sentence_id] = (k, _kgrammi(tokens, k))
 
         chunk_records: List[ChunkRecord] = []
         sentence_to_chunks: Dict[str, List[str]] = {}
@@ -399,8 +485,16 @@ class GroundTruthAlignmentEngine:
         for raw in chunks:
             cr = _coerce_chunk(raw, qkey)
             candidate = per_documento.get(cr.doc_idx, [])
+            chunk_tokens = _token(cr.text)
+            chunk_kgram: Dict[int, frozenset] = {}
             matches: Dict[str, Dict[str, Any]] = {}
             for sentence in candidate:
+                k, grams = kgram_frasi[sentence.sentence_id]
+                if grams:
+                    if k not in chunk_kgram:
+                        chunk_kgram[k] = _kgrammi(chunk_tokens, k)
+                    if not (grams & chunk_kgram[k]):
+                        continue
                 esito = abbina_frase_a_chunk(cr.text, sentence.sentence_text)
                 if esito["status"] != "none":
                     matches[sentence.sentence_id] = esito
@@ -420,19 +514,55 @@ class GroundTruthAlignmentEngine:
             cr.sentence_matches = matches
             if not matches:
                 unmatched.append(cr.chunk_id)
-            for sid in matches:
-                sentence_to_chunks.setdefault(sid, []).append(cr.chunk_id)
+            for sid, match in matches.items():
+                if match["status"] != "none":
+                    sentence_to_chunks.setdefault(
+                        sid, []
+                    ).append(cr.chunk_id)
+                    intervalli_per_frase.setdefault(
+                        sid, []
+                    ).extend(
+                        match.get("matched_intervals", [])
+                    )
             chunk_records.append(cr)
 
         # Frasi gold non mappate a nessun chunk: mapping fallito, non gold
         # automatico.
         all_mapped = set(sentence_to_chunks)
-        unmapped_gold = [sid for sid in gold if sid not in all_mapped]
+        sentence_coverage_by_id = {}
+        for sentence in sentence_records:
+            sid = sentence.sentence_id
+            intervals = _merge_intervalli(
+                intervalli_per_frase.get(sid, [])
+            )
+            total_tokens = len(_token(sentence.sentence_text))
+            covered_tokens = sum(
+                end - start
+                for start, end in intervals
+            )
+            coverage = (
+                min(covered_tokens / total_tokens, 1.0)
+                if total_tokens
+                else 0.0
+            )
+            sentence_coverage_by_id[sid] = coverage
+
+        unmapped_gold = [
+            sid
+            for sid in gold
+            if sentence_coverage_by_id.get(sid, 0.0) == 0.0
+        ]
         unaligned = [
             s.sentence_id for s in sentence_records if s.sentence_id not in all_mapped
         ]
-
-        evaluable = bool(gold) and bool(sentence_records)
+        evaluable = (
+            bool(gold)
+            and bool(sentence_records)
+            and any(
+                sentence_coverage_by_id.get(sid, 0.0) > 0.0
+                for sid in gold
+            )
+        )
         reason = None
         if not sentence_records:
             reason = "no_original_sentences"
@@ -440,7 +570,6 @@ class GroundTruthAlignmentEngine:
             reason = "no_relevant_sentence_annotations"
         elif not any(c.sentence_ids for c in chunk_records):
             reason = "no_chunk_contains_a_relevant_sentence"
-
         return AlignmentResult(
             question_id=qkey,
             chunks=chunk_records,
@@ -453,6 +582,7 @@ class GroundTruthAlignmentEngine:
             unaligned_sentence_ids=unaligned,
             evaluable=evaluable,
             reason=reason,
+            sentence_coverage_by_id=sentence_coverage_by_id,
         )
 
 
@@ -470,6 +600,23 @@ def _posizione_sentence(sentences: Sequence[SentenceRecord], sentence_id: str) -
         if s.sentence_id == sentence_id:
             return s.original_position
     return 10**9
+
+def _merge_intervalli(
+    intervalli: List[Tuple[int, int]]
+) -> List[Tuple[int, int]]:
+    if not intervalli:
+        return []
+    intervalli = sorted((start, end) for start, end in intervalli)
+    merged = [intervalli[0]]
+    for start, end in intervalli[1:]:
+        if start > merged[-1][1]:
+            merged.append((start, end))
+        else:
+            merged[-1] = (
+                merged[-1][0],
+                max(merged[-1][1], end),
+            )
+    return merged
 
 
 def _coerce_chunk(raw: Any, qkey: str) -> ChunkRecord:

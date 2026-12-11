@@ -12,6 +12,7 @@ from llama_index.core import (
     VectorStoreIndex,
     get_response_synthesizer,
 )
+from llama_index.core.schema import TextNode
 from llama_index.core.indices.query.query_transform import HyDEQueryTransform
 from llama_index.core.indices.query.query_transform.base import BaseQueryTransform
 from llama_index.core.postprocessor import LLMRerank, SentenceTransformerRerank
@@ -31,6 +32,7 @@ from chunking import crea_splitter
 from config import (
     EMBED_MODEL,
     LLM_BASE_URL,
+    LLM_CONTEXT_WINDOW,
     LLM_MODEL,
     LLM_TEMPERATURE,
     LLM_THINKING,
@@ -54,6 +56,7 @@ def get_llm():
             model=LLM_MODEL,
             base_url=LLM_BASE_URL,
             temperature=LLM_TEMPERATURE,
+            context_window=LLM_CONTEXT_WINDOW,
             request_timeout=LLM_TIMEOUT,
             thinking=LLM_THINKING,
         )
@@ -139,8 +142,10 @@ class IndiceRAG:
     alignment_engine: Any = None
     alignments: Dict[int, Any] | None = None
 
-    def chiudi(self) -> None:
-        if self.persist:
+    def chiudi(self, force: bool = False) -> None:
+        if self.persist and not force:
+            return
+        if self.client is None or not self.collection_name:
             return
         try:
             if self.client.collection_exists(self.collection_name):
@@ -264,6 +269,181 @@ def crea_vector_store(
     return vector_store, name, client
 
 
+def costruisci_nodi(
+    documents: List[Document],
+    chunker_type: str = "recursive",
+    samples: Optional[List[Any]] = None,
+    **chunker_kwargs,
+) -> tuple[List[Any], Any, Dict[int, Any]]:
+    """Chunking + provenance + embedding, senza creare la collezione.
+
+    I documenti con lo stesso testo vengono chunkati una sola volta: CuAD
+    riusa lo stesso contratto per più domande, quindi senza questo passaggio
+    lo stesso contratto verrebbe spezzato (ed embeddato) una volta per
+    domanda. I chunk e gli embedding vengono salvati in una cache persistente
+    (``chunk_cache``), così le fasi successive e i rilanci non ricalcolano.
+
+    Gli embedding sono salvati sui nodi: l'indice globale e gli indici
+    temporanei per domanda non ricalcolano nulla.
+    """
+    from data import assegna_chunk_ids
+    import chunk_cache
+
+    Settings.embed_model = get_embed_model()
+    embed_model = get_embed_model()
+    splitter = crea_splitter(
+        chunker_type,
+        embed_model=embed_model if chunker_type == "semantic" else None,
+        **chunker_kwargs,
+    )
+
+    # Raggruppa i documenti per testo. L'ordine dei gruppi è la prima
+    # occorrenza, quindi i chunk di ogni domanda restano nell'ordine dei suoi
+    # documenti.
+    gruppi: Dict[str, Dict[str, Any]] = {}
+    for document in documents:
+        testo_documento = document.get_content()
+        gruppo = gruppi.setdefault(
+            testo_documento, {"document": document, "occorrenze": []}
+        )
+        gruppo["occorrenze"].append(dict(document.metadata or {}))
+
+    nodi: List[Any] = []
+    testi_per_documento: Dict[str, List[str]] = {}
+    metadati_per_documento: Dict[str, List[Dict[str, Any]]] = {}
+    embeddings_per_testo: Dict[str, Any] = {}
+    documenti_da_salvare: List[str] = []
+    for testo_documento, gruppo in gruppi.items():
+        voce = chunk_cache.carica(
+            testo_documento, chunker_type, chunker_kwargs, EMBED_MODEL
+        )
+        if voce is None:
+            spezzati = splitter.get_nodes_from_documents([gruppo["document"]])
+            testi = [nodo.get_content() for nodo in spezzati]
+            metadati = [dict(nodo.metadata or {}) for nodo in spezzati]
+            documenti_da_salvare.append(testo_documento)
+        else:
+            testi = list(voce["texts"])
+            metadati = [dict(m) for m in (voce.get("metadatas") or [{}] * len(testi))]
+            if not voce.get("embeddings"):
+                documenti_da_salvare.append(testo_documento)
+
+        testi_per_documento[testo_documento] = testi
+        metadati_per_documento[testo_documento] = metadati
+        if voce and voce.get("embeddings"):
+            for testo_chunk, embedding in zip(testi, voce["embeddings"]):
+                embeddings_per_testo[testo_chunk] = embedding
+
+        for occorrenza in gruppo["occorrenze"]:
+            for testo_chunk, meta_base in zip(testi, metadati):
+                # I campi di provenienza vengono sempre presi dall'occorrenza
+                # corrente: il documento rappresentativo in cache può
+                # appartenere a un'altra domanda.
+                meta_pulito = {
+                    chiave: valore
+                    for chiave, valore in meta_base.items()
+                    if chiave
+                    not in {
+                        "question_id",
+                        "doc_idx",
+                        "sample_id",
+                        "corpus_id",
+                        "num_source_docs",
+                        "document_id",
+                    }
+                }
+                nodo = TextNode(
+                    text=testo_chunk, metadata={**meta_pulito, **occorrenza}
+                )
+                nodi.append(nodo)
+
+    if not nodi:
+        raise ValueError("Nessun nodo prodotto dal chunker selezionato.")
+    nodi = assegna_chunk_ids(nodi)
+    alignment_engine, alignments = _annota_provenienza(
+        nodi, chunker_type, chunker_kwargs, samples
+    )
+
+    # Calcola gli embedding solo per i testi non ancora in cache.
+    da_embedare = sorted(
+        {nodo.get_content() for nodo in nodi} - set(embeddings_per_testo)
+    )
+    if da_embedare:
+        from llama_index.core.indices.utils import embed_nodes
+
+        temporanei = [TextNode(text=testo) for testo in da_embedare]
+        calcolati = embed_nodes(temporanei, embed_model, show_progress=False)
+        for nodo in temporanei:
+            embeddings_per_testo[nodo.get_content()] = calcolati[nodo.node_id]
+    for nodo in nodi:
+        nodo.embedding = embeddings_per_testo[nodo.get_content()]
+
+    # Qdrant accetta solo interi o UUID come point ID: il chunk_id testuale
+    # resta nei metadati (metriche/ranking), l'ID interno è un UUID stabile.
+    for nodo in nodi:
+        chunk_id = nodo.metadata.get("chunk_id")
+        if chunk_id:
+            nodo.id_ = qdrant_point_id(chunk_id)
+        # I metadati servono a filtri/metriche e restano nel payload, ma non
+        # devono entrare nell'embedding né nel contesto dell'LLM (altrimenti
+        # chunker, parametri e id falsano il confronto e consumano token).
+        chiavi = list(nodo.metadata.keys())
+        nodo.excluded_embed_metadata_keys = chiavi
+        nodo.excluded_llm_metadata_keys = list(chiavi)
+
+    for testo_documento in documenti_da_salvare:
+        testi = testi_per_documento[testo_documento]
+        if any(testo not in embeddings_per_testo for testo in testi):
+            # Embedding mancante (voce parziale): non salvare uno stato incompleto.
+            continue
+        chunk_cache.salva(
+            testo_documento,
+            chunker_type,
+            chunker_kwargs,
+            EMBED_MODEL,
+            testi,
+            metadatas=metadati_per_documento[testo_documento],
+            embeddings=[embeddings_per_testo[testo] for testo in testi],
+        )
+    return nodi, alignment_engine, alignments
+
+
+def costruisci_indice_da_nodi(
+    nodes: List[Any],
+    collection_prefix: str = "ragbench_q",
+    alignment_engine: Any = None,
+    alignments: Dict[int, Any] | None = None,
+) -> IndiceRAG:
+    """Crea una collezione Qdrant contenente solo i nodi passati.
+
+    Usato dalla modalità ``per_question``: ogni domanda ha la propria
+    collezione, cancellata subito dopo la query, quindi nessun punto di altre
+    domande è visibile al retriever.
+    """
+    Settings.embed_model = get_embed_model()
+    vector_store, name, client = crea_vector_store(
+        prefix=collection_prefix, ricrea=True
+    )
+    storage_context = StorageContext.from_defaults(vector_store=vector_store)
+    index = VectorStoreIndex(
+        list(nodes),
+        storage_context=storage_context,
+        show_progress=False,
+    )
+    return IndiceRAG(
+        index=index,
+        nodes=list(nodes),
+        collection_name=name,
+        client=client,
+        vector_store=vector_store,
+        chunker_type="per_question",
+        chunker_kwargs={},
+        persist=False,
+        alignment_engine=alignment_engine,
+        alignments=alignments,
+    )
+
+
 def costruisci_indice(
     documents: List[Document],
     chunker_type: str = "recursive",
@@ -277,27 +457,13 @@ def costruisci_indice(
     **chunker_kwargs,
 ) -> IndiceRAG:
     from cache import chiave_indice
-    from data import assegna_chunk_ids
 
-    Settings.embed_model = get_embed_model()
-    splitter = crea_splitter(
-        chunker_type,
-        embed_model=get_embed_model() if chunker_type == "semantic" else None,
+    nodes, alignment_engine, alignments = costruisci_nodi(
+        documents,
+        chunker_type=chunker_type,
+        samples=samples,
         **chunker_kwargs,
     )
-    nodes = splitter.get_nodes_from_documents(documents)
-    if not nodes:
-        raise ValueError("Nessun nodo prodotto dal chunker selezionato.")
-    nodes = assegna_chunk_ids(list(nodes))
-    alignment_engine, alignments = _annota_provenienza(
-        nodes, chunker_type, chunker_kwargs, samples
-    )
-    # Qdrant accetta solo interi o UUID come point ID: il chunk_id testuale
-    # resta nei metadati (metriche/ranking), l'ID interno è un UUID stabile.
-    for node in nodes:
-        chunk_id = node.metadata.get("chunk_id")
-        if chunk_id:
-            node.id_ = qdrant_point_id(chunk_id)
 
     collection_name = None
     if use_cache:
@@ -313,7 +479,9 @@ def costruisci_indice(
             split=split or config.RAGBENCH_SPLIT,
             sample_ids=sample_ids,
         )
-        collection_name = f"{collection_prefix}_{chiave}"
+        # v2: embedding senza metadati. Invalida le collezioni persistenti
+        # create con la versione precedente (metadati inclusi nell'embedding).
+        collection_name = f"{collection_prefix}_v2_{chiave}"
 
     client = _nuovo_client()
     riusa = bool(
@@ -417,9 +585,10 @@ def costruisci_retriever(
             filters=filters,
         )
     if strategy == "sparse":
-        return BM25Retriever.from_defaults(
-            nodes=indice.nodes,
+        return VectorIndexRetriever(
+            index=indice.index,
             similarity_top_k=top_k,
+            vector_store_query_mode=VectorStoreQueryMode.SPARSE,
             filters=filters,
         )
     if strategy == "hybrid":

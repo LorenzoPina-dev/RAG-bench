@@ -13,7 +13,7 @@ coppia ``config``/``split`` calcola:
 Uso tipico::
 
     uv run python analizza_dataset.py --max-questions 500
-    uv run python analizza_dataset.py --configs covidqa,cuad --splits test
+    uv run python analizza_dataset.py --configs techqa,cuad --splits test
     uv run python analizza_dataset.py --token-estimator tiktoken --save-details
 
 Gli output principali finiscono in ``results/dataset_analysis``:
@@ -221,11 +221,11 @@ def profilo_domanda(
         "config": sample.metadata.get("dataset_name"),
         "sample_id": sample.sample_id,
         "question": sample.question,
-        "answer": sample.reference_answer,
+        "answer": sample.original_generated_response,
         "question_words": conta_parole(sample.question),
-        "answer_words": conta_parole(sample.reference_answer),
-        "answer_chars": len(sample.reference_answer or ""),
-        "answer_tokens": conta_token_stimati(sample.reference_answer, token_estimator),
+        "answer_words": conta_parole(sample.original_generated_response),
+        "answer_chars": len(sample.original_generated_response),
+        "answer_tokens": conta_token_stimati(sample.original_generated_response, token_estimator),
         "n_documents": len(documenti),
         "n_sentences": corpus_sentences,
         "corpus_chars": corpus_chars,
@@ -252,9 +252,9 @@ def profilo_domanda(
         "doc_sentences": doc_sentences,
         "doc_hashes": doc_hashes,
         "question_hash": _hash_text(sample.question),
-        "answer_hash": _hash_text(sample.reference_answer),
+        "answer_hash": _hash_text(sample.original_generated_response),
         "n_empty_question": int(not sample.question.strip()),
-        "n_empty_answer": int(not sample.reference_answer.strip()),
+        "n_empty_answer": int(not sample.original_generated_response.strip()),
         "n_empty_documents": sum(1 for d in documenti if not str(d).strip()),
     }
 
