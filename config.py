@@ -103,10 +103,23 @@ RAGBENCH_POOL = int(os.getenv("RAGBENCH_POOL", "0") or 0)
 # TechQA ripete ogni domanda con due generatori: senza dedup il retrieval
 # valuta 304 righe per 152 task distinti.
 RAGBENCH_DEDUP_QUESTIONS = os.getenv(
-    "RAGBENCH_DEDUP_QUESTIONS", "0"
+    "RAGBENCH_DEDUP_QUESTIONS", "1"
 ).strip().lower() in {"1", "true", "yes", "on"}
 
-# Retrieval mode
+# Dataset-aware benchmark protocol
+MIN_CHUNKS_PER_TASK = int(os.getenv("MIN_CHUNKS_PER_TASK", "20"))
+CHUNK_GRID_SIZES = [
+    int(value) for value in os.getenv("CHUNK_GRID_SIZES", "64,128,256").split(",")
+    if value.strip()
+]
+CHUNK_GRID_OVERLAP_RATIO = float(os.getenv("CHUNK_GRID_OVERLAP_RATIO", "0.20"))
+K_VALUES = [
+    int(value) for value in os.getenv("K_VALUES", "1,3,5,10,20").split(",")
+    if value.strip()
+]
+
+# Retrieval mode: global resta disponibile per analisi legacy, ma è vietata
+# dal comando study che esegue il protocollo primario isolato.
 RETRIEVAL_MODE = os.getenv("RETRIEVAL_MODE", "controlled")  # controlled|per_question|global
 
 # Reproducibility
