@@ -262,7 +262,12 @@ def calcola_metriche_chunking(
         ambiguous = list(getattr(alignment, "ambiguous_gold_sentence_ids", []) or [])
         unmapped_ids = list(getattr(alignment, "unmapped_gold_sentence_ids", []) or [])
         requested_count = len(set(ids) | set(unmapped_ids))
-        mapped_unambiguous_count = len(set(valid_ids) - set(ambiguous))
+        mapped_chunk_ids = set(
+            (getattr(alignment, "sentence_to_chunks", {}) or {}).keys()
+        )
+        mapped_unambiguous_count = len(
+            (set(valid_ids) - set(ambiguous)) & mapped_chunk_ids
+        )
         alignment_success = (
             mapped_unambiguous_count / requested_count if requested_count else None
         )
