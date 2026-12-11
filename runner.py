@@ -230,8 +230,8 @@ def diagnostiche_evidenza(
     strict = evaluate_evidence(inclusive=False)
     return {
         **inclusive,
-        "gold_evidence_strict": strict,
-        "gold_evidence_inclusive": inclusive,
+        "gold_evidence_strict": {"evaluable": bool(strict["n_gold_evidences"]), **strict},
+        "gold_evidence_inclusive": {"evaluable": bool(inclusive["n_gold_evidences"]), **inclusive},
         "chunk_coverage_at_k": chunk_coverage,
         "token_coverage_at_k": corpus_token_coverage,
         "source_tokens_total": source_token_total,
