@@ -176,3 +176,11 @@ def test_structured_output_json_validation():
     )
     assert valid["structured_output_valid_json"] is True
     assert invalid["structured_output_valid_json"] is False
+
+
+
+def test_empty_chunk_set_means_zero_source_coverage():
+    metrics = calcola_metriche_chunking(
+        ["alpha beta gamma"], [], target_chunk_size=3
+    )
+    assert metrics["overlap_redundancy"]["source_token_coverage"] == 0.0
