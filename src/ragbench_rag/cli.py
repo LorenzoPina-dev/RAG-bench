@@ -203,14 +203,32 @@ def _parse_int_list(value: str, *, argument: str) -> list[int]:
 
 
 def _study_plan(dataset: str, chunk_sizes: list[int], k_values: list[int], phases: list[str]) -> dict:
-    counts = {
-        "chunking": len(chunk_sizes),  # primary grid: recursive baseline chunker only
-        "retrieval": 3 * len(k_values),
-        "reranking": 4,
-        "query_processing": 5,
-        "prompting": 4,
+    profiles = {
+        "techqa": {"candidate_k": 20, "rerank_top_n": 10},
+        "cuad": {"candidate_k": 30, "rerank_top_n": 20},
     }
-    selected = {phase: counts[phase] for phase in phases}
+    profile = profiles[dataset]
+    chunking_configs = [
+        f"recursive_{size}_{round(size * 0.20)}" for size in chunk_sizes
+    ]
+    phase_configs = {
+        "chunking": chunking_configs,
+        "retrieval": [
+            f"{strategy}_top{k}"
+            for strategy in ("dense", "sparse", "hybrid")
+            for k in k_values
+        ],
+        "reranking": [
+            f"{strategy}_pool{profile['candidate_k']}_top{profile['rerank_top_n']}"
+            for strategy in ("baseline", "cross_encoder", "flashrank", "llm")
+        ],
+        "query_processing": [
+            "baseline", "query_rewriting", "query_expansion", "hyde",
+            "query_decomposition",
+        ],
+        "prompting": ["zero_shot", "few_shot", "structured", "context_formatting"],
+    }
+    selected = {phase: phase_configs[phase] for phase in phases}
     return {
         "dataset": dataset,
         "primary_chunker": "recursive (baseline)",
@@ -219,12 +237,12 @@ def _study_plan(dataset: str, chunk_sizes: list[int], k_values: list[int], phase
         "min_chunks_per_task": 20,
         "k_values": k_values,
         "phases": selected,
-        "planned_configurations": sum(selected.values()),
+        "planned_configurations": sum(len(values) for values in selected.values()),
         "statistical_unit": "task_id" if dataset == "techqa" else "contract-clustered task_id",
         "note": (
             "Embedding sweep non incluso: il framework usa il solo EMBED_MODEL configurato. "
-            "Il conteggio non include LLM/embedding model downloads, task-specific chunk counts "
-            "or runtime estimates; cohort exact size is computed by audit execution."
+            "Il conteggio non include tempi o download di modelli; la dimensione esatta "
+            "della coorte viene calcolata dall'audit/chunking effettivo."
         ),
     }
 
@@ -307,11 +325,12 @@ def cmd_study(args) -> int:
             for record in selected_records
         ]
 
+        selected_task_ids = {str(sample.task_id) for sample in samples}
         evaluable_ids = {
             str(row["task_id"])
             for row in audit["task_records"]
             if row.get("gold_evaluable")
-        }
+        } & selected_task_ids
         chunk_counts: dict[str, dict[str, int]] = {}
         for size in chunk_sizes:
             overlap = round(size * config.CHUNK_GRID_OVERLAP_RATIO)
@@ -383,6 +402,7 @@ def cmd_study(args) -> int:
                 resume=args.resume,
                 dataset_config=dataset_name,
                 retrieval_only=args.no_generation or phase != "prompting",
+                solo_config=args.only_config,
             )
             print(f"{phase}: {len(results)} configurazioni elaborate.")
 
@@ -420,6 +440,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_study.add_argument("--plan", action="store_true", help="Mostra le configurazioni senza caricare dataset o modelli.")
     p_study.add_argument("--dry-run", action="store_true")
     p_study.add_argument("--resume", action="store_true")
+    p_study.add_argument("--only-config", default=None, help="Esegue solo una configurazione nominata.")
     p_study.add_argument("--no-generation", action="store_true")
     p_study.add_argument("--no-ragas", action="store_true")
     p_study.set_defaults(func=cmd_study)
