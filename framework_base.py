@@ -454,6 +454,40 @@ def costruisci_nodi(
     return nodi, alignment_engine, alignments
 
 
+def _dimensioni_storage_stimate(nodes: List[Any]) -> Dict[str, Any]:
+    """Lower-bound payload estimate; excludes Qdrant/Python metadata overhead."""
+    text_bytes = sum(
+        len(str(node.get_content() or "").encode("utf-8"))
+        for node in nodes
+        if hasattr(node, "get_content")
+    )
+    vector_count = 0
+    vector_bytes = 0
+    dimensions = set()
+    for node in nodes:
+        embedding = getattr(node, "embedding", None)
+        if embedding is None:
+            continue
+        try:
+            dimension = len(embedding)
+        except TypeError:
+            continue
+        vector_count += 1
+        dimensions.add(dimension)
+        # Qdrant persists float vectors as 32-bit values; this is a payload
+        # lower-bound estimate, not the actual collection/database footprint.
+        vector_bytes += dimension * 4
+    return {
+        "n_indexed_chunks": len(nodes),
+        "n_indexed_vectors": vector_count,
+        "estimated_embedding_vector_bytes_float32": vector_bytes,
+        "estimated_chunk_text_bytes_utf8": text_bytes,
+        "estimated_minimum_index_payload_bytes": vector_bytes + text_bytes,
+        "estimated_embedding_dimensions": sorted(dimensions),
+        "storage_estimate_scope": "vector_float32_plus_utf8_chunk_text_excludes_database_metadata_and_index_overhead",
+    }
+
+
 def costruisci_indice_da_nodi(
     nodes: List[Any],
     collection_prefix: str = "ragbench_q",
@@ -466,6 +500,7 @@ def costruisci_indice_da_nodi(
     collezione, cancellata subito dopo la query, quindi nessun punto di altre
     domande è visibile al retriever.
     """
+    index_started = time.perf_counter()
     Settings.embed_model = get_embed_model()
     vector_store, name, client = crea_vector_store(
         prefix=collection_prefix, ricrea=True
@@ -476,6 +511,17 @@ def costruisci_indice_da_nodi(
         storage_context=storage_context,
         show_progress=False,
     )
+    index_elapsed = time.perf_counter() - index_started
+    if alignment_engine is not None:
+        observation = {
+            **_dimensioni_storage_stimate(list(nodes)),
+            "index_construction_s": index_elapsed,
+            "index_cache_reused": False,
+            "index_build_scope": "per_question_temporary_qdrant_collection",
+        }
+        observations = getattr(alignment_engine, "per_question_index_build_observations", [])
+        observations.append(observation)
+        alignment_engine.per_question_index_build_observations = observations
     return IndiceRAG(
         index=index,
         nodes=list(nodes),
@@ -535,6 +581,7 @@ def costruisci_indice(
         and client.collection_exists(collection_name)
         and _conta_punti(client, collection_name) == len(nodes)
     )
+    index_started = time.perf_counter()
     vector_store, name, client = crea_vector_store(
         collection_name=collection_name,
         prefix=collection_prefix,
@@ -553,6 +600,20 @@ def costruisci_indice(
             storage_context=storage_context,
             show_progress=False,
         )
+    index_elapsed = time.perf_counter() - index_started
+    if alignment_engine is not None:
+        build_metrics = getattr(alignment_engine, "embedding_build_metrics", {}) or {}
+        build_metrics.update(_dimensioni_storage_stimate(nodes))
+        build_metrics.update({
+            "index_construction_s": index_elapsed,
+            "index_cache_reused": bool(riusa),
+            "index_build_scope": "shared_collection",
+            "index_points_written": 0 if riusa else len(nodes),
+            "index_build_throughput_vectors_s": (
+                len(nodes) / index_elapsed if not riusa and index_elapsed > 0 else None
+            ),
+        })
+        alignment_engine.embedding_build_metrics = build_metrics
     return IndiceRAG(
         index=index,
         nodes=nodes,
