@@ -131,6 +131,11 @@ class RunManifest:
     config_hash: Optional[str] = None
     status: str = "running"
     reason: Optional[str] = None
+    dataset_revision: Optional[str] = None
+    task_ids: List[str] = field(default_factory=list)
+    cohort_hash: Optional[str] = None
+    contract_ids: List[str] = field(default_factory=list)
+    template_ids: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -188,6 +193,11 @@ class RunStore:
         reranker: Optional[str],
         config_dict: Dict[str, Any],
         run_id: Optional[str] = None,
+        dataset_revision: Optional[str] = None,
+        task_ids: Optional[List[str]] = None,
+        cohort_hash: Optional[str] = None,
+        contract_ids: Optional[List[str]] = None,
+        template_ids: Optional[List[str]] = None,
     ) -> RunManifest:
         run_id = run_id or self.nuovo_run_id(experiment_name)
         directory = self.percorso(run_id)
@@ -217,6 +227,11 @@ class RunStore:
             reranker=reranker,
             config=config_dict,
             config_hash=config_hash,
+            dataset_revision=dataset_revision,
+            task_ids=sorted(set(task_ids or [])),
+            cohort_hash=cohort_hash,
+            contract_ids=sorted(set(contract_ids or [])),
+            template_ids=sorted(set(template_ids or [])),
         )
         self.salva_manifest(run_id, manifest)
         return manifest
