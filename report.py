@@ -615,9 +615,11 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
         ] + common
     if phase == "reranking":
         return [
-            ("reranking.kendall_tau_b_full_candidate_pool.mean", "Kendall Tau-b"),
-            ("reranking.spearman_rank_correlation_full_candidate_pool.mean", "Spearman Rank Correlation"),
+            ("reranking.kendall_tau_b_retained_candidates.mean", "Kendall Tau-b (Retained Candidates)"),
+            ("reranking.spearman_rank_correlation_retained_candidates.mean", "Spearman (Retained Candidates)"),
             ("reranking.top_k_jaccard.mean", "Top-K Jaccard"),
+            ("reranking.top_k_retention_precision.mean", "Top-K Retention Precision"),
+            ("reranking.top_k_retention_recall.mean", "Top-K Retention Recall"),
             ("reranking.mean_absolute_rank_displacement_retained.mean", "Mean Rank Displacement"),
         ] + common
     if phase == "prompting":
