@@ -26,95 +26,201 @@ def _gold_keys(record: Mapping[str, Any]) -> set[str]:
     }
 
 
+def _source_sentence_index(record: Mapping[str, Any]) -> dict[str, list[str]]:
+    index: dict[str, list[str]] = {}
+    for document in (record.get("documents_sentences") or []):
+        for item in (document or []):
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                key, sentence = item[0], item[1]
+                if key not in (None, "") and isinstance(sentence, str) and sentence.strip():
+                    index.setdefault(str(key), []).append(sentence)
+    return index
+
+
+def _dataset_token_counter():
+    try:
+        from chunking import conta_token
+        return conta_token, "tiktoken_cl100k_base"
+    except Exception:
+        import re
+        return lambda text: len(re.findall(r"\w+", text or "", re.UNICODE)), "unicode_word_fallback"
+
+
 def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: str):
     raw = [dict(row) for row in records]
     canonical, dedup = canonicalize_task_records(raw, dataset=dataset, split=split)
-    questions, documents, contracts, templates = set(), set(), set(), set()
-    evaluable = non_evaluable = alignment_failures = conflicts = 0
-    docs_per_task, gold_per_task, source_words = [], [], []
+    token_count, tokenizer_name = _dataset_token_counter()
 
+    questions, documents, contracts, templates = set(), set(), set(), set()
+    evaluable = non_evaluable = conflicts = missing_gold_tasks = 0
+    invalid_gold_references = total_gold_references = 0
+    utilized_available_tasks = utilized_valid_references = total_utilized_references = 0
+    documents_per_task: list[float] = []
+    corpus_lengths: list[float] = []
+    document_lengths: list[float] = []
+    gold_sentences_per_task: list[float] = []
+    gold_sentence_lengths: list[float] = []
+    gold_token_count = 0
+    alignment_failure_tasks = 0
+
+    task_records = []
     for row in canonical:
         question = normalize_text(row.get("question"))
         questions.add(question)
         docs = normalize_documents(row.get("documents"))
-        docs_per_task.append(len(docs))
-        source_words.extend(len(doc.split()) for doc in docs)
+        documents_per_task.append(float(len(docs)))
+        document_lengths.extend(float(token_count(doc)) for doc in docs)
+        corpus_lengths.append(float(token_count("\n\n".join(docs))))
         for doc in docs:
             documents.add(stable_hash(doc, namespace="ragbench.document.v1"))
+
         identity = task_identity(row, dataset=dataset, split=split)
         if identity["contract_id"]:
             contracts.add(identity["contract_id"])
         if identity["question_template_id"]:
             templates.add(identity["question_template_id"])
 
-        meta = row.get("_ragbench_task") or {}
-        if meta.get("annotation_conflict"):
+        metadata = row.get("_ragbench_task") or {}
+        conflict = bool(metadata.get("annotation_conflict"))
+        if conflict:
             conflicts += 1
-            non_evaluable += 1
-            continue
-        gold, available = _gold_keys(row), _sentence_keys(row)
-        gold_per_task.append(len(gold))
-        if gold and gold.issubset(available):
+
+        sentence_index = _source_sentence_index(row)
+        gold_keys = list(dict.fromkeys(
+            str(key) for key in (row.get("all_relevant_sentence_keys") or [])
+            if key is not None and str(key).strip()
+        ))
+        utilized_keys = list(dict.fromkeys(
+            str(key) for key in (row.get("all_utilized_sentence_keys") or [])
+            if key is not None and str(key).strip()
+        ))
+        gold_sentences_per_task.append(float(len(gold_keys)))
+        if not gold_keys:
+            missing_gold_tasks += 1
+
+        total_gold_references += len(gold_keys)
+        invalid_refs_for_task = [
+            key for key in gold_keys if len(sentence_index.get(key, [])) != 1
+        ]
+        invalid_gold_references += len(invalid_refs_for_task)
+        valid_gold_texts = [
+            sentence_index[key][0]
+            for key in gold_keys
+            if len(sentence_index.get(key, [])) == 1
+        ]
+        lengths = [float(token_count(text)) for text in valid_gold_texts]
+        gold_sentence_lengths.extend(lengths)
+        gold_token_count += sum(int(length) for length in lengths)
+
+        if utilized_keys:
+            utilized_available_tasks += 1
+        total_utilized_references += len(utilized_keys)
+        utilized_invalid = [
+            key for key in utilized_keys if len(sentence_index.get(key, [])) != 1
+        ]
+        utilized_valid_references += len(utilized_keys) - len(utilized_invalid)
+
+        task_evaluable = bool(gold_keys) and not conflict and not invalid_refs_for_task
+        if task_evaluable:
             evaluable += 1
         else:
             non_evaluable += 1
-            if gold:
-                alignment_failures += 1
+        if invalid_refs_for_task:
+            alignment_failure_tasks += 1
 
+        task_records.append({
+            "task_id": (row.get("_ragbench_task") or {}).get("task_id"),
+            "contract_id": identity["contract_id"],
+            "question_template_id": identity["question_template_id"],
+            "annotation_conflict": conflict,
+            "gold_evaluable": task_evaluable,
+            "n_documents": len(docs),
+            "corpus_tokens": int(corpus_lengths[-1]),
+            "n_gold_sentences": len(gold_keys),
+            "gold_tokens": sum(int(value) for value in lengths),
+            "n_invalid_gold_references": len(invalid_refs_for_task),
+            "n_utilized_sentences": len(utilized_keys),
+            "n_invalid_utilized_references": len(utilized_invalid),
+        })
+
+    n_tasks = len(canonical)
+    n_raw = len(raw)
+    duplicate_rows = int(dedup["duplicate_rows"])
     summary = {
-        "dataset": dataset, "split": split, "raw_rows": len(raw),
-        "unique_tasks": len(canonical), "unique_questions": len(questions),
+        "dataset": dataset,
+        "split": split,
+        "raw_rows": n_raw,
+        "unique_tasks": n_tasks,
+        "unique_questions": len(questions),
         "unique_documents": len(documents),
         "unique_contracts": len(contracts) if dataset.lower() == "cuad" else None,
         "unique_templates": len(templates) if dataset.lower() == "cuad" else None,
-        "duplicate_rows": dedup["duplicate_rows"],
+        "duplicate_rows": duplicate_rows,
+        "duplicate_rate": duplicate_rows / n_raw if n_raw else None,
         "gold_evaluable_tasks": evaluable,
         "gold_non_evaluable_tasks": non_evaluable,
-        "gold_alignment_failures": alignment_failures,
+        "evaluable_rate": evaluable / n_tasks if n_tasks else None,
+        "non_evaluable_rate": non_evaluable / n_tasks if n_tasks else None,
+        "gold_alignment_failures": alignment_failure_tasks,
+        "gold_alignment_failure_task_rate": (
+            alignment_failure_tasks / n_tasks if n_tasks else None
+        ),
         "conflicting_annotations": conflicts,
+        "annotation_conflict_rate": conflicts / n_tasks if n_tasks else None,
+        "missing_gold_tasks": missing_gold_tasks,
+        "missing_gold_rate": missing_gold_tasks / n_tasks if n_tasks else None,
+        "total_gold_references": total_gold_references,
+        "invalid_gold_references": invalid_gold_references,
+        "invalid_reference_rate": (
+            invalid_gold_references / total_gold_references
+            if total_gold_references else None
+        ),
+        "utilized_annotation_available_tasks": utilized_available_tasks,
+        "utilized_annotation_availability_rate": (
+            utilized_available_tasks / n_tasks if n_tasks else None
+        ),
+        "total_utilized_references": total_utilized_references,
+        "valid_utilized_references": utilized_valid_references,
+        "utilized_reference_validity_rate": (
+            utilized_valid_references / total_utilized_references
+            if total_utilized_references else None
+        ),
+        "gold_token_count": gold_token_count,
+        "tokenizer": tokenizer_name,
         "distributions": {
-            "documents_per_task_mean": sum(docs_per_task) / len(docs_per_task) if docs_per_task else None,
-            "gold_sentences_per_task_mean": sum(gold_per_task) / len(gold_per_task) if gold_per_task else None,
-            "source_document_words_mean": sum(source_words) / len(source_words) if source_words else None,
+            "documents_per_task": descriptive_stats(documents_per_task),
+            "corpus_length_tokens": descriptive_stats(corpus_lengths),
+            "source_document_length_tokens": descriptive_stats(document_lengths),
+            "gold_sentences_per_task": descriptive_stats(gold_sentences_per_task),
+            "gold_sentence_length_tokens": descriptive_stats(gold_sentence_lengths),
         },
         "expected_counts": {
-            "techqa_raw_rows": 304, "techqa_unique_tasks": 152,
-            "cuad_tasks": 510, "cuad_contracts": 102, "cuad_templates": 41,
+            "techqa_raw_rows": 304,
+            "techqa_unique_tasks": 152,
+            "cuad_tasks": 510,
+            "cuad_contracts": 102,
+            "cuad_templates": 41,
         },
         "count_checks": {},
     }
     if dataset.lower() == "techqa":
         summary["count_checks"] = {
-            "raw_rows_304": len(raw) == 304,
-            "unique_tasks_152": len(canonical) == 152,
+            "raw_rows_304": n_raw == 304,
+            "unique_tasks_152": n_tasks == 152,
+            "generator_variants_not_independent": duplicate_rows == (n_raw - n_tasks),
         }
     elif dataset.lower() == "cuad":
         summary["count_checks"] = {
-            "tasks_510": len(canonical) == 510,
+            "tasks_510": n_tasks == 510,
             "contracts_102": len(contracts) == 102,
             "templates_41": len(templates) == 41,
         }
 
     audit = {
-        "schema_version": 1,
+        "schema_version": 2,
         "summary": summary,
         "conflicts": dedup["conflicts"],
-        "task_records": [
-            {
-                "task_id": (row.get("_ragbench_task") or {}).get("task_id"),
-                "contract_id": (row.get("_ragbench_task") or {}).get("contract_id"),
-                "question_template_id": (row.get("_ragbench_task") or {}).get("question_template_id"),
-                "annotation_conflict": bool((row.get("_ragbench_task") or {}).get("annotation_conflict")),
-                "gold_evaluable": (
-                    not (row.get("_ragbench_task") or {}).get("annotation_conflict")
-                    and bool(_gold_keys(row))
-                    and _gold_keys(row).issubset(_sentence_keys(row))
-                ),
-                "n_documents": len(row.get("documents") or []),
-                "n_gold_sentences": len(_gold_keys(row)),
-            }
-            for row in canonical
-        ],
+        "task_records": task_records,
     }
     return audit, canonical
 
