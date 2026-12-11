@@ -454,6 +454,8 @@ class PipelineRAG:
         if riga_gen is not None:
             nodi = self._nodi_da_righe(riga_gen.get("selected") or [])
             if nodi is not None:
+                if qid is not None and self.cfg.retrieval_mode in ("controlled", "per_question"):
+                    self._verifica_isolamento_task(nodi, qid)
                 timings.update(
                     {
                         "query_processing_s": None,
@@ -516,15 +518,15 @@ class PipelineRAG:
         if qid is not None and self.cfg.retrieval_mode in ("controlled", "per_question"):
             self._verifica_isolamento_task(candidati, qid)
         self._registra(
-                "retrieval",
-                sid,
-                qid,
-                {
-                    "query_str": transformed_query,
-                    "subquestions": subquestions,
-                    "candidates": self._righe_da_nodi(candidati),
-                },
-            )
+            "retrieval",
+            sid,
+            qid,
+            {
+                "query_str": transformed_query,
+                "subquestions": subquestions,
+                "candidates": self._righe_da_nodi(candidati),
+            },
+        )
 
         # Livello reranking: selezione già calcolata per questo pool/reranker.
         riga_rer = self._riga("reranking", sid)
