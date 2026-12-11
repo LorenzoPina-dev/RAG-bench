@@ -577,7 +577,12 @@ def _annota_provenienza(
             node.metadata["sentence_ids"] = list(chunk.sentence_ids)
             # Includes partial matches too; sentence_ids remains the strict/full set.
             node.metadata["source_sentence_ids"] = list(chunk.sentence_matches.keys())
-            node.metadata["document_id"] = chunk.document_id
+            stable_source_id = (
+                node.metadata.get("contract_id")
+                or node.metadata.get("task_id")
+                or chunk.document_id
+            )
+            node.metadata["document_id"] = f"{stable_source_id}_d{int(node.metadata.get('doc_idx', 0) or 0)}"
             node.metadata["chunker_type"] = chunker_type
             node.metadata["chunk_size"] = chunker_kwargs.get("chunk_size")
             node.metadata["chunk_overlap"] = chunker_kwargs.get("chunk_overlap")
