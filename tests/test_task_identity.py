@@ -77,3 +77,25 @@ def test_cuad_task_and_contract_hashes_are_stable():
     a = task_identity(row, dataset="cuad", split="validation")
     b = task_identity(dict(reversed(list(row.items()))), dataset="cuad", split="validation")
     assert a == b
+
+
+
+def test_metadata_variation_does_not_invalidate_identical_gold():
+    first = techqa_record("1", "GPT answer", gold=("0a",))
+    second = techqa_record("2", "Claude answer", gold=("0a",))
+    first["annotating_model_name"] = "annotator-a"
+    second["annotating_model_name"] = "annotator-b"
+    first["relevance_explanation"] = "Explanation A"
+    second["relevance_explanation"] = "Explanation B"
+
+    canonical, summary = canonicalize_task_records(
+        [first, second], dataset="techqa", split="validation"
+    )
+    task = canonical[0]["_ragbench_task"]
+    assert summary["conflicting_annotation_tasks"] == 0
+    assert task["annotation_conflict"] is False
+    assert task["annotation_conflict_fields"] == []
+    assert set(task["annotation_metadata_variation_fields"]) == {
+        "annotating_model_name", "relevance_explanation"
+    }
+    assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
