@@ -19,6 +19,7 @@ class RetrievedChunk:
     metadata: Dict[str, Any] = field(default_factory=dict)
     sentence_ids: List[str] = field(default_factory=list)
     text: str = ""
+    task_id: Optional[str] = None
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -29,6 +30,7 @@ class RetrievedChunk:
             "metadata": dict(self.metadata),
             "sentence_ids": list(self.sentence_ids),
             "text": self.text,
+            "task_id": self.task_id,
         }
 
 
@@ -77,6 +79,7 @@ def normalizza_risultati(
                 metadata=metadata,
                 sentence_ids=sentence_ids,
                 text=text,
+                task_id=(str(metadata["task_id"]) if metadata.get("task_id") else None),
             )
         )
     return out
