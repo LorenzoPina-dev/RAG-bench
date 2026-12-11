@@ -563,12 +563,44 @@ def _annota_provenienza(
             continue
         alignments[question_idx] = risultato
         per_chunk = {c.chunk_id: c for c in risultato.chunks}
+        offsets_by_document: Dict[int, int] = {}
+        sample = samples[question_idx] if 0 <= question_idx < len(samples) else None
+        source_documents = (
+            getattr(sample, "documents", None)
+            if sample is not None
+            else None
+        ) or []
         for node in nodi:
             chunk = per_chunk.get(str(node.metadata.get("chunk_id")))
             if chunk is None:
                 continue
             node.metadata["sentence_ids"] = list(chunk.sentence_ids)
+            # Includes partial matches too; sentence_ids remains the strict/full set.
+            node.metadata["source_sentence_ids"] = list(chunk.sentence_matches.keys())
             node.metadata["document_id"] = chunk.document_id
+            node.metadata["chunker_type"] = chunker_type
+            node.metadata["chunk_size"] = chunker_kwargs.get("chunk_size")
+            node.metadata["chunk_overlap"] = chunker_kwargs.get("chunk_overlap")
+            doc_idx = int(node.metadata.get("doc_idx", 0) or 0)
+            source_text = (
+                str(source_documents[doc_idx])
+                if doc_idx < len(source_documents)
+                else ""
+            )
+            chunk_text = node.get_content()
+            cursor = offsets_by_document.get(doc_idx, 0)
+            start = source_text.find(chunk_text, max(0, cursor - int(chunker_kwargs.get("chunk_overlap", 0) or 0) * 8))
+            if start < 0:
+                start = source_text.find(chunk_text)
+            if start >= 0:
+                end = start + len(chunk_text)
+                node.metadata["start_offset"] = start
+                node.metadata["end_offset"] = end
+                offsets_by_document[doc_idx] = max(cursor, start + 1)
+            else:
+                node.metadata["start_offset"] = None
+                node.metadata["end_offset"] = None
+                node.metadata["offset_alignment"] = "not_exact_source_substring"
     return engine, alignments
 
 
