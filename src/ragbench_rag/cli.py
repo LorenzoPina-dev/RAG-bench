@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 # I moduli del progetto (config.py, data.py, ...) vivono nella root del repo.
@@ -144,6 +147,248 @@ def cmd_report(args) -> int:
     return 0
 
 
+
+def cmd_audit(args) -> int:
+    import config
+    from dataset_audit import audit_huggingface_dataset, write_audit_report
+
+    config.RAGBENCH_DATASET_ID = args.dataset_id or config.RAGBENCH_DATASET_ID
+    config.RAGBENCH_REVISION = args.revision or config.RAGBENCH_REVISION
+    audit, _canonical = audit_huggingface_dataset(
+        dataset_id=config.RAGBENCH_DATASET_ID,
+        dataset=args.dataset,
+        split=args.split,
+        revision=config.RAGBENCH_REVISION,
+    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    output = Path(config.RESULTS_DIR) / args.dataset / "dataset_audit" / stamp
+    json_path, md_path = write_audit_report(audit, output)
+    summary = audit["summary"]
+    print(f"Dataset: {args.dataset} / {args.split}")
+    for key in (
+        "raw_rows", "unique_tasks", "unique_questions", "unique_documents",
+        "unique_contracts", "unique_templates", "duplicate_rows",
+        "gold_evaluable_tasks", "gold_non_evaluable_tasks",
+        "gold_alignment_failures", "conflicting_annotations",
+    ):
+        value = summary.get(key)
+        if value is not None:
+            print(f"  {key}: {value}")
+    for name, passed in (summary.get("count_checks") or {}).items():
+        print(f"  {'OK' if passed else 'CHECK'} {name}")
+    print(f"Audit salvato: {json_path}")
+    print(f"Report Markdown: {md_path}")
+    return 0
+
+
+STUDY_PHASES = (
+    "chunking",
+    "retrieval",
+    "reranking",
+    "query_processing",
+    "prompting",
+)
+
+
+def _parse_int_list(value: str, *, argument: str) -> list[int]:
+    try:
+        values = [int(part.strip()) for part in value.split(",") if part.strip()]
+    except ValueError as exc:
+        raise ValueError(f"{argument}: usare interi separati da virgola") from exc
+    if not values or any(number < 1 for number in values):
+        raise ValueError(f"{argument}: lista di interi positivi richiesta")
+    if len(set(values)) != len(values):
+        raise ValueError(f"{argument}: valori duplicati")
+    return values
+
+
+def _study_plan(dataset: str, chunk_sizes: list[int], k_values: list[int], phases: list[str]) -> dict:
+    counts = {
+        "chunking": len(chunk_sizes),  # primary grid: recursive baseline chunker only
+        "retrieval": 3 * len(k_values),
+        "reranking": 4,
+        "query_processing": 5,
+        "prompting": 4,
+    }
+    selected = {phase: counts[phase] for phase in phases}
+    return {
+        "dataset": dataset,
+        "primary_chunker": "recursive (baseline)",
+        "chunk_sizes": chunk_sizes,
+        "overlap_ratio": 0.20,
+        "min_chunks_per_task": 20,
+        "k_values": k_values,
+        "phases": selected,
+        "planned_configurations": sum(selected.values()),
+        "statistical_unit": "task_id" if dataset == "techqa" else "contract-clustered task_id",
+        "note": (
+            "Embedding sweep non incluso: il framework usa il solo EMBED_MODEL configurato. "
+            "Il conteggio non include LLM/embedding model downloads, task-specific chunk counts "
+            "or runtime estimates; cohort exact size is computed by audit execution."
+        ),
+    }
+
+
+def cmd_study(args) -> int:
+    import config
+
+    if args.retrieval_mode == "global":
+        print(
+            "Errore: la modalità global è vietata nello study primario. "
+            "Usare controlled o per_question.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        chunk_sizes = _parse_int_list(args.chunk_sizes, argument="--chunk-sizes")
+        k_values = _parse_int_list(args.k_values, argument="--k-values")
+        phases = (
+            list(STUDY_PHASES)
+            if args.phases == "all"
+            else [phase.strip() for phase in args.phases.split(",") if phase.strip()]
+        )
+        invalid = sorted(set(phases) - set(STUDY_PHASES))
+        if invalid:
+            raise ValueError(f"Fasi sconosciute: {', '.join(invalid)}")
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    datasets = ["techqa", "cuad"] if args.dataset == "both" else [args.dataset]
+    plans = [_study_plan(ds, chunk_sizes, k_values, phases) for ds in datasets]
+    if args.plan or args.dry_run:
+        for plan in plans:
+            print(json.dumps(plan, ensure_ascii=False, indent=2))
+        print(
+            "\nTotale configurazioni pianificate:",
+            sum(plan["planned_configurations"] for plan in plans),
+        )
+        print("Nessun dataset o modello è stato caricato.")
+        return 0
+
+    from cohort import select_common_cohort
+    from data import normalizza_campione, seleziona_indici
+    from dataset_audit import audit_huggingface_dataset, write_audit_report
+    from chunking import crea_splitter
+    from livelli import esegui_esperimento
+    from livelli.base import SUBSET_PROFILES
+
+    config.RAGBENCH_SPLIT = args.split
+    config.RANDOM_SEED = args.seed
+    config.NUM_SAMPLES = args.samples
+    config.RETRIEVAL_MODE = args.retrieval_mode
+    config.RAGAS_ENABLED = not args.no_ragas
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+    for dataset_name in datasets:
+        config.RAGBENCH_CONFIG = dataset_name
+        print(f"\n=== {dataset_name.upper()} — dataset audit ===")
+        audit, canonical = audit_huggingface_dataset(
+            dataset_id=config.RAGBENCH_DATASET_ID,
+            dataset=dataset_name,
+            split=args.split,
+            revision=config.RAGBENCH_REVISION,
+        )
+        audit_dir = Path(config.RESULTS_DIR) / dataset_name / "dataset_audit" / stamp
+        write_audit_report(audit, audit_dir)
+
+        selected_indices = seleziona_indici(
+            len(canonical), args.samples, seed=args.seed, strategy=args.sampling
+        )
+        selected_records = [canonical[index] for index in selected_indices]
+        samples = [
+            normalizza_campione(
+                record,
+                sample_id=str(record.get("id") or record.get("task_id") or ""),
+                dataset=dataset_name,
+                split=args.split,
+            )
+            for record in selected_records
+        ]
+
+        evaluable_ids = {
+            str(row["task_id"])
+            for row in audit["task_records"]
+            if row.get("gold_evaluable")
+        }
+        chunk_counts: dict[str, dict[str, int]] = {}
+        for size in chunk_sizes:
+            overlap = round(size * config.CHUNK_GRID_OVERLAP_RATIO)
+            per_task: dict[str, int] = {}
+            for sample in samples:
+                # A separate Document per source document prevents chunks
+                # crossing document/contract source boundaries.
+                from data import costruisci_documenti
+                docs = costruisci_documenti([sample])
+                splitter = crea_splitter(
+                    "recursive", chunk_size=size, chunk_overlap=overlap
+                )
+                nodes = splitter.get_nodes_from_documents(docs)
+                per_task[str(sample.task_id)] = len(nodes)
+            chunk_counts[str(size)] = per_task
+
+        cohort = select_common_cohort(
+            chunk_counts, evaluable_ids, min_chunks=args.min_chunks
+        )
+        cohort_dir = Path(config.RESULTS_DIR) / dataset_name / "cohort" / stamp
+        cohort_dir.mkdir(parents=True, exist_ok=True)
+        cohort_path = cohort_dir / "common_cohort.json"
+        cohort_payload = {
+            "dataset": dataset_name,
+            "split": args.split,
+            "revision": config.RAGBENCH_REVISION,
+            "sampling_seed": args.seed,
+            "samples_requested": args.samples,
+            "raw_rows": audit["summary"]["raw_rows"],
+            "canonical_tasks": audit["summary"]["unique_tasks"],
+            "selected_tasks": len(samples),
+            "chunk_counts": chunk_counts,
+            "cohort": cohort,
+        }
+        with cohort_path.open("x", encoding="utf-8") as handle:
+            json.dump(cohort_payload, handle, ensure_ascii=False, indent=2)
+
+        common_ids = set(cohort["common_cohort"])
+        selected_samples = [sample for sample in samples if sample.task_id in common_ids]
+        print(
+            f"Task selezionati={len(samples)}, valutabili={len(evaluable_ids)}, "
+            f"coorte comune={len(selected_samples)}; min_chunks={args.min_chunks}"
+        )
+        for size, counts in chunk_counts.items():
+            under = sum(count < args.min_chunks for count in counts.values())
+            print(f"  chunk={size}: sotto soglia {under}/{len(counts)}")
+        print(f"Coorte salvata: {cohort_path}")
+
+        if not selected_samples:
+            print(f"Nessun task nella coorte comune per {dataset_name}; fasi saltate.")
+            continue
+
+        # Study uses the existing level modules. Chunk size is the sole
+        # primary-grid variable; alternate chunkers remain a separate study.
+        os.environ["CHUNK_GRID_SIZES"] = ",".join(map(str, chunk_sizes))
+        os.environ["CHUNK_GRID_METHODS"] = "recursive"
+        os.environ["CHUNK_GRID_TOP_K"] = str(10 if 10 in k_values else k_values[-1])
+        SUBSET_PROFILES[dataset_name]["k_sweep"] = tuple(k_values)
+        if args.no_generation:
+            phases = [phase for phase in phases if phase != "prompting"]
+
+        for phase in phases:
+            print(f"\n=== {dataset_name.upper()} — {phase} ===")
+            results = esegui_esperimento(
+                phase,
+                selected_samples,
+                salva=True,
+                esegui_ragas=not args.no_ragas,
+                resume=args.resume,
+                dataset_config=dataset_name,
+                retrieval_only=args.no_generation or phase != "prompting",
+            )
+            print(f"{phase}: {len(results)} configurazioni elaborate.")
+
+    print("\nStudy completato per tutte le fasi richieste.")
+    return 0
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ragbench-rag",
@@ -153,6 +398,31 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_datasets = sub.add_parser("datasets", help="Elenca i dataset disponibili.")
     p_datasets.set_defaults(func=cmd_datasets)
+
+    p_audit = sub.add_parser("audit", help="Audit e normalizzazione del dataset.")
+    p_audit.add_argument("--dataset", required=True, choices=["techqa", "cuad"])
+    p_audit.add_argument("--split", default="validation", choices=["train", "validation", "test"])
+    p_audit.add_argument("--dataset-id", default=None)
+    p_audit.add_argument("--revision", default=None)
+    p_audit.set_defaults(func=cmd_audit)
+
+    p_study = sub.add_parser("study", help="Orchestra lo studio scientifico RAG-Bench V2.")
+    p_study.add_argument("--dataset", default="both", choices=["techqa", "cuad", "both"])
+    p_study.add_argument("--split", default="validation", choices=["train", "validation", "test"])
+    p_study.add_argument("--chunk-sizes", default="64,128,256")
+    p_study.add_argument("--min-chunks", type=int, default=20)
+    p_study.add_argument("--k-values", default="1,3,5,10,20")
+    p_study.add_argument("--seed", type=int, default=42)
+    p_study.add_argument("--samples", type=int, default=0, help="0 = tutti i task canonici.")
+    p_study.add_argument("--sampling", default="seeded", choices=["seeded", "first", "all"])
+    p_study.add_argument("--phases", default="all", help="Fasi separate da virgola; default all.")
+    p_study.add_argument("--retrieval-mode", default="controlled", choices=["controlled", "per_question", "global"])
+    p_study.add_argument("--plan", action="store_true", help="Mostra le configurazioni senza caricare dataset o modelli.")
+    p_study.add_argument("--dry-run", action="store_true")
+    p_study.add_argument("--resume", action="store_true")
+    p_study.add_argument("--no-generation", action="store_true")
+    p_study.add_argument("--no-ragas", action="store_true")
+    p_study.set_defaults(func=cmd_study)
 
     p_run = sub.add_parser("run", help="Esegue un esperimento.")
     p_run.add_argument(
@@ -188,7 +458,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--dedup-questions",
         action="store_true",
-        default=os.getenv("RAGBENCH_DEDUP_QUESTIONS", "").strip().lower()
+        default=os.getenv("RAGBENCH_DEDUP_QUESTIONS", "1").strip().lower()
         in {"1", "true", "yes", "on"},
         help=(
             "Elimina le righe con stessa (domanda, documenti). TechQA passa da "
