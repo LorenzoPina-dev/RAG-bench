@@ -224,6 +224,7 @@ def canonicalize_task_records(
             # in metadata and make the canonical record explicitly non-evaluable.
             base["all_relevant_sentence_keys"] = []
             base["all_utilized_sentence_keys"] = []
+            base["unsupported_response_sentence_keys"] = []
             sentence_variants = {canonical_json(p["documents_sentences"]) for p in payloads}
             if len(sentence_variants) > 1:
                 base["documents_sentences"] = []
