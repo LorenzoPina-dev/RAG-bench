@@ -114,11 +114,16 @@ def test_embedding_pair_sampling_is_uniform_reproducible_and_bounded():
     nodes = [{"metadata": {"chunk_id": f"c{i}"}} for i in range(500)]
     vectors = [[float(i % 7 + 1), float(i % 11 + 1)] for i in range(500)]
     alignment = SimpleNamespace(
-        gold_sentence_ids=[],
+        gold_sentence_ids=["g"],
         evaluable=True,
         ambiguous_gold_sentence_ids=[],
         chunks=[
-            SimpleNamespace(chunk_id=f"c{i}", sentence_matches={})
+            SimpleNamespace(
+                chunk_id=f"c{i}",
+                sentence_matches=(
+                    {"g": {"status": "full"}} if i < 250 else {}
+                ),
+            )
             for i in range(500)
         ],
     )
