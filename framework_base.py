@@ -416,6 +416,14 @@ def costruisci_nodi(
         alignment_engine.embedding_build_metrics = {
             "embedding_model": EMBED_MODEL,
             "chunking_elapsed_s": chunking_elapsed_s,
+            "n_unique_source_documents_chunked": len(testi_per_documento),
+            "n_unique_chunks_by_source_document": sum(
+                len(texts) for texts in testi_per_documento.values()
+            ),
+            "chunking_throughput_unique_chunks_s": (
+                sum(len(texts) for texts in testi_per_documento.values()) / chunking_elapsed_s
+                if chunking_elapsed_s > 0 else None
+            ),
             "embedding_dimension": dims[0] if len(dims) == 1 else None,
             "n_vectors": len(vectors),
             "n_unique_texts": unique_text_count,
