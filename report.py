@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
+from datetime import datetime, timezone
+import uuid
 import os
 import random
 from statistics import mean
 from typing import Any, Dict, Iterable, List, Optional, Sequence
+from pathlib import Path
 
 import matplotlib
 
@@ -377,6 +381,398 @@ def genera_report_run(run_id: str, outdir: Optional[str] = None) -> Dict[str, An
     print(f"Report salvato in {outdir}")
     return riepilogo
 
+
+
+
+def _flatten_numeric(value: Any, prefix: str = "") -> Dict[str, float]:
+    flattened: Dict[str, float] = {}
+    if isinstance(value, dict):
+        for key, child in value.items():
+            name = f"{prefix}.{key}" if prefix else str(key)
+            flattened.update(_flatten_numeric(child, name))
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        numeric = float(value)
+        if math.isfinite(numeric):
+            flattened[prefix] = numeric
+    return flattened
+
+
+def _phase_config_row(result: Dict[str, Any]) -> Dict[str, Any]:
+    config_data = result.get("config") or {}
+    row: Dict[str, Any] = {
+        "run_id": result.get("run_id"),
+        "configuration": config_data.get("nome") or result.get("esperimento"),
+        "dataset": (result.get("manifest") or {}).get("dataset_subset"),
+        "split": (result.get("manifest") or {}).get("split"),
+        "n_tasks": result.get("num_campioni"),
+        "chunker": config_data.get("chunker"),
+        "chunk_size": (
+            (config_data.get("chunker_kwargs") or {}).get("chunk_size")
+            or (config_data.get("chunker_kwargs") or {}).get("max_chunk_size")
+        ),
+        "retrieval": config_data.get("retrieval"),
+        "top_k": config_data.get("top_k"),
+        "reranker": config_data.get("reranker"),
+        "query_transform": config_data.get("query_transform"),
+        "prompting": config_data.get("prompting"),
+        "context_budget_tokens": config_data.get("context_budget_tokens"),
+    }
+    for section in (
+        "retrieval", "chunking", "embedding", "embedding_build_metrics",
+        "query_processing", "reranking", "generation_metrics", "ragas", "performance",
+    ):
+        row.update({
+            f"{section}.{key}": value
+            for key, value in _flatten_numeric(result.get(section) or {}).items()
+        })
+    details = result.get("dettagli") or []
+    all_latencies = [
+        float(item["total_latency_s"])
+        for item in details if isinstance(item.get("total_latency_s"), (int, float))
+    ]
+    full_latencies = [
+        float(item["total_latency_s"])
+        for item in details
+        if isinstance(item.get("total_latency_s"), (int, float))
+        and item.get("latency_scope") == "full_pipeline"
+    ]
+    cached_latencies = [
+        float(item["total_latency_s"])
+        for item in details
+        if isinstance(item.get("total_latency_s"), (int, float))
+        and item.get("latency_scope") == "artifact_reuse"
+    ]
+    row.update({
+        "latency.total.n": len(all_latencies),
+        "latency.total.mean": mean(all_latencies) if all_latencies else None,
+        "latency.total.median": percentile(all_latencies, 50),
+        "latency.total.p90": percentile(all_latencies, 90),
+        "latency.total.p95": percentile(all_latencies, 95),
+        "latency.full_pipeline.mean": mean(full_latencies) if full_latencies else None,
+        "latency.cache_reuse.mean": mean(cached_latencies) if cached_latencies else None,
+    })
+    return row
+
+
+def _phase_task_rows(result: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows = []
+    config_name = (
+        (result.get("config") or {}).get("nome")
+        or result.get("esperimento")
+    )
+    for detail in result.get("dettagli") or []:
+        row = {
+            "run_id": result.get("run_id"),
+            "configuration": config_name,
+            "task_id": detail.get("task_id"),
+            "contract_id": detail.get("contract_id"),
+            "question_template_id": detail.get("question_template_id"),
+            "annotation_conflict": detail.get("annotation_conflict"),
+            "total_latency_s": detail.get("total_latency_s"),
+            "latency_scope": detail.get("latency_scope"),
+            "context_budget_tokens": detail.get("context_budget_tokens"),
+        }
+        for section in (
+            "retrieval", "candidate_pool_retrieval", "retrieval_before_reranking",
+            "retrieval_before_context_budget", "retrieval_deltas",
+            "evidence_diagnostics", "evidence_before_context_budget",
+            "chunking_metrics", "embedding_metrics", "query_processing_metrics",
+            "reranking_metrics", "generation_metrics", "ragas", "timings", "context_budget",
+        ):
+            row.update({
+                f"{section}.{key}": value
+                for key, value in _flatten_numeric(detail.get(section) or {}).items()
+            })
+        rows.append(row)
+    return rows
+
+
+def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
+    common = [
+        ("retrieval.sentence_strict.metriche.ndcg.mean", "Sentence nDCG@K"),
+        ("retrieval.sentence_strict.metriche.recall.mean", "Sentence Recall@K"),
+        ("retrieval.evidence.evidence_coverage_at_k.mean", "Gold Evidence Coverage"),
+        ("retrieval.evidence.evidence_complete_recall_at_k.mean", "Gold Evidence Complete Recall"),
+        ("retrieval.evidence.gold_token_precision_at_k.mean", "Gold Token Precision"),
+        ("retrieval.evidence.gold_token_recall_at_k.mean", "Gold Token Recall"),
+    ]
+    if phase == "chunking":
+        return [
+            ("chunking.gold.gold_span_coverage.mean", "Gold Span Coverage"),
+            ("chunking.gold.gold_span_integrity.mean", "Gold Span Integrity"),
+            ("chunking.gold.complete_gold_sentence_preservation.mean", "Complete Gold Preservation"),
+            ("chunking.overlap_redundancy.average_overlap_tokens.mean", "Average Overlap"),
+            ("chunking.overlap_redundancy.token_duplication_rate.mean", "Token Duplication Rate"),
+            ("chunking.dimensional.average_chunk_length.mean", "Average Chunk Length"),
+        ] + common
+    if phase == "embedding":
+        return [
+            ("embedding.embedding_dimension.mean", "Embedding Dimension"),
+            ("embedding.vector_norm_distribution.mean.mean", "Mean Vector Norm"),
+            ("embedding.invalid_vector_rate.mean", "Invalid Vector Rate"),
+            ("embedding.zero_vector_rate.mean", "Zero Vector Rate"),
+            ("embedding.positive_negative_margin.mean", "Positive-Negative Margin"),
+        ] + common
+    if phase == "query_processing":
+        return [
+            ("query_processing.query_expansion_ratio.mean", "Query Expansion Ratio"),
+            ("query_processing.number_generated_subqueries.mean", "Generated Subqueries"),
+            ("query_processing.duplicate_results_across_subqueries.mean", "Duplicate Results Across Subqueries"),
+        ] + common
+    if phase == "reranking":
+        return [
+            ("reranking.kendall_tau_b_full_candidate_pool.mean", "Kendall Tau-b"),
+            ("reranking.spearman_rank_correlation_full_candidate_pool.mean", "Spearman Rank Correlation"),
+            ("reranking.top_k_jaccard.mean", "Top-K Jaccard"),
+            ("reranking.mean_absolute_rank_displacement_retained.mean", "Mean Rank Displacement"),
+        ] + common
+    if phase == "prompting":
+        return [
+            ("generation_metrics.token_f1.mean", "Answer Token F1"),
+            ("generation_metrics.exact_match.mean", "Exact Match"),
+            ("ragas.faithfulness", "Faithfulness"),
+            ("ragas.answer_relevancy", "Answer Relevancy"),
+            ("ragas.context_precision", "Context Precision"),
+            ("ragas.context_recall", "Context Recall"),
+        ] + common
+    if phase == "context_budget":
+        return [
+            ("retrieval.evidence.evidence_coverage_at_k.mean", "Gold Evidence Coverage"),
+            ("retrieval.evidence.evidence_complete_recall_at_k.mean", "Complete Evidence Recall"),
+            ("retrieval.evidence.retrieved_token_count.mean", "Retrieved Tokens"),
+        ]
+    return common
+
+
+def genera_report_fase(
+    risultati: Sequence[Dict[str, Any]],
+    *,
+    fase: str,
+    dataset: str,
+    split: str,
+    output_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Create a no-overwrite per-phase comparison report with tables and plots."""
+    results = [result for result in risultati if result]
+    if not results:
+        raise ValueError(f"Nessun risultato per generare il report della fase {fase}.")
+
+    root = Path(output_root or config.RESULTS_DIR) / dataset / "phase_reports" / fase
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    report_dir = root / f"{stamp}_{uuid.uuid4().hex[:8]}"
+    report_dir.mkdir(parents=False, exist_ok=False)
+
+    config_rows = [_phase_config_row(result) for result in results]
+    task_rows = [row for result in results for row in _phase_task_rows(result)]
+    comparison = pd.DataFrame(config_rows)
+    task_frame = pd.DataFrame(task_rows)
+
+    primary_columns = _phase_primary_metric_columns(fase)
+    metric_columns = [
+        (column, label) for column, label in primary_columns
+        if column in comparison.columns
+        and pd.to_numeric(comparison[column], errors="coerce").notna().any()
+    ]
+    rankings = {}
+    for column, label in metric_columns:
+        values = pd.to_numeric(comparison[column], errors="coerce")
+        valid = comparison.loc[values.notna(), ["configuration"]].copy()
+        valid["value"] = values[values.notna()].values
+        if len(valid):
+            lower_is_better = any(
+                term in column for term in (
+                    "latency", "displacement", "duplication", "overlap_tokens",
+                    "invalid_vector_rate", "zero_vector_rate",
+                )
+            )
+            ranked = valid.sort_values("value", ascending=lower_is_better)
+            rankings[label] = {
+                "direction": "minimize" if lower_is_better else "maximize",
+                "ranked_configurations": [
+                    {"configuration": row["configuration"], "value": float(row["value"])}
+                    for _, row in ranked.iterrows()
+                ],
+                "best_configuration": ranked.iloc[0]["configuration"],
+                "best_value": float(ranked.iloc[0]["value"]),
+            }
+
+    paired_comparisons = []
+    if len(results) > 1:
+        baseline = results[0]
+        if baseline.get("manifest") and baseline.get("dettagli") is not None:
+            for candidate in results[1:]:
+                if not candidate.get("manifest") or candidate.get("dettagli") is None:
+                    continue
+                run_a = {"manifest": baseline["manifest"], "details": baseline["dettagli"]}
+                run_b = {"manifest": candidate["manifest"], "details": candidate["dettagli"]}
+                for level, metric in (
+                    ("sentence_strict", "ndcg"),
+                    ("sentence_strict", "recall"),
+                    ("evidence_inclusive", "evidence_coverage_at_k"),
+                    ("evidence_strict", "evidence_complete_recall_at_k"),
+                ):
+                    try:
+                        stats = confronto_paired(run_a, run_b, level, metric)
+                    except (ValueError, KeyError) as exc:
+                        stats = {"not_comparable_reason": str(exc)}
+                    paired_comparisons.append({
+                        "baseline_configuration": (baseline.get("config") or {}).get("nome"),
+                        "candidate_configuration": (candidate.get("config") or {}).get("nome"),
+                        "level": level,
+                        "metric": metric,
+                        "comparison": stats,
+                    })
+
+    csv_path = report_dir / "configuration_comparison.csv"
+    task_csv_path = report_dir / "per_task_metrics.csv"
+    comparison.to_csv(csv_path, index=False)
+    task_frame.to_csv(task_csv_path, index=False)
+
+    plot_paths = []
+    if metric_columns and len(comparison) > 0:
+        fig, ax = plt.subplots(figsize=(max(10, len(metric_columns) * 2.2), 5))
+        x = range(len(comparison))
+        width = 0.8 / len(metric_columns)
+        for index, (column, label) in enumerate(metric_columns):
+            values = pd.to_numeric(comparison[column], errors="coerce")
+            offset = (index - (len(metric_columns) - 1) / 2) * width
+            ax.bar([i + offset for i in x], values, width=width, label=label)
+        ax.set_xticks(list(x), comparison["configuration"].astype(str), rotation=35, ha="right")
+        ax.set_title(f"Confronto metriche — {fase} — {dataset}/{split}")
+        ax.set_ylabel("Valore della metrica (unità non combinate)")
+        ax.legend(loc="best", fontsize=8)
+        ax.grid(axis="y", alpha=0.2)
+        fig.tight_layout()
+        path = report_dir / "metric_comparison.png"
+        fig.savefig(path, dpi=160)
+        plt.close(fig)
+        plot_paths.append(str(path))
+
+    box_candidates = [
+        "retrieval.sentence_strict.metrics.ndcg",
+        "evidence_diagnostics.evidence_coverage_at_k",
+        "chunking_metrics.gold.gold_span_coverage",
+    ]
+    box_column = next(
+        (
+            column for column in box_candidates
+            if column in task_frame.columns
+            and pd.to_numeric(task_frame[column], errors="coerce").notna().any()
+        ),
+        None,
+    )
+    if box_column and not task_frame.empty:
+        grouped, labels = [], []
+        for config_name, group in task_frame.groupby("configuration"):
+            values = pd.to_numeric(group[box_column], errors="coerce").dropna().tolist()
+            if values:
+                grouped.append(values)
+                labels.append(str(config_name))
+        if grouped:
+            fig, ax = plt.subplots(figsize=(max(8, len(labels) * 1.4), 5))
+            ax.boxplot(grouped, labels=labels, showmeans=True)
+            ax.set_title(f"Distribuzione per task — {box_column}")
+            ax.set_ylabel(box_column)
+            ax.tick_params(axis="x", rotation=35)
+            fig.tight_layout()
+            path = report_dir / "per_task_boxplot.png"
+            fig.savefig(path, dpi=160)
+            plt.close(fig)
+            plot_paths.append(str(path))
+
+    latency_column = "latency.total.mean"
+    quality_column = next(
+        (column for column, _ in metric_columns if "ndcg" in column or "coverage_at_k" in column),
+        None,
+    )
+    if latency_column in comparison.columns and quality_column:
+        x_values = pd.to_numeric(comparison[latency_column], errors="coerce")
+        y_values = pd.to_numeric(comparison[quality_column], errors="coerce")
+        valid = x_values.notna() & y_values.notna()
+        if valid.any():
+            fig, ax = plt.subplots(figsize=(7, 5))
+            ax.scatter(x_values[valid], y_values[valid])
+            for _, row in comparison.loc[valid].iterrows():
+                ax.annotate(str(row["configuration"]), (row[latency_column], row[quality_column]))
+            ax.set_xlabel("Latenza end-to-end media (s)")
+            ax.set_ylabel(quality_column)
+            ax.set_title("Qualità vs latenza")
+            ax.grid(alpha=0.2)
+            fig.tight_layout()
+            path = report_dir / "quality_vs_latency.png"
+            fig.savefig(path, dpi=160)
+            plt.close(fig)
+            plot_paths.append(str(path))
+
+    payload = {
+        "phase": fase,
+        "dataset": dataset,
+        "split": split,
+        "n_configurations": len(config_rows),
+        "n_task_results": len(task_rows),
+        "configurations": config_rows,
+        "rankings_per_metric": rankings,
+        "paired_comparisons_vs_first_configuration": paired_comparisons,
+        "paired_comparisons_note": (
+            "Paired on task_id and clustered for CuAD. Descriptive, not adjusted "
+            "for multiple comparisons, and no composite winner is produced."
+        ),
+        "plots": plot_paths,
+        "files": {
+            "configuration_comparison": str(csv_path),
+            "per_task_metrics": str(task_csv_path),
+        },
+    }
+    json_path = report_dir / "phase_report.json"
+    with json_path.open("x", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2, default=str)
+
+    lines = [
+        f"# Report fase — {fase}", "",
+        f"- Dataset: {dataset}", f"- Split: {split}",
+        f"- Configurazioni: {len(config_rows)}",
+        f"- Risultati per task: {len(task_rows)}", "",
+        "## Confronto delle configurazioni", "",
+    ]
+    if metric_columns:
+        headers = ["Configurazione"] + [label for _, label in metric_columns]
+        lines.append("| " + " | ".join(headers) + " |")
+        lines.append("| " + " | ".join("---" for _ in headers) + " |")
+        for _, row in comparison.iterrows():
+            cells = [str(row["configuration"])]
+            for column, _ in metric_columns:
+                value = row.get(column)
+                cells.append("n/a" if pd.isna(value) else f"{float(value):.5f}")
+            lines.append("| " + " | ".join(cells) + " |")
+    else:
+        lines.append("Nessuna metrica numerica disponibile per il ranking della fase.")
+
+    lines.extend(["", "## Migliore configurazione per metrica", ""])
+    if rankings:
+        for label, item in rankings.items():
+            lines.append(
+                f"- **{label}** ({item['direction']}): "
+                f"{item['best_configuration']} = {item['best_value']:.5f}"
+            )
+    else:
+        lines.append("Nessuna metrica primaria calcolabile.")
+    lines.extend([
+        "", "## Confronti appaiati", "",
+        "I delta e gli intervalli bootstrap sono calcolati rispetto alla prima configurazione; "
+        "non sono corretti per confronti multipli e non costituiscono un punteggio composito.",
+        "", "## Grafici", "",
+    ])
+    lines.extend([f"- {Path(path).name}" for path in plot_paths] or ["Nessun grafico generabile."])
+    lines.extend([
+        "", "## File", "",
+        f"- {csv_path.name}: riepilogo per configurazione.",
+        f"- {task_csv_path.name}: metriche per task.",
+        f"- {json_path.name}: report completo e confronti statistici.",
+    ])
+    with (report_dir / "summary.md").open("x", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+    return payload
 
 def main():
     store = RunStore()
