@@ -1607,7 +1607,10 @@ def valuta_su_dataset(
         token_counter = lambda value: len(re.findall(r"\w+", str(value or ""), re.UNICODE))
         estimation_tokenizer = "unicode_word_fallback"
     question_token_counts = [int(token_counter(question)) for question in domande]
-    generation_enabled = not cfg.retrieval_only and pipeline.synthesizer is not None
+    # The execution mode is controlled by the experiment config. Some test
+    # pipelines intentionally expose only the EsitoPipeline interface and do
+    # not own a synthesizer attribute.
+    generation_enabled = not cfg.retrieval_only
     answer_token_counts = (
         [int(token_counter(answer)) for answer in risposte]
         if generation_enabled else []
