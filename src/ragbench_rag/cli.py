@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -383,12 +384,15 @@ def cmd_study(args) -> int:
     for dataset_name in datasets:
         config.RAGBENCH_CONFIG = dataset_name
         print(f"\n=== {dataset_name.upper()} — dataset audit ===")
+        dataset_load_and_audit_started = time.perf_counter()
         audit, canonical = audit_huggingface_dataset(
             dataset_id=config.RAGBENCH_DATASET_ID,
             dataset=dataset_name,
             split=args.split,
             revision=config.RAGBENCH_REVISION,
         )
+        dataset_load_and_audit_s = time.perf_counter() - dataset_load_and_audit_started
+        audit["summary"]["dataset_load_and_audit_s"] = dataset_load_and_audit_s
         audit_dir = Path(config.RESULTS_DIR) / dataset_name / "dataset_audit" / stamp
         write_audit_report(audit, audit_dir)
 
@@ -512,6 +516,7 @@ def cmd_study(args) -> int:
                 dataset_config=dataset_name,
                 retrieval_only=args.no_generation or phase != "prompting",
                 solo_config=args.only_config,
+                dataset_load_and_audit_s=dataset_load_and_audit_s,
             )
             print(f"{phase}: {len(results)} configurazioni elaborate.")
             if results:
