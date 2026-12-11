@@ -165,6 +165,13 @@ def calcola_metriche_chunking(
         "within_target_size_rate": 1 - oversize / n if oversize is not None and n else None,
         "empty_chunk_count": empty, "empty_chunk_rate": empty / n if n else None,
         "unique_chunk_text_rate": len(set(texts)) / n if n else None,
+        "duplicate_content_rate": (
+            1.0 - len(set(texts)) / n if n else None
+        ),
+        "chunks_per_1000_source_tokens": (
+            n * 1000.0 / sum(len(_WORD.findall(d)) for d in docs)
+            if sum(len(_WORD.findall(d)) for d in docs) else None
+        ),
         "tokenizer": tokenizer,
     }
 
@@ -178,6 +185,15 @@ def calcola_metriche_chunking(
         "duplicate_source_token_occurrences": duplicate_count if offsets_complete else None,
         "chunk_source_token_occurrences": occurrences if offsets_complete else None,
         "unique_source_tokens_covered": len(source_ids) if offsets_complete else None,
+        "effective_corpus_size_tokens": (
+            len(source_ids) if offsets_complete
+            else (0 if not n and source_total else None)
+        ),
+        "overlap_ratio_of_chunk_tokens": (
+            duplicate_count / occurrences
+            if offsets_complete and occurrences
+            else (0.0 if offsets_complete and not occurrences else None)
+        ),
         "offset_aligned_chunk_count": aligned,
         "offset_aligned_chunk_fraction": aligned / n if n else None,
         "source_token_coverage": (
@@ -191,9 +207,15 @@ def calcola_metriche_chunking(
     gold = {
         "evaluable": False, "reason": "ground_truth_alignment_not_available",
         "n_gold_sentences": 0, "gold_tokens": 0, "recovered_gold_tokens": None,
-        "gold_span_coverage": None, "gold_span_integrity": None,
+        "gold_alignment_success_rate": None,
+        "gold_span_coverage": None, "gold_evidence_preservation_rate": None,
+        "gold_span_integrity": None,
         "complete_gold_sentence_preservation": None, "gold_sentence_recovery_rate": None,
-        "gold_sentence_fragmentation_rate": None, "gold_sentence_fragmentation_mean_chunks": None,
+        "gold_sentence_average_coverage": None,
+        "gold_sentence_fragmentation_rate": None, "gold_boundary_break_rate": None,
+        "gold_sentence_fragmentation_count": None,
+        "gold_sentence_fragmentation_mean_chunks": None,
+        "gold_duplicate_token_occurrences": None, "gold_duplicate_rate": None,
         "unmapped_gold_sentence_count": None,
     }
     if alignment is not None:
@@ -204,6 +226,7 @@ def calcola_metriche_chunking(
         chunks_by_id = {c.chunk_id: c for c in (getattr(alignment, "chunks", []) or [])}
         valid_ids = [sid for sid in ids if sid in sentence_by_id]
         total_gold_tokens = recovered_total = complete_union = complete_one = recovered_sentences = 0
+        gold_token_occurrences = 0
         fragmented = []
         sentence_details = []
         for sid in valid_ids:
@@ -217,6 +240,7 @@ def calcola_metriche_chunking(
                 if ranges:
                     contributors += 1
                     intervals.extend(ranges)
+                    gold_token_occurrences += min(total, _covered(ranges))
                 if match.get("status") == "full" or (total and _covered(ranges) >= total):
                     one_chunk_full = True
             recovered = min(total, _covered(intervals)) if total else 0
@@ -236,6 +260,12 @@ def calcola_metriche_chunking(
                 "n_contributing_chunks": contributors,
             })
         ambiguous = list(getattr(alignment, "ambiguous_gold_sentence_ids", []) or [])
+        unmapped_ids = list(getattr(alignment, "unmapped_gold_sentence_ids", []) or [])
+        requested_count = len(set(ids) | set(unmapped_ids))
+        mapped_unambiguous_count = len(set(valid_ids) - set(ambiguous))
+        alignment_success = (
+            mapped_unambiguous_count / requested_count if requested_count else None
+        )
         evaluable = bool(valid_ids) and bool(getattr(alignment, "evaluable", False)) and not ambiguous
         reason = None
         if ambiguous:
@@ -248,13 +278,29 @@ def calcola_metriche_chunking(
             "evaluable": evaluable, "reason": reason, "n_gold_sentences": len(valid_ids),
             "gold_tokens": total_gold_tokens,
             "recovered_gold_tokens": recovered_total if evaluable else None,
+            "gold_alignment_success_rate": alignment_success,
             "gold_span_coverage": recovered_total / total_gold_tokens if evaluable and total_gold_tokens else None,
+            "gold_evidence_preservation_rate": recovered_total / total_gold_tokens if evaluable and total_gold_tokens else None,
             "gold_span_integrity": complete_union / len(valid_ids) if evaluable else None,
             "complete_gold_sentence_preservation": complete_one / len(valid_ids) if evaluable else None,
             "gold_sentence_recovery_rate": recovered_sentences / len(valid_ids) if evaluable else None,
+            "gold_sentence_average_coverage": (
+                mean([item["coverage"] for item in sentence_details if item["coverage"] is not None])
+                if evaluable and any(item["coverage"] is not None for item in sentence_details)
+                else None
+            ),
             "gold_sentence_fragmentation_rate": len(fragmented) / recovered_sentences if evaluable and recovered_sentences else (0.0 if evaluable else None),
+            "gold_boundary_break_rate": len(fragmented) / recovered_sentences if evaluable and recovered_sentences else (0.0 if evaluable else None),
+            "gold_sentence_fragmentation_count": len(fragmented) if evaluable else None,
             "gold_sentence_fragmentation_mean_chunks": mean(fragmented) if fragmented else (0.0 if evaluable else None),
-            "unmapped_gold_sentence_count": len(getattr(alignment, "unmapped_gold_sentence_ids", []) or []),
+            "gold_duplicate_token_occurrences": (
+                max(0, gold_token_occurrences - recovered_total) if evaluable else None
+            ),
+            "gold_duplicate_rate": (
+                max(0, gold_token_occurrences - recovered_total) / gold_token_occurrences
+                if evaluable and gold_token_occurrences else (0.0 if evaluable else None)
+            ),
+            "unmapped_gold_sentence_count": len(unmapped_ids),
             "per_sentence": sentence_details, "scope": "all_chunks_for_task_not_retrieval_top_k",
         }
 
