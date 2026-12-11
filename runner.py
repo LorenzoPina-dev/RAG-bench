@@ -1279,11 +1279,17 @@ def valuta_su_dataset(
     esegui_ragas: Optional[bool] = None,
     run_id: Optional[str] = None,
     dataset_config: Optional[str] = None,
+    dataset_load_and_audit_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     cfg = pipeline.cfg
     k = cfg.k_effettivo
     profiler = PerformanceProfiler()
     profiler.imposta("n_samples", len(samples))
+    profiler.imposta("dataset_load_and_audit_s", dataset_load_and_audit_s)
+    profiler.imposta(
+        "dataset_load_and_audit_scope",
+        "HuggingFace load_dataset plus canonicalization and dataset audit",
+    )
     profiler.imposta("n_index_nodes", len(pipeline.indice.nodes))
     profiler.imposta(
         "n_source_documents",
@@ -1537,8 +1543,85 @@ def valuta_su_dataset(
         "retrieved_tokens_mean",
         (sum(token_retrieved) / len(token_retrieved)) if token_retrieved else None,
     )
+    profiler.imposta("retrieved_tokens_estimated", True)
+    profiler.imposta("retrieved_tokens_estimation_scope", "retrieved_context_text_only")
     profiler.imposta("generated_tokens_mean", None)
-    profiler.imposta("generated_tokens_reason", "ollama_usage_not_exposed")
+    profiler.imposta("generated_tokens_reason", "model_usage_not_exposed_by_llamaindex_ollama")
+
+    # Token estimates are deliberately separate from model-reported usage:
+    # these exclude system prompt/template overhead and may differ from the
+    # tokenizer actually used internally by the served LLM.
+    try:
+        from chunking import conta_token
+        token_counter = conta_token
+        estimation_tokenizer = "tiktoken_cl100k_base"
+    except Exception:
+        token_counter = lambda value: len(re.findall(r"\w+", str(value or ""), re.UNICODE))
+        estimation_tokenizer = "unicode_word_fallback"
+    question_token_counts = [int(token_counter(question)) for question in domande]
+    answer_token_counts = [int(token_counter(answer)) for answer in risposte]
+    context_token_total = sum(token_retrieved)
+    question_token_total = sum(question_token_counts)
+    answer_token_total = sum(answer_token_counts)
+    profiler.imposta("token_estimation_tokenizer", estimation_tokenizer)
+    profiler.imposta("estimated_question_tokens_total", question_token_total)
+    profiler.imposta(
+        "estimated_question_tokens_mean",
+        question_token_total / len(question_token_counts) if question_token_counts else None,
+    )
+    profiler.imposta("estimated_retrieved_context_tokens_total", context_token_total)
+    profiler.imposta(
+        "estimated_question_plus_context_tokens_total",
+        question_token_total + context_token_total,
+    )
+    profiler.imposta("estimated_answer_tokens_total", answer_token_total)
+    profiler.imposta(
+        "estimated_answer_tokens_mean",
+        answer_token_total / len(answer_token_counts) if answer_token_counts else None,
+    )
+    profiler.imposta("estimated_token_counts_are_model_usage", False)
+
+    def latency_sum(scope: str) -> tuple[int, float]:
+        selected = [
+            detail for detail in dettagli
+            if detail.get("latency_scope") == scope
+            and isinstance(detail.get("total_latency_s"), (int, float))
+            and math.isfinite(float(detail["total_latency_s"]))
+        ]
+        return len(selected), sum(float(detail["total_latency_s"]) for detail in selected)
+
+    for scope in (
+        "full_pipeline", "cached_pipeline_output", "partial_artifact_reuse",
+        "retrieval_only", "retrieval_only_partial_artifact_reuse",
+    ):
+        count, elapsed = latency_sum(scope)
+        safe_scope = scope.replace("-", "_")
+        profiler.imposta(f"{safe_scope}_queries_per_second", count / elapsed if elapsed > 0 else None)
+        profiler.imposta(f"{safe_scope}_query_count", count)
+        profiler.imposta(f"{safe_scope}_latency_sum_s", elapsed)
+
+    full_count, full_elapsed = latency_sum("full_pipeline")
+    full_retrieved_chunks = sum(
+        len(detail.get("retrieved_ids") or [])
+        for detail in dettagli if detail.get("latency_scope") == "full_pipeline"
+    )
+    profiler.imposta(
+        "full_pipeline_retrieved_chunks_per_second",
+        full_retrieved_chunks / full_elapsed if full_elapsed > 0 else None,
+    )
+    generation_elapsed = sum(
+        float((detail.get("timings") or {}).get("generation_s") or 0.0)
+        for detail in dettagli if detail.get("generation_cache_hit") is False
+    )
+    generated_in_this_run = sum(
+        count for count, detail in zip(answer_token_counts, dettagli)
+        if detail.get("generation_cache_hit") is False
+    )
+    profiler.imposta(
+        "estimated_generated_tokens_per_second",
+        generated_in_this_run / generation_elapsed if generation_elapsed > 0 else None,
+    )
+    profiler.imposta("estimated_generated_tokens_in_uncached_answers", generated_in_this_run)
     for stage_name in ("retrieval", "reranking", "generation"):
         stage_hits = [
             detail.get(f"{stage_name}_cache_hit")
