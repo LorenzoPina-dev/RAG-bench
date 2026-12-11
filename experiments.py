@@ -379,6 +379,7 @@ def esegui_esperimento(
     solo_config: Optional[str] = None,
     dataset_config: Optional[str] = None,
     retrieval_only: bool = False,
+    dataset_load_and_normalize_s: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """Esegue tutte le configurazioni di un esperimento.
 
@@ -438,6 +439,7 @@ def esegui_esperimento(
                 salva=salva,
                 esegui_ragas=esegui_ragas,
                 dataset_config=dataset_config,
+                dataset_load_and_normalize_s=dataset_load_and_normalize_s,
             )
             risultati.append(risultato)
     finally:
