@@ -1565,10 +1565,14 @@ def valuta_su_dataset(
         token_counter = lambda value: len(re.findall(r"\w+", str(value or ""), re.UNICODE))
         estimation_tokenizer = "unicode_word_fallback"
     question_token_counts = [int(token_counter(question)) for question in domande]
-    answer_token_counts = [int(token_counter(answer)) for answer in risposte]
+    generation_enabled = not cfg.retrieval_only and pipeline.synthesizer is not None
+    answer_token_counts = (
+        [int(token_counter(answer)) for answer in risposte]
+        if generation_enabled else []
+    )
     context_token_total = sum(token_retrieved)
     question_token_total = sum(question_token_counts)
-    answer_token_total = sum(answer_token_counts)
+    answer_token_total = sum(answer_token_counts) if generation_enabled else None
     profiler.imposta("token_estimation_tokenizer", estimation_tokenizer)
     profiler.imposta("estimated_question_tokens_total", question_token_total)
     profiler.imposta(
@@ -1625,9 +1629,13 @@ def valuta_su_dataset(
     )
     profiler.imposta(
         "estimated_generated_tokens_per_second",
-        generated_in_this_run / generation_elapsed if generation_elapsed > 0 else None,
+        generated_in_this_run / generation_elapsed
+        if generation_enabled and generation_elapsed > 0 else None,
     )
-    profiler.imposta("estimated_generated_tokens_in_uncached_answers", generated_in_this_run)
+    profiler.imposta(
+        "estimated_generated_tokens_in_uncached_answers",
+        generated_in_this_run if generation_enabled else None,
+    )
     for stage_name in ("retrieval", "reranking", "generation"):
         stage_hits = [
             detail.get(f"{stage_name}_cache_hit")
