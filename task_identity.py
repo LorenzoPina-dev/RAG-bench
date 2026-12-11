@@ -28,11 +28,12 @@ ANNOTATION_FIELDS = (
 # Only fields that define source evidence labels invalidate a canonical
 # retrieval task. Annotator/model names, scores and explanations are retained
 # as metadata variants but must not silently invalidate identical gold spans.
+# Retrieval relevance is the gold target for chunk/sentence retrieval metrics.
+# Utilization/support labels describe the original generated answer and must
+# not invalidate retrieval when only those fields vary across annotators.
 GOLD_ANNOTATION_FIELDS = (
     "documents_sentences",
     "all_relevant_sentence_keys",
-    "all_utilized_sentence_keys",
-    "unsupported_response_sentence_keys",
 )
 
 
@@ -219,12 +220,17 @@ def canonicalize_task_records(
         if identity["question_template_id"] is not None:
             base["question_template_id"] = identity["question_template_id"]
 
+        # Original-response utilization/support labels are not retrieval qrels.
+        # Avoid selecting the first variant when those ancillary labels differ:
+        # clear only the affected fields, while retaining full variants below.
+        for field in ("all_utilized_sentence_keys", "unsupported_response_sentence_keys"):
+            if len({canonical_json(payload[field]) for payload in payloads}) > 1:
+                base[field] = []
+
         if conflict:
-            # There is no defensible single gold target. Preserve all versions
-            # in metadata and make the canonical record explicitly non-evaluable.
+            # There is no defensible single retrieval gold target. Preserve all
+            # variants in metadata and make this canonical task non-evaluable.
             base["all_relevant_sentence_keys"] = []
-            base["all_utilized_sentence_keys"] = []
-            base["unsupported_response_sentence_keys"] = []
             sentence_variants = {canonical_json(p["documents_sentences"]) for p in payloads}
             if len(sentence_variants) > 1:
                 base["documents_sentences"] = []
