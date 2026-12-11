@@ -1165,6 +1165,53 @@ def _stampa_riepilogo(risultato: Dict[str, Any]) -> None:
         print(f"  ragas {nome}: {'n/a' if valore is None else f'{valore:.4f}'}")
 
 
+def _aggrega_strutture_metriche(righe: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Macro per task per ogni foglia numerica; i campi non applicabili restano null."""
+    def walk(values: List[Any]) -> Any:
+        dictionaries = [value for value in values if isinstance(value, dict)]
+        if dictionaries:
+            keys = sorted({key for value in dictionaries for key in value})
+            return {
+                key: walk([value.get(key) for value in dictionaries if key in value])
+                for key in keys
+            }
+        numerics = [
+            float(value) for value in values
+            if isinstance(value, (int, float))
+            and not isinstance(value, complex)
+            and (not isinstance(value, float) or math.isfinite(value))
+        ]
+        if not numerics:
+            return {"n": 0, "mean": None, "median": None, "std": None,
+                    "min": None, "max": None, "p25": None, "p50": None,
+                    "p75": None, "p90": None, "p95": None}
+        return descriptive_stats(numerics)
+
+    return walk(righe)
+
+
+def _delta_metriche_retrieval(
+    baseline: Dict[str, Any], candidate: Dict[str, Any]
+) -> Dict[str, Dict[str, Optional[float]]]:
+    """Delta candidato meno baseline, appaiato all'interno dello stesso task."""
+    out: Dict[str, Dict[str, Optional[float]]] = {}
+    for level in (
+        "chunk", "sentence", "chunk_strict", "chunk_inclusive",
+        "sentence_strict", "sentence_inclusive",
+    ):
+        left = (baseline.get(level) or {}).get("metrics") or {}
+        right = (candidate.get(level) or {}).get("metrics") or {}
+        out[level] = {}
+        for metric in ("precision", "recall", "mrr", "map", "ndcg", "hit_rate"):
+            a, b = left.get(metric), right.get(metric)
+            out[level][metric] = (
+                float(b) - float(a)
+                if isinstance(a, (int, float)) and isinstance(b, (int, float))
+                else None
+            )
+    return out
+
+
 def valuta_su_dataset(
     pipeline: PipelineRAG,
     samples: List[Any],
@@ -1188,6 +1235,19 @@ def valuta_su_dataset(
     dettagli: List[Dict[str, Any]] = []
     valutazioni: List[Dict[str, Any]] = []
     evidence_diagnostics_all: List[Dict[str, Any]] = []
+    chunking_diagnostics_all: List[Dict[str, Any]] = []
+    embedding_diagnostics_all: List[Dict[str, Any]] = []
+    query_processing_diagnostics_all: List[Dict[str, Any]] = []
+    reranking_diagnostics_all: List[Dict[str, Any]] = []
+    generation_diagnostics_all: List[Dict[str, Any]] = []
+    candidate_pool_evaluations: List[Dict[str, Any]] = []
+    before_budget_evaluations: List[Dict[str, Any]] = []
+    before_reranking_evaluations: List[Dict[str, Any]] = []
+    before_budget_evidence_all: List[Dict[str, Any]] = []
+    reranking_deltas_all: List[Dict[str, Any]] = []
+    embedding_build_metrics = getattr(
+        getattr(pipeline, "_engine", None), "embedding_build_metrics", None
+    ) or {}
     domande, risposte, contesti, riferimenti = [], [], [], []
     latenze: List[float] = []
     token_retrieved: List[int] = []
@@ -1244,6 +1304,100 @@ def valuta_su_dataset(
             alignment, esito.retrieved, source_documents=sample.documents
         )
         evidence_diagnostics_all.append(evidence_diagnostics)
+
+        task_nodes = [
+            node for node in pipeline.indice.nodes
+            if int((node.metadata or {}).get("question_id", -1)) == idx
+        ]
+        target_chunk_size = (
+            cfg.chunker_kwargs.get("chunk_size")
+            or cfg.chunker_kwargs.get("max_chunk_size")
+        )
+        chunking_diagnostics = calcola_metriche_chunking(
+            sample.documents,
+            task_nodes,
+            target_chunk_size=int(target_chunk_size) if target_chunk_size else None,
+            expected_task_id=str(getattr(sample, "task_id", "") or ""),
+            alignment=alignment,
+        )
+        chunking_diagnostics_all.append(chunking_diagnostics)
+
+        task_vectors = [
+            list(node.embedding)
+            for node in task_nodes
+            if getattr(node, "embedding", None) is not None
+        ]
+        embedding_diagnostics = calcola_metriche_embedding(
+            task_vectors,
+            n_input_texts=len(task_nodes),
+        )
+        embedding_diagnostics["embedding_model"] = config.EMBED_MODEL
+        embedding_diagnostics["embedding_latency_scope"] = (
+            "index_build; see run.embedding_build_metrics"
+        )
+        embedding_diagnostics_all.append(embedding_diagnostics)
+
+        query_processing_diagnostics = (
+            esito.query_processing_metrics
+            or calcola_metriche_query_processing(
+                question, esito.transformed_query, esito.subquestions, []
+            )
+        )
+        query_processing_diagnostics_all.append(query_processing_diagnostics)
+
+        reranking_diagnostics = esito.reranking_metrics or {
+            "candidate_pool_size": None,
+            "final_retrieved_count": len(esito.pre_budget_retrieved or esito.retrieved),
+            "reranker_pool_integrity": None,
+            "reason": "candidate_pool_not_available_from_legacy_cache",
+        }
+        reranking_diagnostics_all.append(reranking_diagnostics)
+
+        generation_diagnostics = calcola_metriche_generazione(
+            esito.answer,
+            reference,
+            structured_output=(cfg.prompting == "structured"),
+        )
+        generation_diagnostics_all.append(generation_diagnostics)
+
+        candidate_pool_evaluation = None
+        before_reranking_evaluation = None
+        before_budget_evaluation = None
+        before_budget_evidence = None
+        if (
+            cfg.retrieval_mode in ("controlled", "per_question")
+            and esito.candidate_ids is not None
+        ):
+            candidate_pool_evaluation = valuta_retrieval_campione(
+                esito.candidate_ids, alignment, k=cfg.pool_size
+            )
+            before_reranking_evaluation = valuta_retrieval_campione(
+                esito.candidate_ids[:k], alignment, k=k
+            )
+        pre_budget_results = (
+            esito.pre_budget_retrieved
+            if esito.pre_budget_retrieved is not None
+            else esito.retrieved
+        )
+        pre_budget_ids = [item.chunk_id for item in pre_budget_results]
+        if cfg.retrieval_mode in ("controlled", "per_question"):
+            before_budget_evaluation = valuta_retrieval_campione(
+                pre_budget_ids, alignment, k=k
+            )
+            before_budget_evidence = diagnostiche_evidenza(
+                alignment, pre_budget_results, source_documents=sample.documents
+            )
+        if before_reranking_evaluation is not None:
+            reranking_deltas_all.append(
+                _delta_metriche_retrieval(
+                    before_reranking_evaluation, before_budget_evaluation or {}
+                )
+            )
+        candidate_pool_evaluations.append(candidate_pool_evaluation or {})
+        before_reranking_evaluations.append(before_reranking_evaluation or {})
+        before_budget_evaluations.append(before_budget_evaluation or {})
+        before_budget_evidence_all.append(before_budget_evidence or {})
+
         context_texts = [r.text for r in esito.retrieved]
         domande.append(question)
         risposte.append(esito.answer)
@@ -1283,6 +1437,17 @@ def valuta_su_dataset(
             "gold_chunk_ids": alignment.gold_chunk_ids,
             "gold_sentence_ids": alignment.gold_sentence_ids,
             "gold_sentence_coverage": alignment.gold_sentence_coverage,
+            "chunking_metrics": chunking_diagnostics,
+            "embedding_metrics": embedding_diagnostics,
+            "query_processing_metrics": query_processing_diagnostics,
+            "reranking_metrics": reranking_diagnostics,
+            "generation_metrics": generation_diagnostics,
+            "candidate_pool_retrieval": candidate_pool_evaluation,
+            "retrieval_before_reranking": before_reranking_evaluation,
+            "retrieval_before_context_budget": before_budget_evaluation,
+            "evidence_before_context_budget": before_budget_evidence,
+            "retrieval_deltas": reranking_deltas_all[-1] if reranking_deltas_all else None,
+            "candidate_ids": esito.candidate_ids,
             "evidence_diagnostics": evidence_diagnostics,
             "retrieval": valutazione,
             "timings": esito.timings,
@@ -1371,7 +1536,33 @@ def valuta_su_dataset(
         "chunk_inclusive": aggrega_metriche(valutazioni, "chunk_inclusive"),
         "sentence_strict": aggrega_metriche(valutazioni, "sentence_strict"),
         "sentence_inclusive": aggrega_metriche(valutazioni, "sentence_inclusive"),
+        "candidate_pool": {
+            level: aggrega_metriche(candidate_pool_evaluations, level)
+            for level in ("chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                          "sentence_strict", "sentence_inclusive")
+        },
+        "before_reranking_top_k": {
+            level: aggrega_metriche(before_reranking_evaluations, level)
+            for level in ("chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                          "sentence_strict", "sentence_inclusive")
+        },
+        "before_context_budget": {
+            level: aggrega_metriche(before_budget_evaluations, level)
+            for level in ("chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                          "sentence_strict", "sentence_inclusive")
+        },
     }
+    reranking_delta_aggregate = _aggrega_strutture_metriche(reranking_deltas_all)
+    chunking_aggregate = _aggrega_strutture_metriche(chunking_diagnostics_all)
+    embedding_aggregate = _aggrega_strutture_metriche(embedding_diagnostics_all)
+    query_processing_aggregate = _aggrega_strutture_metriche(query_processing_diagnostics_all)
+    reranking_aggregate = _aggrega_strutture_metriche(reranking_diagnostics_all)
+    generation_aggregate = _aggrega_strutture_metriche(generation_diagnostics_all)
+    before_budget_evidence_aggregate = _aggrega_strutture_metriche(
+        [item for item in before_budget_evidence_all if item]
+    )
+    retrieval_aggregato["evidence"]["before_context_budget"] = before_budget_evidence_aggregate
+    retrieval_aggregato["reranking_deltas"] = reranking_delta_aggregate
 
     ragas_enabled = (
         False
@@ -1419,6 +1610,12 @@ def valuta_su_dataset(
             "\n".join(sorted(str(getattr(sample, "task_id", "") or "") for sample in samples)).encode("utf-8")
         ).hexdigest(),
         "retrieval": retrieval_aggregato,
+        "chunking": chunking_aggregate,
+        "embedding": embedding_aggregate,
+        "embedding_build_metrics": embedding_build_metrics,
+        "query_processing": query_processing_aggregate,
+        "reranking": reranking_aggregate,
+        "generation_metrics": generation_aggregate,
         "ragas": ragas_metrics,
         "ragas_reason": ragas_reason,
         "performance": profiler.riepilogo(),
