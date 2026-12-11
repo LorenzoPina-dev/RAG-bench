@@ -216,7 +216,7 @@ def confronto_paired(
 
     dataset = str((run_a["manifest"].get("dataset_subset") or "")).lower()
     if dataset != "cuad":
-        return paired_bootstrap(a, b)
+        return paired_bootstrap(b, a)
 
     contracts_a = _cluster_per_task(run_a, "contract_id")
     contracts_b = _cluster_per_task(run_b, "contract_id")
@@ -229,9 +229,9 @@ def confronto_paired(
         if left != right:
             raise ValueError(f"Run non confrontabili: mapping {label} differente.")
 
-    primary = paired_cluster_bootstrap(a, b, contracts_a)
-    template_sensitivity = paired_cluster_bootstrap(a, b, templates_a)
-    crossed = paired_crossed_cluster_bootstrap(a, b, contracts_a, templates_a)
+    primary = paired_cluster_bootstrap(b, a, contracts_a)
+    template_sensitivity = paired_cluster_bootstrap(b, a, templates_a)
+    crossed = paired_crossed_cluster_bootstrap(b, a, contracts_a, templates_a)
     return {
         **primary,
         "primary": primary,
