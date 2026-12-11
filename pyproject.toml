@@ -58,6 +58,7 @@ py-modules = [
     "dataset_audit",
     "cohort",
     "statistical_analysis",
+    "metriche_avanzate",
 ]
 
 [tool.setuptools.package-dir]
