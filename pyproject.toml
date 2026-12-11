@@ -54,6 +54,10 @@ py-modules = [
     "experiments",
     "report",
     "analizza_dataset",
+    "task_identity",
+    "dataset_audit",
+    "cohort",
+    "statistical_analysis",
 ]
 
 [tool.setuptools.package-dir]
