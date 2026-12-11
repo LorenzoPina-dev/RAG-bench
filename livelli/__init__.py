@@ -15,7 +15,7 @@ from data import costruisci_documenti
 from framework_base import IndiceRAG, costruisci_indice
 from runner import ConfigEsperimento, PipelineRAG, config_dict_run, valuta_su_dataset
 
-from . import chunking, composizione, prompting, query_processing, reranking, retrieval
+from . import chunking, composizione, context_budget, prompting, query_processing, reranking, retrieval
 from .base import BASELINE_TOP_K, SUBSET_PROFILES, profilo_subset
 
 MODULI = (
@@ -24,6 +24,7 @@ MODULI = (
     reranking,
     query_processing,
     prompting,
+    context_budget,
     composizione,
 )
 
