@@ -452,6 +452,11 @@ def calcola_metriche_embedding(
     embedding benchmark or a human similarity correlation.
     """
     raw = list(vectors or [])
+    if nodes is not None and len(nodes) != len(raw):
+        raise ValueError(
+            "nodes e vectors devono essere allineati uno-a-uno: "
+            f"{len(nodes)} nodi vs {len(raw)} vettori."
+        )
     expected_dim = None
     valid: list[list[float]] = []
     norms = []
@@ -746,8 +751,10 @@ def calcola_metriche_reranking(
     base_top, new_top = set(candidates[:k]), set(valid[:k])
     union = base_top | new_top
     result["top_k_jaccard"] = len(base_top & new_top) / len(union) if union else 1.0
-    retained_initial_order = [x for x in candidates if x in set(valid)]
-    retained_initial_rank = {x: i + 1 for i, x in enumerate(retained_initial_order)}
+    # Keep absolute positions in the original candidate pool. Compressing
+    # ranks after removing candidates hides real movement (e.g. original rank
+    # 20 becoming reranked rank 1 would incorrectly look like rank 1 -> 1).
+    retained_initial_rank = {x: i + 1 for i, x in enumerate(candidates)}
     retained_reranked_rank = {x: i + 1 for i, x in enumerate(valid)}
     retained_initial_ranks = [retained_initial_rank[x] for x in valid]
     retained_reranked_ranks = [retained_reranked_rank[x] for x in valid]
@@ -777,9 +784,14 @@ def _normalize_answer(text: Any) -> str:
 
 
 def calcola_metriche_generazione(
-    answer: str, verified_reference: Optional[str], *, structured_output: bool = False,
+    answer: str, verified_reference: Optional[str], *,
+    structured_output: bool = False, generation_enabled: bool = True,
 ) -> dict[str, Any]:
-    """Exact match and multiset token P/R/F1 against verified reference only."""
+    """Exact match and multiset token P/R/F1 against verified reference only.
+
+    When generation is disabled (e.g. retrieval-only runs), quality metrics are
+    not applicable. An empty answer is not treated as a failed generation.
+    """
     answer_text, reference = str(answer or ""), str(verified_reference or "")
     pred, gold = _words(answer_text), _words(reference)
     reference_available = bool(reference.strip())
@@ -793,16 +805,23 @@ def calcola_metriche_generazione(
         )
     )
     result = {
+        "generation_executed": bool(generation_enabled),
         "reference_available": reference_available,
         "reference_has_word_tokens": bool(gold) if reference_available else None,
-        "answer_empty": not bool(answer_text.strip()),
-        "answer_token_count": len(pred), "reference_token_count": len(gold) if has_reference else None,
-        "answer_reference_length_ratio": len(pred) / len(gold) if has_reference and gold else None,
+        "answer_empty": not bool(answer_text.strip()) if generation_enabled else None,
+        "answer_token_count": len(pred) if generation_enabled else None,
+        "reference_token_count": len(gold) if has_reference else None,
+        "answer_reference_length_ratio": len(pred) / len(gold) if generation_enabled and has_reference and gold else None,
         "exact_match": None, "token_precision": None, "token_recall": None, "token_f1": None,
         "token_jaccard": None,
-        "generation_metrics_reason": reference_reason,
-        "structured_output_expected": bool(structured_output), "structured_output_valid_json": None,
+        "generation_metrics_reason": (
+            "generation_disabled" if not generation_enabled else reference_reason
+        ),
+        "structured_output_expected": bool(structured_output),
+        "structured_output_valid_json": None,
     }
+    if not generation_enabled:
+        return result
     if has_reference:
         overlap = sum((Counter(pred) & Counter(gold)).values())
         precision = overlap / len(pred) if pred else 0.0
