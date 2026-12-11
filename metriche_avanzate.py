@@ -382,13 +382,18 @@ def calcola_metriche_embedding(
         chunk_map = {x.chunk_id: x for x in (getattr(alignment, "chunks", []) or [])}
         gold_ids = set(getattr(alignment, "gold_sentence_ids", []) or [])
         aligned = []
+        unmatched_chunk_ids = 0
         for node, value in zip(nodes, raw):
             vector = _vector(value)
             if vector is None or any(not math.isfinite(x) for x in vector) or len(vector) != expected_dim:
                 continue
-            chunk = chunk_map.get(str(_metadata(node).get("chunk_id") or ""))
+            chunk_id = str(_metadata(node).get("chunk_id") or "")
+            chunk = chunk_map.get(chunk_id)
+            if chunk is None:
+                unmatched_chunk_ids += 1
+                continue
             sentence_ids = {
-                sid for sid, match in ((chunk.sentence_matches or {}).items() if chunk else [])
+                sid for sid, match in (chunk.sentence_matches or {}).items()
                 if sid in gold_ids and match.get("status") != "none"
             }
             aligned.append((vector, sentence_ids))
@@ -446,11 +451,12 @@ def calcola_metriche_embedding(
     return {
         "n_input_texts": n_inputs, "n_vectors": len(raw), "n_valid_vectors": len(valid),
         "n_missing_vectors": max(0, n_inputs - len(raw)),
+        "n_unusable_input_vectors": max(0, n_inputs - len(valid)),
         "n_extra_vectors": max(0, len(raw) - n_inputs),
         "n_invalid_vectors": invalid,
         "invalid_vector_rate": invalid / len(raw) if raw else None,
-        "embedding_vector_provision_rate": len(raw) / n_inputs if n_inputs else None,
-        "valid_embedding_coverage_rate": len(valid) / n_inputs if n_inputs else None,
+        "embedding_vector_provision_rate": min(len(raw), n_inputs) / n_inputs if n_inputs else None,
+        "valid_embedding_coverage_rate": min(len(valid), n_inputs) / n_inputs if n_inputs else None,
         "dimension_mismatch_count": dimension_mismatches, "embedding_dimension": expected_dim,
         "n_zero_vectors": zero, "zero_vector_rate": zero / len(valid) if valid else None,
         "vector_norm_distribution": descriptive_stats(norms),
@@ -465,6 +471,7 @@ def calcola_metriche_embedding(
         "positive_negative_margin": margin,
         "mean_negative_similarity": neg_mean,
         "n_negative_pairs": neg_n,
+        "n_vectors_without_chunk_alignment": unmatched_chunk_ids if alignment_valid and nodes is not None else None,
         "positive_negative_margin_reason": margin_reason,
         "n_total_candidate_pairs": total_pairs,
         "n_sampled_candidate_pairs": pair_sample_count,
