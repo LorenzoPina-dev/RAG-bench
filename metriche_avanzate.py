@@ -360,9 +360,17 @@ def calcola_metriche_embedding(
         valid.append(vector)
     n_inputs = max(0, int(n_input_texts if n_input_texts is not None else len(raw)))
     margin = pos_mean = neg_mean = None
-    pos_n = neg_n = 0
+    pos_n = neg_n = None
+    total_pairs = pair_sample_count = valid_pair_count = None
+    pair_sampling_seed = 42
     margin_reason = "ground_truth_alignment_not_available"
-    if nodes is not None and alignment is not None:
+    alignment_valid = (
+        alignment is not None
+        and bool(getattr(alignment, "evaluable", False))
+        and not bool(getattr(alignment, "ambiguous_gold_sentence_ids", []) or [])
+        and bool(getattr(alignment, "gold_sentence_ids", []) or [])
+    )
+    if nodes is not None and alignment_valid:
         chunk_map = {x.chunk_id: x for x in (getattr(alignment, "chunks", []) or [])}
         gold_ids = set(getattr(alignment, "gold_sentence_ids", []) or [])
         aligned = []
@@ -420,6 +428,13 @@ def calcola_metriche_embedding(
             margin_reason = "no_positive_gold_pairs"
         else:
             margin_reason = "no_negative_gold_pairs"
+    elif alignment is not None:
+        if bool(getattr(alignment, "ambiguous_gold_sentence_ids", []) or []):
+            margin_reason = "ambiguous_gold_sentence_alignment"
+        elif not bool(getattr(alignment, "evaluable", False)):
+            margin_reason = getattr(alignment, "reason", None) or "gold_alignment_not_evaluable"
+        else:
+            margin_reason = "no_gold_sentence_labels"
     return {
         "n_input_texts": n_inputs, "n_vectors": len(raw), "n_valid_vectors": len(valid),
         "n_missing_vectors": max(0, n_inputs - len(raw)),
@@ -430,14 +445,14 @@ def calcola_metriche_embedding(
         "positive_negative_margin": margin, "mean_positive_similarity": pos_mean,
         "mean_negative_similarity": neg_mean, "n_positive_pairs": pos_n,
         "n_negative_pairs": neg_n, "positive_negative_margin_reason": margin_reason,
-        "n_total_candidate_pairs": total_pairs if nodes is not None and alignment is not None else None,
-        "n_sampled_candidate_pairs": pair_sample_count if nodes is not None and alignment is not None else None,
-        "n_valid_cosine_pairs": valid_pair_count if nodes is not None and alignment is not None else None,
+        "n_total_candidate_pairs": total_pairs,
+        "n_sampled_candidate_pairs": pair_sample_count,
+        "n_valid_cosine_pairs": valid_pair_count,
         "pair_sampling_fraction": (
-            pair_sample_count / total_pairs if nodes is not None and alignment is not None and total_pairs else None
+            pair_sample_count / total_pairs if pair_sample_count is not None and total_pairs else None
         ),
-        "pair_sampling_seed": pair_sampling_seed if nodes is not None and alignment is not None else None,
-        "pair_sampling_strategy": "uniform_without_replacement" if nodes is not None and alignment is not None else None,
+        "pair_sampling_seed": pair_sampling_seed if alignment_valid and nodes is not None else None,
+        "pair_sampling_strategy": "uniform_without_replacement" if alignment_valid and nodes is not None else None,
         "similarity_scope": "gold_sentence_overlap_between_chunk_pairs",
     }
 
