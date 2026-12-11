@@ -452,9 +452,13 @@ def _phase_config_row(result: Dict[str, Any]) -> Dict[str, Any]:
         float(item["total_latency_s"])
         for item in details
         if isinstance(item.get("total_latency_s"), (int, float))
-        and item.get("latency_scope") in (
-            "retrieval_only", "retrieval_only_partial_artifact_reuse"
-        )
+        and item.get("latency_scope") == "retrieval_only"
+    ]
+    retrieval_only_partial_latencies = [
+        float(item["total_latency_s"])
+        for item in details
+        if isinstance(item.get("total_latency_s"), (int, float))
+        and item.get("latency_scope") == "retrieval_only_partial_artifact_reuse"
     ]
     # The canonical total latency compares full end-to-end runs only.
     row.update({
@@ -469,6 +473,7 @@ def _phase_config_row(result: Dict[str, Any]) -> Dict[str, Any]:
         "latency.cache_reuse.mean": mean(cached_latencies) if cached_latencies else None,
         "latency.partial_artifact_reuse.mean": mean(partial_latencies) if partial_latencies else None,
         "latency.retrieval_only.mean": mean(retrieval_only_latencies) if retrieval_only_latencies else None,
+        "latency.retrieval_only_partial_reuse.mean": mean(retrieval_only_partial_latencies) if retrieval_only_partial_latencies else None,
     })
     return row
 
@@ -752,7 +757,16 @@ def genera_report_fase(
         and pd.to_numeric(comparison[retrieval_latency_column], errors="coerce").notna().any()
     ):
         latency_column = retrieval_latency_column
-        latency_label = "Latenza retrieval-only media (s)"
+        latency_label = "Latenza retrieval-only senza cache (s)"
+    elif (
+        "latency.retrieval_only_partial_reuse.mean" in comparison.columns
+        and pd.to_numeric(
+            comparison["latency.retrieval_only_partial_reuse.mean"],
+            errors="coerce",
+        ).notna().any()
+    ):
+        latency_column = "latency.retrieval_only_partial_reuse.mean"
+        latency_label = "Latenza retrieval-only con riuso parziale artefatti (s)"
     else:
         latency_column = None
         latency_label = None
