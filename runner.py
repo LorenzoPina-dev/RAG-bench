@@ -539,6 +539,9 @@ class EsitoPipeline:
     query_processing_metrics: Optional[Dict[str, Any]] = None
     reranking_metrics: Optional[Dict[str, Any]] = None
     pre_budget_retrieved: Optional[List[RetrievedChunk]] = None
+    retrieval_cache_hit: bool = False
+    reranking_cache_hit: bool = False
+    generation_cache_hit: Optional[bool] = None
 
 
 class PipelineRAG:
@@ -852,6 +855,9 @@ class PipelineRAG:
         qid = int(question_id) if question_id is not None else None
         sid = getattr(self, "_artifact_ids", {}).get(qid) if qid is not None else None
         timings: Dict[str, Optional[float]] = {}
+        retrieval_cache_hit = False
+        reranking_cache_hit = False
+        generation_cache_hit: Optional[bool] = None
 
         # Livello generazione: risposta già calcolata per questa configurazione.
         riga_gen = self._riga("generazione", sid)
@@ -870,6 +876,9 @@ class PipelineRAG:
                      for x in candidati_cached]
                     if candidati_cached is not None else None
                 )
+                retrieval_cache_hit = candidati_cached is not None
+                reranking_cache_hit = True
+                generation_cache_hit = None if self.cfg.retrieval_only else True
                 rerank_cached = (
                     calcola_metriche_reranking(
                         candidate_ids_cached,
@@ -918,6 +927,9 @@ class PipelineRAG:
                         normalizza_risultati(pre_budget_nodes)
                         if pre_budget_nodes is not None else None
                     ),
+                    retrieval_cache_hit=retrieval_cache_hit,
+                    reranking_cache_hit=reranking_cache_hit,
+                    generation_cache_hit=generation_cache_hit,
                 )
 
         # Livello retrieval: pool di candidati già calcolato per la stessa query.
@@ -935,6 +947,7 @@ class PipelineRAG:
                 subquery_result_ids = riga_retr.get("subquery_result_ids") or []
                 timings.update({"query_processing_s": None, "retrieval_s": None})
                 riuso = True
+                retrieval_cache_hit = True
             else:
                 riga_retr = None
 
@@ -1016,6 +1029,7 @@ class PipelineRAG:
         else:
             timings["rerank_s"] = None
             riuso = True
+            reranking_cache_hit = True
 
         if qid is not None and self.cfg.retrieval_mode in ("controlled", "per_question"):
             self._verifica_isolamento_task(selezionati, qid)
@@ -1046,11 +1060,13 @@ class PipelineRAG:
         if self.cfg.retrieval_only or self.synthesizer is None:
             answer = ""
             timings["generation_s"] = 0.0
+            generation_cache_hit = None
         else:
             t0 = time.perf_counter()
             response = self.synthesizer.synthesize(original_bundle, nodes=selezionati)
             timings["generation_s"] = time.perf_counter() - t0
             answer = str(response)
+            generation_cache_hit = False
         self._registra(
             "generazione",
             sid,
@@ -1076,6 +1092,9 @@ class PipelineRAG:
             query_processing_metrics=query_processing_metrics,
             reranking_metrics=reranking_metrics,
             pre_budget_retrieved=normalizza_risultati(pre_budget_nodi),
+            retrieval_cache_hit=retrieval_cache_hit,
+            reranking_cache_hit=reranking_cache_hit,
+            generation_cache_hit=generation_cache_hit,
         )
 
 
@@ -1427,6 +1446,27 @@ def valuta_su_dataset(
             token_retrieved.append(len(re.findall(r"\w+", t, re.UNICODE)))
 
         task_metadata = sample.metadata.get("task", {}) if sample.metadata else {}
+        if cfg.retrieval_only:
+            latency_scope = (
+                "retrieval_only_partial_artifact_reuse"
+                if esito.retrieval_cache_hit or esito.reranking_cache_hit
+                else "retrieval_only"
+            )
+        elif (
+            esito.retrieval_cache_hit
+            and esito.reranking_cache_hit
+            and esito.generation_cache_hit is True
+        ):
+            latency_scope = "cached_pipeline_output"
+        elif (
+            esito.retrieval_cache_hit
+            or esito.reranking_cache_hit
+            or esito.generation_cache_hit is True
+        ):
+            latency_scope = "partial_artifact_reuse"
+        else:
+            latency_scope = "full_pipeline"
+
         dettagli.append({
             "question_id": idx,
             "sample_id": sample.sample_id,
@@ -1468,10 +1508,11 @@ def valuta_su_dataset(
             "retrieval": valutazione,
             "timings": esito.timings,
             "total_latency_s": totale,
-            "retrieval_cache_hit": esito.cache_hit,
-            "latency_scope": (
-                "artifact_reuse" if esito.cache_hit else "full_pipeline"
-            ),
+            "artifact_cache_hit": esito.cache_hit,
+            "retrieval_cache_hit": esito.retrieval_cache_hit,
+            "reranking_cache_hit": esito.reranking_cache_hit,
+            "generation_cache_hit": esito.generation_cache_hit,
+            "latency_scope": latency_scope,
             "trace_original": sample.metadata.get("trace_original", {}),
             "original_utilized_sentence_ids": sample.utilized_sentence_ids,
             "original_relevant_sentence_ids": sample.relevant_sentence_ids,
@@ -1484,6 +1525,17 @@ def valuta_su_dataset(
     )
     profiler.imposta("generated_tokens_mean", None)
     profiler.imposta("generated_tokens_reason", "ollama_usage_not_exposed")
+    for stage_name in ("retrieval", "reranking", "generation"):
+        stage_hits = [
+            detail.get(f"{stage_name}_cache_hit")
+            for detail in dettagli
+            if isinstance(detail.get(f"{stage_name}_cache_hit"), bool)
+        ]
+        profiler.imposta(
+            f"{stage_name}_cache_hit_rate",
+            sum(stage_hits) / len(stage_hits) if stage_hits else None,
+        )
+        profiler.imposta(f"{stage_name}_cache_hit_observations", len(stage_hits))
 
     evidence_metric_names = (
         "evidence_coverage_at_k",
