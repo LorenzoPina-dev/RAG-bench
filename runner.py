@@ -49,14 +49,24 @@ def diagnostiche_evidenza(
     retrieved: List[RetrievedChunk],
     source_documents: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Gold-evidence diagnostics plus distinct corpus/chunk/token coverage."""
-    retrieved = list(retrieved)
+    """Evaluate retrieved evidence with interval unions and original-source offsets.
+
+    Evidence recall is based on gold sentence token intervals. Gold-token
+    precision/recall at source level are only emitted when all gold spans have
+    unambiguous exact source offsets. Missing offsets are never guessed.
+    """
+    retrieved_by_id = {}
+    for item in retrieved:
+        retrieved_by_id.setdefault(item.chunk_id, item)
+    retrieved = list(retrieved_by_id.values())
     by_id = {chunk.chunk_id: chunk for chunk in alignment.chunks}
-    gold_ids = list(alignment.gold_sentence_ids)
+    gold_ids = list(dict.fromkeys(alignment.gold_sentence_ids))
 
     def merge(intervals):
         out: List[tuple[int, int]] = []
-        for start, end in sorted((int(a), int(b)) for a, b in intervals if int(b) > int(a)):
+        for start, end in sorted(
+            (int(a), int(b)) for a, b in intervals if int(b) > int(a)
+        ):
             if out and start <= out[-1][1]:
                 out[-1] = (out[-1][0], max(out[-1][1], end))
             else:
@@ -68,20 +78,27 @@ def diagnostiche_evidenza(
 
     total_chunks = len(alignment.chunks)
     unique_retrieved_ids = list(dict.fromkeys(chunk.chunk_id for chunk in retrieved))
-    chunk_coverage = len(unique_retrieved_ids) / total_chunks if total_chunks else None
+    chunk_coverage = (
+        len(unique_retrieved_ids) / total_chunks if total_chunks else None
+    )
 
-    # Source-token coverage uses character offsets in the original document.
+    source_documents = (
+        [str(value or "") for value in source_documents]
+        if source_documents is not None else None
+    )
     source_token_total = source_token_covered = offset_known = 0
     intervals_by_document: Dict[int, List[tuple[int, int]]] = {}
+    token_spans_by_document: Dict[int, List[tuple[int, int]]] = {}
+    retrieved_source_token_ids: set[tuple[int, int]] = set()
+    source_token_occurrences: Dict[tuple[int, int], int] = {}
     if source_documents is not None:
-        token_spans_by_document = {}
         for doc_idx, text in enumerate(source_documents):
-            spans = [
+            token_spans_by_document[doc_idx] = [
                 (match.start(), match.end())
-                for match in re.finditer(r"\w+", str(text), re.UNICODE)
+                for match in re.finditer(r"\w+", text, re.UNICODE)
             ]
-            token_spans_by_document[doc_idx] = spans
-            source_token_total += len(spans)
+            source_token_total += len(token_spans_by_document[doc_idx])
+
         for result in retrieved:
             metadata = result.metadata or {}
             start_offset, end_offset, doc_idx = (
@@ -96,28 +113,98 @@ def diagnostiche_evidenza(
                 )
             except (TypeError, ValueError):
                 continue
-            if end_offset <= start_offset:
+            if (
+                doc_idx < 0 or doc_idx >= len(source_documents)
+                or start_offset < 0 or end_offset <= start_offset
+                or end_offset > len(source_documents[doc_idx])
+                or source_documents[doc_idx][start_offset:end_offset] != result.text
+            ):
                 continue
             offset_known += 1
             intervals_by_document.setdefault(doc_idx, []).append(
                 (start_offset, end_offset)
             )
-        for doc_idx, spans in token_spans_by_document.items():
-            covered_intervals = merge(intervals_by_document.get(doc_idx, []))
-            source_token_covered += sum(
-                1 for token_start, token_end in spans
-                if any(
-                    token_start < interval_end and token_end > interval_start
-                    for interval_start, interval_end in covered_intervals
-                )
-            )
+            for token_index, (token_start, token_end) in enumerate(
+                token_spans_by_document[doc_idx]
+            ):
+                if token_start < end_offset and token_end > start_offset:
+                    key = (doc_idx, token_index)
+                    retrieved_source_token_ids.add(key)
+                    source_token_occurrences[key] = source_token_occurrences.get(key, 0) + 1
+
+        source_token_covered = len(retrieved_source_token_ids)
+
     offset_fraction = offset_known / len(retrieved) if retrieved else None
     corpus_token_coverage = (
         source_token_covered / source_token_total
         if source_documents is not None and source_token_total else None
     )
-    retrieved_token_count = sum(
-        len(re.findall(r"\w+", chunk.text, re.UNICODE)) for chunk in retrieved
+    retrieved_token_count = 0
+    try:
+        from chunking import conta_token
+        retrieved_token_count = sum(conta_token(chunk.text) for chunk in retrieved)
+        retrieved_tokenizer = "tiktoken_cl100k_base"
+    except Exception:
+        retrieved_token_count = sum(
+            len(re.findall(r"\w+", chunk.text, re.UNICODE)) for chunk in retrieved
+        )
+        retrieved_tokenizer = "unicode_word_fallback"
+    duplicate_source_tokens = max(
+        0, sum(source_token_occurrences.values()) - len(retrieved_source_token_ids)
+    )
+    source_token_duplicate_rate = (
+        duplicate_source_tokens / sum(source_token_occurrences.values())
+        if source_token_occurrences else None
+    )
+
+    # Gold lexical tokens are mapped to exact source spans. A partially mapped
+    # gold collection is reported, but precision/recall remain null because
+    # the denominator would otherwise silently omit unaligned gold evidence.
+    sentence_by_id = {}
+    for sentence in alignment.sentence_records:
+        sentence_by_id.setdefault(sentence.sentence_id, sentence)
+    gold_source_token_ids: set[tuple[int, int]] = set()
+    mapped_gold_sentence_ids = set()
+    if source_documents is not None:
+        for sentence_id in gold_ids:
+            sentence = sentence_by_id.get(sentence_id)
+            if sentence is None:
+                continue
+            doc_idx = int(sentence.doc_idx)
+            start = getattr(sentence, "source_start", None)
+            end = getattr(sentence, "source_end", None)
+            if (
+                start is None or end is None or doc_idx < 0
+                or doc_idx >= len(source_documents)
+            ):
+                continue
+            start, end = int(start), int(end)
+            if (
+                start < 0 or end <= start or end > len(source_documents[doc_idx])
+                or source_documents[doc_idx][start:end] != sentence.sentence_text
+            ):
+                continue
+            mapped_gold_sentence_ids.add(sentence_id)
+            for token_index, (token_start, token_end) in enumerate(
+                token_spans_by_document[doc_idx]
+            ):
+                if token_start < end and token_end > start:
+                    gold_source_token_ids.add((doc_idx, token_index))
+
+    gold_offsets_complete = bool(gold_ids) and len(mapped_gold_sentence_ids) == len(gold_ids)
+    retrieved_gold_source_tokens = (
+        retrieved_source_token_ids & gold_source_token_ids
+    )
+    gold_token_precision = (
+        len(retrieved_gold_source_tokens) / len(retrieved_source_token_ids)
+        if gold_offsets_complete and retrieved_source_token_ids else (
+            0.0 if gold_offsets_complete and source_token_total and not retrieved_source_token_ids
+            else None
+        )
+    )
+    gold_token_recall = (
+        len(retrieved_gold_source_tokens) / len(gold_source_token_ids)
+        if gold_offsets_complete and gold_source_token_ids else None
     )
 
     def evaluate_evidence(*, inclusive: bool) -> Dict[str, Any]:
@@ -129,11 +216,7 @@ def diagnostiche_evidenza(
         chunks_to_complete_values = []
 
         for sentence_id in gold_ids:
-            sentence = next(
-                (item for item in alignment.sentence_records
-                 if item.sentence_id == sentence_id),
-                None,
-            )
+            sentence = sentence_by_id.get(sentence_id)
             total_tokens = (
                 len(re.findall(r"\w+", sentence.sentence_text, re.UNICODE))
                 if sentence else 0
@@ -147,15 +230,17 @@ def diagnostiche_evidenza(
                 match = (chunk.sentence_matches.get(sentence_id) or {}) if chunk else {}
                 if not inclusive and match.get("status") != "full":
                     continue
-                intervals = match.get("matched_intervals") or []
+                intervals = [
+                    (max(0, int(a)), min(total_tokens, int(b)))
+                    for a, b in (match.get("matched_intervals") or [])
+                    if total_tokens and int(b) > int(a)
+                ]
                 if not intervals:
                     continue
                 n_contributing += 1
                 if first_rank is None:
                     first_rank = rank
-                raw_contributions += sum(
-                    max(0, int(end) - int(start)) for start, end in intervals
-                )
+                raw_contributions += sum(max(0, end - start) for start, end in intervals)
                 cumulative.extend(intervals)
                 if (
                     total_tokens
@@ -197,6 +282,36 @@ def diagnostiche_evidenza(
         )
         duplicate_tokens = max(0, raw_contributions - total_unique_gold_tokens)
 
+        # Gold-token gain nDCG: per-chunk unique gold-token coverage is the
+        # graded gain; the ideal ranking sorts all task chunks by that gain.
+        # Overlap duplicates across different chunks are deliberately not
+        # removed from DCG (their redundancy is measured separately).
+        gain_by_chunk = {}
+        for chunk in alignment.chunks:
+            gain_intervals = []
+            for sentence_id in gold_ids:
+                match = (chunk.sentence_matches.get(sentence_id) or {})
+                if not inclusive and match.get("status") != "full":
+                    continue
+                sentence = sentence_by_id.get(sentence_id)
+                n_tokens = (
+                    len(re.findall(r"\w+", sentence.sentence_text, re.UNICODE))
+                    if sentence else 0
+                )
+                gain_intervals.extend(
+                    (max(0, int(a)), min(n_tokens, int(b)))
+                    for a, b in (match.get("matched_intervals") or [])
+                    if n_tokens and int(b) > int(a)
+                )
+            gain_by_chunk[chunk.chunk_id] = covered(gain_intervals)
+        gains = [gain_by_chunk.get(item.chunk_id, 0) for item in retrieved]
+        dcg = sum(gain / math.log2(rank + 1) for rank, gain in enumerate(gains, 1))
+        ideal_gains = sorted(gain_by_chunk.values(), reverse=True)[:len(retrieved)]
+        idcg = sum(
+            gain / math.log2(rank + 1)
+            for rank, gain in enumerate(ideal_gains, 1)
+        )
+
         return {
             "evidence_coverage_at_k": (
                 total_unique_gold_tokens / gold_tokens if gold_tokens else None
@@ -208,9 +323,10 @@ def diagnostiche_evidenza(
                 recovered_count / len(valid) if valid else None
             ),
             "evidence_mrr": (
-                sum(1.0 / item["first_contributing_rank"] for item in valid
-                    if item["first_contributing_rank"] is not None) / len(valid)
-                if valid else None
+                sum(
+                    1.0 / item["first_contributing_rank"]
+                    for item in valid if item["first_contributing_rank"] is not None
+                ) / len(valid) if valid else None
             ),
             "first_relevant_evidence_rank": (
                 min(first_ranks) if first_ranks else None
@@ -231,7 +347,54 @@ def diagnostiche_evidenza(
             "unique_gold_sentences_at_k": recovered_count,
             "n_gold_evidences": len(valid),
             "gold_evidence_details": per_evidence,
+            "gold_token_gain_dcg": dcg if valid else None,
+            "gold_token_gain_ndcg": dcg / idcg if idcg else None,
             "matching_policy": "full_only" if not inclusive else "full_and_partial",
+        }
+
+    ambiguous = list(getattr(alignment, "ambiguous_gold_sentence_ids", []) or [])
+    if not alignment.evaluable or ambiguous or not gold_ids:
+        reason = (
+            "ambiguous_duplicate_gold_sentence_ids" if ambiguous
+            else getattr(alignment, "reason", None) or "no_evaluable_gold_alignment"
+        )
+        empty = {
+            "evaluable": False,
+            "reason": reason,
+            "evidence_coverage_at_k": None,
+            "evidence_complete_recall_at_k": None,
+            "gold_sentence_recovery_rate_at_k": None,
+            "evidence_mrr": None,
+            "first_relevant_evidence_rank": None,
+            "first_complete_evidence_rank": None,
+            "evidence_fragmentation_mean_chunks": None,
+            "evidence_fragmentation_mean_chunks_to_complete": None,
+            "duplicate_evidence_rate": None,
+            "unique_gold_sentences_at_k": None,
+            "n_gold_evidences": 0,
+            "gold_evidence_details": [],
+            "gold_token_gain_dcg": None,
+            "gold_token_gain_ndcg": None,
+        }
+        return {
+            **empty,
+            "gold_evidence_strict": dict(empty),
+            "gold_evidence_inclusive": dict(empty),
+            "chunk_coverage_at_k": chunk_coverage,
+            "token_coverage_at_k": corpus_token_coverage,
+            "source_tokens_total": source_token_total,
+            "source_tokens_covered": source_token_covered,
+            "retrieved_unique_source_token_count": len(retrieved_source_token_ids),
+            "retrieved_source_token_duplicate_rate": source_token_duplicate_rate,
+            "retrieved_token_count": retrieved_token_count,
+            "retrieved_tokenizer": retrieved_tokenizer,
+            "gold_token_precision_at_k": None,
+            "gold_token_recall_at_k": None,
+            "gold_source_offsets_coverage": (
+                len(mapped_gold_sentence_ids) / len(gold_ids) if gold_ids else None
+            ),
+            "gold_token_source_alignment_reason": reason,
+            "offset_aligned_chunk_fraction": offset_fraction,
         }
 
     inclusive = evaluate_evidence(inclusive=True)
@@ -244,14 +407,25 @@ def diagnostiche_evidenza(
         "token_coverage_at_k": corpus_token_coverage,
         "source_tokens_total": source_token_total,
         "source_tokens_covered": source_token_covered,
-        "offset_aligned_chunk_fraction": offset_fraction,
+        "retrieved_unique_source_token_count": len(retrieved_source_token_ids),
+        "retrieved_source_token_duplicate_rate": source_token_duplicate_rate,
         "retrieved_token_count": retrieved_token_count,
+        "retrieved_tokenizer": retrieved_tokenizer,
+        "gold_token_precision_at_k": gold_token_precision,
+        "gold_token_recall_at_k": gold_token_recall,
+        "gold_source_offsets_coverage": (
+            len(mapped_gold_sentence_ids) / len(gold_ids) if gold_ids else None
+        ),
+        "gold_token_source_alignment_reason": (
+            None if gold_offsets_complete else "one_or_more_gold_sentence_source_offsets_unavailable"
+        ),
+        "offset_aligned_chunk_fraction": offset_fraction,
         "token_coverage_note": (
-            "Unione degli intervalli carattere dei chunk sul testo sorgente; "
-            "chunk senza offset esatti sono esclusi e misurati separatamente."
+            "Source token coverage uses Unicode word-token spans on original documents; "
+            "only exact source character offsets contribute. Gold token precision/recall "
+            "are null unless every gold sentence has an exact source span."
         ),
     }
-
 
 
 def seleziona_con_budget_contesto(
