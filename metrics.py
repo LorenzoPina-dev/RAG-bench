@@ -503,14 +503,14 @@ def costruisci_campioni_ragas(
     contesti: List[List[str]],
     riferimenti: List[str],
 ):
-    from ragas import EvaluationDataset, SingleTurnSample
-
     lengths = {len(domande), len(risposte), len(contesti), len(riferimenti)}
     if len(lengths) != 1:
         raise ValueError(
             "RAGAS richiede liste allineate: domande, risposte, contesti e riferimenti "
             "devono avere la stessa lunghezza."
         )
+    from ragas import EvaluationDataset, SingleTurnSample
+
     samples = [
         SingleTurnSample(
             user_input=q,
@@ -537,11 +537,9 @@ def _converti_risultato_ragas(risultato):
                 number = None
             converted[nome] = number if number is not None and math.isfinite(number) else None
         per_sample.append(converted)
-    nomi_metriche = (
-        per_sample[0].keys()
-        if per_sample
-        else []
-    )
+    nomi_metriche = sorted({
+        nome for row in per_sample for nome in row
+    })
     medie = {}
     for nome in nomi_metriche:
         valori = [
