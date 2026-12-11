@@ -288,8 +288,8 @@ class RunStore:
                 riga[f"{livello}_{nome}_mean"] = stat.get("mean")
                 riga[f"{livello}_{nome}_std"] = stat.get("std")
         for nome, stat in (risultato.get("retrieval", {}).get("evidence") or {}).items():
-            riga[f"evidence_{nome}_mean"] = stat.get("mean")
-            riga[f"evidence_{nome}_n"] = stat.get("n")
+            riga[f"{nome}_mean"] = stat.get("mean")
+            riga[f"{nome}_n"] = stat.get("n")
         for nome, valore in (risultato.get("ragas") or {}).items():
             riga[f"ragas_{nome}"] = valore
         for nome, valore in (risultato.get("performance") or {}).items():
