@@ -44,6 +44,7 @@ def test_chunking_gold_union_is_distinct_from_single_chunk_preservation():
                 sentence_matches={"g1": {"status": "partial", "matched_intervals": [(2, 4)]}},
             ),
         ],
+        sentence_to_chunks={"g1": ["c1", "c2"]},
         evaluable=True,
         ambiguous_gold_sentence_ids=[],
         unmapped_gold_sentence_ids=[],
@@ -237,3 +238,27 @@ def test_embedding_margin_rejects_ambiguous_gold_alignment():
     assert metrics["positive_negative_margin"] is None
     assert metrics["n_total_candidate_pairs"] is None
     assert metrics["positive_negative_margin_reason"] == "ambiguous_gold_sentence_alignment"
+
+
+
+def test_gold_alignment_success_is_zero_when_no_chunk_preserves_gold():
+    source = "alpha beta gamma"
+    alignment = SimpleNamespace(
+        gold_sentence_ids=["g1"],
+        sentence_records=[SimpleNamespace(sentence_id="g1", sentence_text=source)],
+        chunks=[
+            SimpleNamespace(chunk_id="c1", sentence_matches={}),
+        ],
+        sentence_to_chunks={},
+        evaluable=True,
+        ambiguous_gold_sentence_ids=[],
+        unmapped_gold_sentence_ids=["g1"],
+    )
+    metrics = calcola_metriche_chunking(
+        [source], [_chunk("c1", "unrelated text", 0, len(source))],
+        alignment=alignment,
+    )
+    assert metrics["gold"]["evaluable"] is True
+    assert metrics["gold"]["gold_alignment_success_rate"] == 0.0
+    assert metrics["gold"]["gold_span_coverage"] == 0.0
+    assert metrics["gold"]["complete_gold_sentence_preservation"] == 0.0
