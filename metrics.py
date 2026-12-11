@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 import os
 import time
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -844,6 +845,13 @@ class PerformanceProfiler:
         self._gpu0: Optional[float] = None
         self._peak_ram: Optional[float] = None
         self._campioni_ram: List[float] = []
+        self._campioni_gpu: List[float] = []
+        self._ram_end: Optional[float] = None
+        self._gpu_end: Optional[float] = None
+        self._cpu_start_s: Optional[float] = None
+        self._sample_interval_s = 0.1
+        self._sample_stop = threading.Event()
+        self._sample_thread: Optional[threading.Thread] = None
 
     def _processo(self):
         if self._process is None:
@@ -858,24 +866,69 @@ class PerformanceProfiler:
         except Exception:
             return None
 
-    def inizia(self) -> None:
-        self._t0 = time.perf_counter()
-        self._ram0 = self.ram_mb()
-        self._gpu0 = self._gpu.memoria_usata_mb()
-        self._peak_ram = self._ram0
-        self._campioni_ram = [self._ram0] if self._ram0 is not None else []
+    def _cpu_time_s(self) -> Optional[float]:
+        try:
+            times = self._processo().cpu_times()
+            return float(times.user + times.system)
+        except Exception:
+            return None
 
-    def termina(self) -> None:
-        if self._t0 is None:
-            return
-        self.metriche["run_duration_s"] = (
-            time.perf_counter() - self._t0
-        )
+    def _campiona_risorse(self) -> None:
         ram = self.ram_mb()
         if ram is not None:
             self._campioni_ram.append(ram)
             self._peak_ram = max(self._peak_ram or ram, ram)
-        self.metriche["ram_end_mb"] = ram
+        gpu = self._gpu.memoria_usata_mb()
+        if gpu is not None and math.isfinite(float(gpu)):
+            self._campioni_gpu.append(float(gpu))
+
+    def _ciclo_campionamento(self) -> None:
+        while not self._sample_stop.wait(self._sample_interval_s):
+            self._campiona_risorse()
+
+    def inizia(self) -> None:
+        self._sample_stop.set()
+        if self._sample_thread and self._sample_thread.is_alive():
+            self._sample_thread.join(timeout=1.0)
+        self._sample_stop.clear()
+        self._t0 = time.perf_counter()
+        self._ram0 = self.ram_mb()
+        self._gpu0 = self._gpu.memoria_usata_mb()
+        self._ram_end = self._ram0
+        self._gpu_end = self._gpu0
+        self._cpu_start_s = self._cpu_time_s()
+        self._peak_ram = self._ram0
+        self._campioni_ram = [self._ram0] if self._ram0 is not None else []
+        self._campioni_gpu = [float(self._gpu0)] if self._gpu0 is not None else []
+        self._sample_thread = threading.Thread(
+            target=self._ciclo_campionamento,
+            name="ragbench-resource-profiler",
+            daemon=True,
+        )
+        self._sample_thread.start()
+
+    def termina(self) -> None:
+        if self._t0 is None:
+            return
+        self._sample_stop.set()
+        if self._sample_thread and self._sample_thread.is_alive():
+            self._sample_thread.join(timeout=2.0)
+        self._campiona_risorse()
+        duration = time.perf_counter() - self._t0
+        self.metriche["run_duration_s"] = duration
+        self._ram_end = self.ram_mb()
+        self._gpu_end = self._gpu.memoria_usata_mb()
+        cpu_end = self._cpu_time_s()
+        cpu_delta = (
+            max(0.0, cpu_end - self._cpu_start_s)
+            if cpu_end is not None and self._cpu_start_s is not None
+            else None
+        )
+        self.metriche["process_cpu_time_s"] = cpu_delta
+        self.metriche["cpu_core_equivalents_mean"] = (
+            cpu_delta / duration if cpu_delta is not None and duration > 0 else None
+        )
+        self.metriche["ram_end_mb"] = self._ram_end
         self._t0 = None
 
     def registra(self, fase: str, secondi: float) -> None:
@@ -900,11 +953,13 @@ class PerformanceProfiler:
 
     def riepilogo(self) -> Dict[str, Any]:
         latenze = self.fasi.get("total", [])
-        gpu_usata = self._gpu.memoria_usata_mb()
+        gpu_usata = self._gpu_end if self._t0 is None else self._gpu.memoria_usata_mb()
         gpu_totale = self._gpu.memoria_totale_mb()
-        ram_delta = None
-        if self._ram0 is not None and self._campioni_ram:
-            ram_delta = self._campioni_ram[-1] - self._ram0
+        ram_finale = self._ram_end if self._t0 is None else self.ram_mb()
+        ram_delta = (
+            ram_finale - self._ram0
+            if ram_finale is not None and self._ram0 is not None else None
+        )
         out: Dict[str, Any] = {
             "gpu_tipo": self._gpu.nome,
             "gpu_memoria_usata_mb": gpu_usata,
@@ -914,8 +969,13 @@ class PerformanceProfiler:
                 if gpu_usata is not None and self._gpu0 is not None
                 else None
             ),
+            "gpu_memoria_max_sampled_mb": max(self._campioni_gpu) if self._campioni_gpu else None,
+            "gpu_samples_count": len(self._campioni_gpu),
             "ram_start_mb": self._ram0,
+            "ram_end_mb": ram_finale,
             "ram_max_sampled_mb": self._peak_ram,
+            "ram_samples_count": len(self._campioni_ram),
+            "resource_sample_interval_ms": int(self._sample_interval_s * 1000),
             "ram_delta_mb": ram_delta,
             "latenza_media_s": (sum(latenze) / len(latenze)) if latenze else None,
             "latenza_mediana_s": percentile(latenze, 50) if latenze else None,
