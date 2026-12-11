@@ -300,6 +300,7 @@ def costruisci_nodi(
     # Raggruppa i documenti per testo. L'ordine dei gruppi è la prima
     # occorrenza, quindi i chunk di ogni domanda restano nell'ordine dei suoi
     # documenti.
+    chunking_started = time.perf_counter()
     gruppi: Dict[str, Dict[str, Any]] = {}
     for document in documents:
         testo_documento = document.get_content()
@@ -320,7 +321,14 @@ def costruisci_nodi(
         if voce is None:
             spezzati = splitter.get_nodes_from_documents([gruppo["document"]])
             testi = [nodo.get_content() for nodo in spezzati]
-            metadati = [dict(nodo.metadata or {}) for nodo in spezzati]
+            metadati = [
+                {
+                    **dict(nodo.metadata or {}),
+                    "_source_start_char_idx": getattr(nodo, "start_char_idx", None),
+                    "_source_end_char_idx": getattr(nodo, "end_char_idx", None),
+                }
+                for nodo in spezzati
+            ]
             documenti_da_salvare.append(testo_documento)
         else:
             testi = list(voce["texts"])
@@ -362,6 +370,7 @@ def costruisci_nodi(
 
     if not nodi:
         raise ValueError("Nessun nodo prodotto dal chunker selezionato.")
+    chunking_elapsed_s = time.perf_counter() - chunking_started
     nodi = assegna_chunk_ids(nodi)
     alignment_engine, alignments = _annota_provenienza(
         nodi, chunker_type, chunker_kwargs, samples
@@ -406,6 +415,7 @@ def costruisci_nodi(
         unique_text_count = len({nodo.get_content() for nodo in nodi})
         alignment_engine.embedding_build_metrics = {
             "embedding_model": EMBED_MODEL,
+            "chunking_elapsed_s": chunking_elapsed_s,
             "embedding_dimension": dims[0] if len(dims) == 1 else None,
             "n_vectors": len(vectors),
             "n_unique_texts": unique_text_count,
@@ -629,8 +639,16 @@ def _annota_provenienza(
 
             # Prefer exact offsets from the splitter. Otherwise accept only a
             # unique exact substring; never guess among repeated source spans.
-            start_offset = getattr(node, "start_char_idx", None)
-            end_offset = getattr(node, "end_char_idx", None)
+            start_offset = (
+                getattr(node, "start_char_idx", None)
+                if getattr(node, "start_char_idx", None) is not None
+                else node.metadata.get("_source_start_char_idx")
+            )
+            end_offset = (
+                getattr(node, "end_char_idx", None)
+                if getattr(node, "end_char_idx", None) is not None
+                else node.metadata.get("_source_end_char_idx")
+            )
             exact = False
             if start_offset is not None and end_offset is not None:
                 try:
