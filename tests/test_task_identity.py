@@ -117,3 +117,24 @@ def test_original_response_utilization_variation_does_not_invalidate_retrieval_g
     assert "all_utilized_sentence_keys" in task["annotation_metadata_variation_fields"]
     assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
     assert canonical[0]["all_utilized_sentence_keys"] == []
+
+
+
+def test_reordered_source_documents_are_distinct_tasks():
+    first = techqa_record(
+        "1",
+        "Answer",
+        question="What is relevant?",
+        docs=["Document A.", "Document B."],
+    )
+    second = techqa_record(
+        "2",
+        "Answer",
+        question="What is relevant?",
+        docs=["Document B.", "Document A."],
+    )
+    canonical, _ = canonicalize_task_records(
+        [first, second], dataset="techqa", split="validation"
+    )
+    assert len(canonical) == 2
+    assert canonical[0]["task_id"] != canonical[1]["task_id"]
