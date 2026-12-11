@@ -1562,6 +1562,8 @@ def valuta_su_dataset(
         "token_coverage_at_k",
         "offset_aligned_chunk_fraction",
         "retrieved_token_count",
+        "gold_token_gain_dcg",
+        "gold_token_gain_ndcg",
         "source_tokens_total",
         "source_tokens_covered",
         "retrieved_unique_source_token_count",
