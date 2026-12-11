@@ -103,35 +103,28 @@ def test_overlap_non_duplica_la_frase_nel_ranking_sentence_level():
     assert ranking.count("0b") == 1
 
 def test_analisi_chunking_usa_alignment_engine():
-    from old.esperimento_6_chunking_metrics import _analizza_corpus
+    from metriche_avanzate import calcola_metriche_chunking
 
     samples = _samples()
     documents = costruisci_documenti(samples)
     splitter = crea_splitter("recursive", chunk_size=64, chunk_overlap=0)
     nodes = assegna_chunk_ids(list(splitter.get_nodes_from_documents(documents)))
+    _annota_provenienza(nodes, "recursive", {"chunk_size": 64}, samples)
     engine = GroundTruthAlignmentEngine(samples)
 
     nodes_q = [
         n for n in nodes if int(n.metadata.get("question_id", -1)) == 0
     ]
     alignment = engine.align_index(0, nodes_q)
-    corpus = " ".join(samples[0].documents)
-    row, chunk_records, sentence_rows, molteplicita = _analizza_corpus(
-        samples[0],
-        0,
+    metrics = calcola_metriche_chunking(
+        samples[0].documents,
         nodes_q,
-        corpus,
-        subset="synthetic",
-        method="recursive",
+        target_chunk_size=64,
         alignment=alignment,
-        salva_testo=False,
     )
-    assert row["n_chunks"] > 0
-    assert row["n_gold_sentences"] == 1
-    assert row["n_gold_sentences_found"] == 1
-    assert row["gold_sentence_coverage"] == 1.0
-    assert row["n_gold_chunks"] >= 1
-    assert any(r["is_gold"] for r in chunk_records)
-    assert all("text" not in r for r in chunk_records)
-    gold_rows = [r for r in sentence_rows if r["is_relevant"]]
-    assert gold_rows and gold_rows[0]["is_contained"] is True
+    assert metrics["n_chunks"] > 0
+    assert metrics["gold"]["n_gold_sentences"] == 1
+    assert metrics["gold"]["gold_span_coverage"] == 1.0
+    assert metrics["gold"]["gold_span_integrity"] == 1.0
+    assert metrics["gold"]["complete_gold_sentence_preservation"] == 1.0
+    assert metrics["overlap_redundancy"]["offset_aligned_chunk_fraction"] == 1.0
