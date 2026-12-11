@@ -99,3 +99,21 @@ def test_metadata_variation_does_not_invalidate_identical_gold():
         "annotating_model_name", "relevance_explanation"
     }
     assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
+
+
+
+def test_original_response_utilization_variation_does_not_invalidate_retrieval_gold():
+    first = techqa_record("1", "GPT answer", gold=("0a",))
+    second = techqa_record("2", "Claude answer", gold=("0a",))
+    first["all_utilized_sentence_keys"] = ["0a"]
+    second["all_utilized_sentence_keys"] = ["0b"]
+
+    canonical, summary = canonicalize_task_records(
+        [first, second], dataset="techqa", split="validation"
+    )
+    task = canonical[0]["_ragbench_task"]
+    assert summary["conflicting_annotation_tasks"] == 0
+    assert task["annotation_conflict"] is False
+    assert "all_utilized_sentence_keys" in task["annotation_metadata_variation_fields"]
+    assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
+    assert canonical[0]["all_utilized_sentence_keys"] == []
