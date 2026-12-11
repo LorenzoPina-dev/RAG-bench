@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from task_identity import canonicalize_task_records, normalize_documents, normalize_text, task_identity, stable_hash
+from metriche_avanzate import descriptive_stats
 
 
 def _sentence_keys(record: Mapping[str, Any]) -> set[str]:
@@ -207,6 +208,7 @@ def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: 
         summary["count_checks"] = {
             "raw_rows_304": n_raw == 304,
             "unique_tasks_152": n_tasks == 152,
+            "unique_questions_152": len(questions) == 152,
             "generator_variants_not_independent": duplicate_rows == (n_raw - n_tasks),
         }
     elif dataset.lower() == "cuad":
