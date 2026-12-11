@@ -151,27 +151,46 @@ def calcola_metriche_ranking_con_pareggi(
     expected_ap_sum = 0.0
     expected_mrr = 0.0
     hit_probability_none = 1.0
-    first_relevant_rank = None
     resolved_mrr = False
+
+    # A tie group has no deterministic within-chunk order. Report the expected
+    # first relevant position under a uniform random permutation of that group.
+    first_relevant_rank = None
+    first_relevant_rank_min = None
+    first_relevant_rank_max = None
+    first_relevant_group = None
+    offset_before_group = 0
+    for group in groups:
+        group_relevant = sum(item in relevant for item in group)
+        group_size = len(group)
+        if group_relevant:
+            first_relevant_group = group
+            first_relevant_rank_min = float(offset_before_group + 1)
+            first_relevant_rank_max = float(
+                offset_before_group + group_size - group_relevant + 1
+            )
+            first_relevant_rank = (
+                offset_before_group + (group_size + 1) / (group_relevant + 1)
+            )
+            break
+        offset_before_group += group_size
 
     for group in groups:
         m = len(group)
         r = sum(item in relevant for item in group)
-        if r and first_relevant_rank is None:
-            first_relevant_rank = position + 1
         if position >= k:
             break
         t = min(m, k - position)
         if t <= 0:
             break
 
-        # Expected number of relevant items in the portion of this tie group.
-        expected_hits_in_group = t * r / m
-        expected_hits += expected_hits_in_group
-        hit_probability_none *= (
+        hits_before_group = expected_hits
+        expected_hits += t * r / m
+        probability_no_hit_in_top_t = (
             math.comb(m - r, t) / math.comb(m, t)
-            if r and m - r >= t else (1.0 if r == 0 else 0.0)
+            if (m - r) >= t else 0.0
         )
+        hit_probability_none *= probability_no_hit_in_top_t
 
         discounts = [
             1.0 / math.log2(position + offset + 1)
@@ -180,15 +199,15 @@ def calcola_metriche_ranking_con_pareggi(
         if r:
             expected_dcg += (r / m) * sum(discounts)
 
-        # Expected AP contribution under a uniformly random tie permutation.
-        if r:
+            # Expected AP contribution conditional on a relevant item at each
+            # tied position, including expected hits in earlier rank groups.
             for offset in range(1, t + 1):
                 expected_previous_relevant = (
                     (offset - 1) * (r - 1) / (m - 1) if m > 1 else 0.0
                 )
                 probability_current_relevant = r / m
                 precision_if_relevant = (
-                    position + expected_previous_relevant + 1
+                    hits_before_group + expected_previous_relevant + 1
                 ) / (position + offset)
                 expected_ap_sum += (
                     probability_current_relevant * precision_if_relevant
@@ -198,13 +217,10 @@ def calcola_metriche_ranking_con_pareggi(
         if r and not resolved_mrr:
             max_offset = min(t, m - r + 1)
             for offset in range(1, max_offset + 1):
-                if offset == 1:
-                    probability_no_relevant_before = 1.0
-                else:
-                    probability_no_relevant_before = (
-                        math.comb(m - r, offset - 1)
-                        / math.comb(m, offset - 1)
-                    )
+                probability_no_relevant_before = (
+                    math.comb(m - r, offset - 1) / math.comb(m, offset - 1)
+                    if offset > 1 else 1.0
+                )
                 probability_relevant_now = r / (m - offset + 1)
                 expected_mrr += (
                     probability_no_relevant_before
@@ -226,8 +242,11 @@ def calcola_metriche_ranking_con_pareggi(
         "map": expected_ap_sum / min(total_relevant, k),
         "hit_rate": 1.0 - hit_probability_none,
         "relevant_count_at_k": expected_hits,
-        "first_relevant_rank": (
-            float(first_relevant_rank) if first_relevant_rank is not None else None
+        "first_relevant_rank": first_relevant_rank,
+        "first_relevant_rank_min": first_relevant_rank_min,
+        "first_relevant_rank_max": first_relevant_rank_max,
+        "first_relevant_rank_at_k": (
+            first_relevant_rank if first_relevant_rank is not None and first_relevant_rank <= k else None
         ),
     }
     return MetricheRetrieval(
