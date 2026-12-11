@@ -125,9 +125,9 @@ def _id_query(riga: Dict[str, Any]) -> str:
     """Use a per-question key; sample_id may identify a source document shared by queries."""
     query_id = riga.get("task_id")
     if query_id in (None, ""):
-        query_id = riga.get("sample_id")
-    if query_id in (None, ""):
         query_id = riga.get("question_id")
+    if query_id in (None, ""):
+        query_id = riga.get("sample_id")
     if query_id is None:
         raise ValueError("Dettaglio senza question_id né sample_id")
     return str(query_id)
