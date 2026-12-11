@@ -326,6 +326,7 @@ def cmd_study(args) -> int:
                         chunk_sizes=chunk_sizes,
                         k_values=k_values,
                         phases=[phase],
+                        context_budgets=context_budgets,
                     )["phases"][phase]
                     for dataset_name in (["techqa", "cuad"] if args.dataset == "both" else [args.dataset])
                 )
