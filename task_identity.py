@@ -25,6 +25,16 @@ ANNOTATION_FIELDS = (
     "relevance_explanation",
 )
 
+# Only fields that define source evidence labels invalidate a canonical
+# retrieval task. Annotator/model names, scores and explanations are retained
+# as metadata variants but must not silently invalidate identical gold spans.
+GOLD_ANNOTATION_FIELDS = (
+    "documents_sentences",
+    "all_relevant_sentence_keys",
+    "all_utilized_sentence_keys",
+    "unsupported_response_sentence_keys",
+)
+
 
 def _jsonable(value: Any) -> Any:
     """Convert Arrow/numpy-like values and nested containers to JSON values."""
@@ -160,13 +170,24 @@ def canonicalize_task_records(
         signatures = [
             stable_hash(p, namespace="ragbench.annotations.v1") for p in payloads
         ]
-        conflict = len(set(signatures)) > 1
-        conflict_fields = []
-        if conflict:
-            conflict_fields = [
-                field for field in ANNOTATION_FIELDS
-                if len({canonical_json(p[field]) for p in payloads}) > 1
-            ]
+        gold_payloads = [
+            {field: payload[field] for field in GOLD_ANNOTATION_FIELDS}
+            for payload in payloads
+        ]
+        gold_signatures = [
+            stable_hash(payload, namespace="ragbench.gold-annotations.v1")
+            for payload in gold_payloads
+        ]
+        conflict = len(set(gold_signatures)) > 1
+        conflict_fields = [
+            field for field in GOLD_ANNOTATION_FIELDS
+            if len({canonical_json(payload[field]) for payload in payloads}) > 1
+        ]
+        metadata_variation_fields = [
+            field for field in ANNOTATION_FIELDS
+            if field not in GOLD_ANNOTATION_FIELDS
+            and len({canonical_json(payload[field]) for payload in payloads}) > 1
+        ]
 
         response_variants = [
             {
@@ -185,6 +206,7 @@ def canonicalize_task_records(
             "response_variants": response_variants,
             "annotation_conflict": conflict,
             "annotation_conflict_fields": conflict_fields,
+            "annotation_metadata_variation_fields": metadata_variation_fields,
             "annotation_variants": [
                 {"source_record_id": row.get("id"), "signature": signature, "payload": payload}
                 for row, signature, payload in zip(variants, signatures, payloads)
@@ -211,6 +233,7 @@ def canonicalize_task_records(
                     "source_record_ids": task_metadata["source_record_ids"],
                     "conflicting_fields": conflict_fields,
                     "annotation_signatures": sorted(set(signatures)),
+                    "gold_annotation_signatures": sorted(set(gold_signatures)),
                 }
             )
 
