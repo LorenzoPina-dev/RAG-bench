@@ -41,57 +41,45 @@ def diagnostiche_evidenza(
     retrieved: List[RetrievedChunk],
     source_documents: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Gold-evidence diagnostics plus distinct corpus/chunk/token coverage.
-
-    Evidence intervals are sentence-token offsets produced by
-    GroundTruthAlignmentEngine; corpus token coverage uses source-character
-    offsets attached to each chunk, and is reported only when those offsets
-    are available. Overlap is unioned before counting.
-    """
+    """Gold-evidence diagnostics plus distinct corpus/chunk/token coverage."""
     retrieved = list(retrieved)
     by_id = {chunk.chunk_id: chunk for chunk in alignment.chunks}
     gold_ids = list(alignment.gold_sentence_ids)
 
-    def merge(intervals: List[Any]) -> List[tuple[int, int]]:
+    def merge(intervals):
         out: List[tuple[int, int]] = []
-        for start, end in sorted((int(a), int(b)) for a, b in intervals if b > a):
+        for start, end in sorted((int(a), int(b)) for a, b in intervals if int(b) > int(a)):
             if out and start <= out[-1][1]:
                 out[-1] = (out[-1][0], max(out[-1][1], end))
             else:
                 out.append((start, end))
         return out
 
-    def covered(intervals: List[Any]) -> int:
+    def covered(intervals) -> int:
         return sum(end - start for start, end in merge(intervals))
 
     total_chunks = len(alignment.chunks)
     unique_retrieved_ids = list(dict.fromkeys(chunk.chunk_id for chunk in retrieved))
-    chunk_coverage = (
-        len(unique_retrieved_ids) / total_chunks if total_chunks else None
-    )
+    chunk_coverage = len(unique_retrieved_ids) / total_chunks if total_chunks else None
 
-    # Corpus token coverage: source token spans are counted once even when
-    # multiple retrieved chunks overlap. Chunks without exact source offsets
-    # are not guessed; their fraction is reported separately.
-    source_token_total = 0
-    source_token_covered = 0
-    offset_known = 0
+    # Source-token coverage uses character offsets in the original document.
+    source_token_total = source_token_covered = offset_known = 0
     intervals_by_document: Dict[int, List[tuple[int, int]]] = {}
     if source_documents is not None:
-        token_spans_by_document: Dict[int, List[tuple[int, int]]] = {}
+        token_spans_by_document = {}
         for doc_idx, text in enumerate(source_documents):
-            token_spans = [
+            spans = [
                 (match.start(), match.end())
                 for match in re.finditer(r"\w+", str(text), re.UNICODE)
             ]
-            token_spans_by_document[doc_idx] = token_spans
-            source_token_total += len(token_spans)
-
+            token_spans_by_document[doc_idx] = spans
+            source_token_total += len(spans)
         for result in retrieved:
             metadata = result.metadata or {}
-            start_offset = metadata.get("start_offset")
-            end_offset = metadata.get("end_offset")
-            doc_idx = metadata.get("doc_idx")
+            start_offset, end_offset, doc_idx = (
+                metadata.get("start_offset"), metadata.get("end_offset"),
+                metadata.get("doc_idx"),
+            )
             if start_offset is None or end_offset is None or doc_idx is None:
                 continue
             try:
@@ -106,161 +94,154 @@ def diagnostiche_evidenza(
             intervals_by_document.setdefault(doc_idx, []).append(
                 (start_offset, end_offset)
             )
-        for doc_idx, token_spans in token_spans_by_document.items():
+        for doc_idx, spans in token_spans_by_document.items():
             covered_intervals = merge(intervals_by_document.get(doc_idx, []))
             source_token_covered += sum(
-                1
-                for token_start, token_end in token_spans
+                1 for token_start, token_end in spans
                 if any(
                     token_start < interval_end and token_end > interval_start
                     for interval_start, interval_end in covered_intervals
                 )
             )
-
     offset_fraction = offset_known / len(retrieved) if retrieved else None
     corpus_token_coverage = (
         source_token_covered / source_token_total
-        if source_documents is not None and source_token_total
-        else None
+        if source_documents is not None and source_token_total else None
     )
-
-    all_context_tokens = sum(
+    retrieved_token_count = sum(
         len(re.findall(r"\w+", chunk.text, re.UNICODE)) for chunk in retrieved
     )
-    if not gold_ids:
-        return {
-            "evidence_coverage_at_k": None,
-            "evidence_complete_recall_at_k": None,
-            "gold_sentence_recovery_rate_at_k": None,
-            "evidence_mrr": None,
-            "first_relevant_evidence_rank": None,
-            "first_complete_evidence_rank": None,
-            "evidence_fragmentation_mean_chunks": None,
-            "evidence_fragmentation_mean_chunks_to_complete": None,
-            "duplicate_evidence_rate": None,
-            "unique_gold_sentences_at_k": 0,
-            "n_gold_evidences": 0,
-            "gold_evidence_details": [],
-            "chunk_coverage_at_k": chunk_coverage,
-            "token_coverage_at_k": corpus_token_coverage,
-            "source_tokens_total": source_token_total,
-            "source_tokens_covered": source_token_covered,
-            "offset_aligned_chunk_fraction": offset_fraction,
-            "retrieved_token_count": all_context_tokens,
-        }
 
-    per_evidence = []
-    raw_gold_token_contributions = 0
-    unique_gold_token_coverage = 0
-    first_contribution_ranks = []
-    complete_ranks = []
-    for sid in gold_ids:
-        source_record = next(
-            (sentence for sentence in alignment.sentence_records
-             if sentence.sentence_id == sid),
-            None,
-        )
-        total = (
-            len(re.findall(r"\w+", source_record.sentence_text, re.UNICODE))
-            if source_record else 0
-        )
-        cumulative: List[Any] = []
-        contributing = 0
-        first_rank = None
-        complete_rank = None
-        for rank, result in enumerate(retrieved, 1):
-            record = by_id.get(result.chunk_id)
-            match = (record.sentence_matches.get(sid) or {}) if record else {}
-            intervals = match.get("matched_intervals") or []
-            if intervals:
-                contributing += 1
+    def evaluate_evidence(*, inclusive: bool) -> Dict[str, Any]:
+        per_evidence = []
+        raw_contributions = 0
+        total_unique_gold_tokens = 0
+        first_ranks = []
+        complete_ranks = []
+        chunks_to_complete_values = []
+
+        for sentence_id in gold_ids:
+            sentence = next(
+                (item for item in alignment.sentence_records
+                 if item.sentence_id == sentence_id),
+                None,
+            )
+            total_tokens = (
+                len(re.findall(r"\w+", sentence.sentence_text, re.UNICODE))
+                if sentence else 0
+            )
+            cumulative = []
+            n_contributing = 0
+            first_rank = complete_rank = chunks_to_complete = None
+
+            for rank, result in enumerate(retrieved, 1):
+                chunk = by_id.get(result.chunk_id)
+                match = (chunk.sentence_matches.get(sentence_id) or {}) if chunk else {}
+                if not inclusive and match.get("status") != "full":
+                    continue
+                intervals = match.get("matched_intervals") or []
+                if not intervals:
+                    continue
+                n_contributing += 1
                 if first_rank is None:
                     first_rank = rank
-                raw_gold_token_contributions += sum(
+                raw_contributions += sum(
                     max(0, int(end) - int(start)) for start, end in intervals
                 )
                 cumulative.extend(intervals)
                 if (
-                    complete_rank is None
-                    and total
-                    and covered(cumulative) >= total
+                    total_tokens
+                    and complete_rank is None
+                    and covered(cumulative) >= total_tokens
                 ):
                     complete_rank = rank
-        covered_tokens = min(covered(cumulative), total) if total else 0
-        unique_gold_token_coverage += covered_tokens
-        coverage = covered_tokens / total if total else None
-        if first_rank is not None:
-            first_contribution_ranks.append(first_rank)
-        if complete_rank is not None:
-            complete_ranks.append(complete_rank)
-        per_evidence.append({
-            "sentence_id": sid,
-            "gold_tokens": total,
-            "retrieved_gold_tokens": covered_tokens,
-            "coverage": coverage,
-            "complete": bool(total and covered_tokens >= total),
-            "n_contributing_chunks": contributing,
-            "first_contributing_rank": first_rank,
-            "complete_at_rank": complete_rank,
-            "matched_token_intervals": merge(cumulative),
-        })
+                    chunks_to_complete = n_contributing
 
-    valid = [item for item in per_evidence if item["coverage"] is not None]
-    gold_tokens = sum(item["gold_tokens"] for item in valid)
-    complete = sum(item["complete"] for item in valid)
-    recovered = sum(item["retrieved_gold_tokens"] > 0 for item in valid)
-    unique_evidence = [
-        item for item in valid if item["retrieved_gold_tokens"] > 0
-    ]
-    total_contributing_chunks = sum(
-        item["n_contributing_chunks"] for item in unique_evidence
-    )
-    duplicate_contributions = max(
-        0, raw_gold_token_contributions - unique_gold_token_coverage
-    )
+            unique_tokens = min(covered(cumulative), total_tokens) if total_tokens else 0
+            total_unique_gold_tokens += unique_tokens
+            coverage = unique_tokens / total_tokens if total_tokens else None
+            if first_rank is not None:
+                first_ranks.append(first_rank)
+            if complete_rank is not None:
+                complete_ranks.append(complete_rank)
+                chunks_to_complete_values.append(chunks_to_complete)
+
+            per_evidence.append({
+                "sentence_id": sentence_id,
+                "gold_tokens": total_tokens,
+                "retrieved_gold_tokens": unique_tokens,
+                "coverage": coverage,
+                "complete": bool(total_tokens and unique_tokens >= total_tokens),
+                "n_contributing_chunks": n_contributing,
+                "first_contributing_rank": first_rank,
+                "complete_at_rank": complete_rank,
+                "chunks_to_complete": chunks_to_complete,
+                "matched_token_intervals": merge(cumulative),
+            })
+
+        valid = [item for item in per_evidence if item["coverage"] is not None]
+        gold_tokens = sum(item["gold_tokens"] for item in valid)
+        complete_count = sum(bool(item["complete"]) for item in valid)
+        recovered_count = sum(item["retrieved_gold_tokens"] > 0 for item in valid)
+        unique_contributors = sum(
+            item["n_contributing_chunks"]
+            for item in valid if item["retrieved_gold_tokens"] > 0
+        )
+        duplicate_tokens = max(0, raw_contributions - total_unique_gold_tokens)
+
+        return {
+            "evidence_coverage_at_k": (
+                total_unique_gold_tokens / gold_tokens if gold_tokens else None
+            ),
+            "evidence_complete_recall_at_k": (
+                complete_count / len(valid) if valid else None
+            ),
+            "gold_sentence_recovery_rate_at_k": (
+                recovered_count / len(valid) if valid else None
+            ),
+            "evidence_mrr": (
+                sum(1.0 / item["first_contributing_rank"] for item in valid
+                    if item["first_contributing_rank"] is not None) / len(valid)
+                if valid else None
+            ),
+            "first_relevant_evidence_rank": (
+                min(first_ranks) if first_ranks else None
+            ),
+            "first_complete_evidence_rank": (
+                min(complete_ranks) if complete_ranks else None
+            ),
+            "evidence_fragmentation_mean_chunks": (
+                unique_contributors / recovered_count if recovered_count else None
+            ),
+            "evidence_fragmentation_mean_chunks_to_complete": (
+                sum(chunks_to_complete_values) / len(chunks_to_complete_values)
+                if chunks_to_complete_values else None
+            ),
+            "duplicate_evidence_rate": (
+                duplicate_tokens / raw_contributions if raw_contributions else 0.0
+            ),
+            "unique_gold_sentences_at_k": recovered_count,
+            "n_gold_evidences": len(valid),
+            "gold_evidence_details": per_evidence,
+            "matching_policy": "full_only" if not inclusive else "full_and_partial",
+        }
+
+    inclusive = evaluate_evidence(inclusive=True)
+    strict = evaluate_evidence(inclusive=False)
     return {
-        "evidence_coverage_at_k": (
-            unique_gold_token_coverage / gold_tokens if gold_tokens else None
-        ),
-        "evidence_complete_recall_at_k": (
-            complete / len(valid) if valid else None
-        ),
-        "gold_sentence_recovery_rate_at_k": (
-            recovered / len(valid) if valid else None
-        ),
-        "evidence_mrr": (
-            sum(1.0 / rank for rank in first_contribution_ranks)
-            / len(first_contribution_ranks)
-            if first_contribution_ranks else None
-        ),
-        "first_relevant_evidence_rank": (
-            min(first_contribution_ranks) if first_contribution_ranks else None
-        ),
-        "first_complete_evidence_rank": (
-            min(complete_ranks) if complete_ranks else None
-        ),
-        "evidence_fragmentation_mean_chunks": (
-            total_contributing_chunks / len(unique_evidence)
-            if unique_evidence else None
-        ),
-        "evidence_fragmentation_mean_chunks_to_complete": (
-            sum(item["n_contributing_chunks"] for item in valid if item["complete"])
-            / complete if complete else None
-        ),
-        "duplicate_evidence_rate": (
-            duplicate_contributions / raw_gold_token_contributions
-            if raw_gold_token_contributions else 0.0
-        ),
-        "unique_gold_sentences_at_k": recovered,
-        "n_gold_evidences": len(valid),
-        "gold_evidence_details": per_evidence,
-        "tokenization": "Unicode word tokens; union of sentence-token intervals",
+        **inclusive,
+        "gold_evidence_strict": strict,
+        "gold_evidence_inclusive": inclusive,
         "chunk_coverage_at_k": chunk_coverage,
         "token_coverage_at_k": corpus_token_coverage,
         "source_tokens_total": source_token_total,
         "source_tokens_covered": source_token_covered,
         "offset_aligned_chunk_fraction": offset_fraction,
-        "retrieved_token_count": all_context_tokens,
+        "retrieved_token_count": retrieved_token_count,
+        "token_coverage_note": (
+            "Unione degli intervalli carattere dei chunk sul testo sorgente; "
+            "chunk senza offset esatti sono esclusi e misurati separatamente."
+        ),
     }
 
 
