@@ -540,6 +540,10 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
     common = [
         ("retrieval.sentence_strict.metriche.ndcg.mean", "Sentence nDCG@K"),
         ("retrieval.sentence_strict.metriche.recall.mean", "Sentence Recall@K"),
+        ("retrieval.sentence_strict.metriche.precision.mean", "Sentence Precision@K"),
+        ("retrieval.sentence_strict.metriche.mrr.mean", "Sentence MRR@K"),
+        ("retrieval.sentence_strict.metriche.map.mean", "Sentence MAP@K"),
+        ("retrieval.sentence_strict.metriche.hit_rate.mean", "Sentence Hit Rate@K"),
         ("retrieval.evidence.evidence_coverage_at_k.mean", "Gold Evidence Coverage"),
         ("retrieval.evidence.evidence_complete_recall_at_k.mean", "Gold Evidence Complete Recall"),
         ("retrieval.evidence.gold_token_precision_at_k.mean", "Gold Token Precision"),
@@ -549,6 +553,14 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
         ("retrieval.evidence.macro_strict.evidence_complete_recall_at_k.mean", "Strict Complete Evidence Recall"),
         ("retrieval.evidence.macro_inclusive.evidence_coverage_at_k.mean", "Inclusive Evidence Coverage"),
         ("retrieval.evidence.macro_inclusive.evidence_complete_recall_at_k.mean", "Inclusive Complete Evidence Recall"),
+        ("performance.process_cpu_percent_mean", "Process CPU Mean (%)"),
+        ("performance.process_cpu_percent_peak", "Process CPU Peak (%)"),
+        ("performance.ram_max_sampled_mb", "Sampled RAM Peak (MB)"),
+        ("performance.gpu_memoria_max_sampled_mb", "Sampled GPU Memory Peak (MB)"),
+        ("performance.full_pipeline_queries_per_second", "Full Pipeline Queries/s"),
+        ("performance.full_pipeline_retrieved_chunks_per_second", "Retrieved Chunks/s"),
+        ("performance.estimated_generated_tokens_per_second", "Estimated Output Tokens/s"),
+        ("performance.evaluation_judge_duration_s", "Evaluation Judge Duration (s)"),
     ]
     if phase == "chunking":
         return [
@@ -572,6 +584,10 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
             ("chunking.dimensional.p95_chunk_length.mean", "P95 Chunk Length"),
             ("chunking.dimensional.oversize_chunk_rate.mean", "Oversized Chunk Rate"),
             ("chunking.dimensional.empty_chunk_rate.mean", "Empty Chunk Rate"),
+            ("embedding_build_metrics.chunking_elapsed_s", "Chunking Build Time (s)"),
+            ("embedding_build_metrics.chunking_throughput_unique_chunks_s", "Unique Chunks/s"),
+            ("embedding_build_metrics.index_construction_s", "Index Construction Time (s)"),
+            ("embedding_build_metrics.per_question_index_construction_s_total", "Per-question Index Build Total (s)"),
         ] + common
     if phase == "embedding":
         return [
@@ -580,6 +596,13 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
             ("embedding.invalid_vector_rate.mean", "Invalid Vector Rate"),
             ("embedding.zero_vector_rate.mean", "Zero Vector Rate"),
             ("embedding.positive_negative_margin.mean", "Positive-Negative Margin"),
+            ("embedding_build_metrics.embedding_compute_s", "Embedding Compute Time (s)"),
+            ("embedding_build_metrics.average_embedding_latency_s", "Amortized Embedding Latency (s/vector)"),
+            ("embedding_build_metrics.embedding_throughput_vectors_s", "Embedding Throughput (vectors/s)"),
+            ("embedding_build_metrics.embedding_cache_hit_rate", "Embedding Cache Hit Rate"),
+            ("embedding_build_metrics.index_construction_s", "Index Construction Time (s)"),
+            ("embedding_build_metrics.index_build_throughput_vectors_s", "Index Write Throughput (vectors/s)"),
+            ("embedding_build_metrics.estimated_minimum_index_payload_bytes", "Estimated Minimum Index Payload (bytes)"),
         ] + common
     if phase == "query_processing":
         return [
