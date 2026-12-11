@@ -440,16 +440,35 @@ def _phase_config_row(result: Dict[str, Any]) -> Dict[str, Any]:
         float(item["total_latency_s"])
         for item in details
         if isinstance(item.get("total_latency_s"), (int, float))
-        and item.get("latency_scope") == "artifact_reuse"
+        and item.get("latency_scope") == "cached_pipeline_output"
     ]
+    partial_latencies = [
+        float(item["total_latency_s"])
+        for item in details
+        if isinstance(item.get("total_latency_s"), (int, float))
+        and item.get("latency_scope") == "partial_artifact_reuse"
+    ]
+    retrieval_only_latencies = [
+        float(item["total_latency_s"])
+        for item in details
+        if isinstance(item.get("total_latency_s"), (int, float))
+        and item.get("latency_scope") in (
+            "retrieval_only", "retrieval_only_partial_artifact_reuse"
+        )
+    ]
+    # The canonical total latency compares full end-to-end runs only.
     row.update({
-        "latency.total.n": len(all_latencies),
-        "latency.total.mean": mean(all_latencies) if all_latencies else None,
-        "latency.total.median": percentile(all_latencies, 50),
-        "latency.total.p90": percentile(all_latencies, 90),
-        "latency.total.p95": percentile(all_latencies, 95),
+        "latency.total.n": len(full_latencies),
+        "latency.total.mean": mean(full_latencies) if full_latencies else None,
+        "latency.total.median": percentile(full_latencies, 50),
+        "latency.total.p90": percentile(full_latencies, 90),
+        "latency.total.p95": percentile(full_latencies, 95),
+        "latency.total_observed.n": len(all_latencies),
+        "latency.total_observed.mean": mean(all_latencies) if all_latencies else None,
         "latency.full_pipeline.mean": mean(full_latencies) if full_latencies else None,
         "latency.cache_reuse.mean": mean(cached_latencies) if cached_latencies else None,
+        "latency.partial_artifact_reuse.mean": mean(partial_latencies) if partial_latencies else None,
+        "latency.retrieval_only.mean": mean(retrieval_only_latencies) if retrieval_only_latencies else None,
     })
     return row
 
@@ -470,6 +489,10 @@ def _phase_task_rows(result: Dict[str, Any]) -> List[Dict[str, Any]]:
             "annotation_conflict": detail.get("annotation_conflict"),
             "total_latency_s": detail.get("total_latency_s"),
             "latency_scope": detail.get("latency_scope"),
+            "artifact_cache_hit": detail.get("artifact_cache_hit"),
+            "retrieval_cache_hit": detail.get("retrieval_cache_hit"),
+            "reranking_cache_hit": detail.get("reranking_cache_hit"),
+            "generation_cache_hit": detail.get("generation_cache_hit"),
             "context_budget_tokens": detail.get("context_budget_tokens"),
         }
         for section in (
