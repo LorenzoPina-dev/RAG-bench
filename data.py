@@ -10,6 +10,7 @@ from config import (
     RAGBENCH_DATASET_ID,
     RAGBENCH_REVISION,
     RAGBENCH_SPLIT,
+    RAGBENCH_DEDUP_QUESTIONS,
     RANDOM_SEED,
     SAMPLING_STRATEGY,
 )
@@ -76,7 +77,7 @@ def carica_ragbench(
     # Questo è essenziale per non contare le varianti GPT/Claude come task
     # indipendenti e per mantenere separate le coppie domanda-contratto CuAD.
     normalizza_task = (
-        config.lower() in {"techqa", "cuad"}
+        RAGBENCH_DEDUP_QUESTIONS and config.lower() in {"techqa", "cuad"}
         if dedup_questions is None
         else bool(dedup_questions)
     )
