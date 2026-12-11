@@ -127,6 +127,31 @@ def _exact_chunk_offsets(documents: Sequence[str], chunks: Sequence[Any]):
     return aligned, occurrences, token_ids, spans
 
 
+def _exact_chunk_source_ranges(
+    documents: Sequence[str], chunks: Sequence[Any]
+) -> list[tuple[int, int, int]]:
+    """Return exact (document index, start, end) spans only.
+
+    A guessed/reconstructed offset is deliberately excluded: chunk-boundary
+    diagnostics must be based on verified source character positions.
+    """
+    ranges = []
+    for chunk in chunks:
+        metadata = _metadata(chunk)
+        try:
+            doc_idx = int(metadata["doc_idx"])
+            start = int(metadata["start_offset"])
+            end = int(metadata["end_offset"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (0 <= doc_idx < len(documents) and 0 <= start < end <= len(documents[doc_idx])):
+            continue
+        if documents[doc_idx][start:end] != _text(chunk):
+            continue
+        ranges.append((doc_idx, start, end))
+    return ranges
+
+
 def calcola_metriche_chunking(
     source_documents: Sequence[str], chunks: Sequence[Any], *,
     target_chunk_size: Optional[int] = None,
@@ -215,6 +240,9 @@ def calcola_metriche_chunking(
         "complete_gold_sentence_preservation": None, "gold_sentence_recovery_rate": None,
         "gold_sentence_average_coverage": None,
         "gold_sentence_fragmentation_rate": None, "gold_boundary_break_rate": None,
+        "gold_boundary_cut_count": None, "gold_boundary_evaluable_sentences": 0,
+        "gold_boundary_offset_coverage": None,
+        "gold_boundary_break_reason": "exact_source_offsets_not_available",
         "gold_sentence_fragmentation_count": None,
         "gold_sentence_fragmentation_mean_chunks": None,
         "gold_duplicate_token_occurrences": None, "gold_duplicate_rate": None,
@@ -231,6 +259,9 @@ def calcola_metriche_chunking(
         gold_token_occurrences = 0
         fragmented = []
         sentence_details = []
+        exact_chunk_ranges = _exact_chunk_source_ranges(docs, chunks)
+        boundary_cut_sentence_ids = []
+        boundary_offset_sentence_ids = []
         for sid in valid_ids:
             sentence = sentence_by_id[sid]
             total = len(_WORD.findall(sentence.sentence_text))
@@ -251,15 +282,49 @@ def calcola_metriche_chunking(
             recovered_total += recovered
             recovered_sentences += int(is_recovered)
             complete_union += int(union_complete)
-            complete_one += int(one_chunk_full)
-            if is_recovered and not one_chunk_full:
+            if union_complete and not one_chunk_full and contributors >= 2:
+                # A sentence reconstructed only by combining multiple chunks
+                # is genuinely fragmented; partially lost evidence is not
+                # counted as a successful reconstruction.
                 fragmented.append(contributors)
+
+            source_doc_idx = getattr(sentence, "doc_idx", None)
+            source_start = getattr(sentence, "source_start", None)
+            source_end = getattr(sentence, "source_end", None)
+            exact_sentence_span = False
+            if source_doc_idx is not None and source_start is not None and source_end is not None:
+                try:
+                    source_doc_idx = int(source_doc_idx)
+                    source_start, source_end = int(source_start), int(source_end)
+                    exact_sentence_span = (
+                        0 <= source_doc_idx < len(docs)
+                        and 0 <= source_start < source_end <= len(docs[source_doc_idx])
+                        and docs[source_doc_idx][source_start:source_end] == sentence.sentence_text
+                    )
+                except (TypeError, ValueError):
+                    exact_sentence_span = False
+            boundary_cut = False
+            if exact_sentence_span:
+                boundary_offset_sentence_ids.append(sid)
+                boundary_cut = any(
+                    doc_idx == source_doc_idx
+                    and (
+                        source_start < chunk_start < source_end
+                        or source_start < chunk_end < source_end
+                    )
+                    for doc_idx, chunk_start, chunk_end in exact_chunk_ranges
+                )
+                if boundary_cut:
+                    boundary_cut_sentence_ids.append(sid)
+
             sentence_details.append({
                 "sentence_id": sid, "gold_tokens": total, "recovered_tokens": recovered,
                 "coverage": recovered / total if total else None,
                 "reconstructed_across_chunks": union_complete,
                 "preserved_in_single_chunk": one_chunk_full,
                 "n_contributing_chunks": contributors,
+                "source_offsets_exact": exact_sentence_span,
+                "chunk_boundary_cuts_sentence": boundary_cut if exact_sentence_span else None,
             })
         ambiguous = list(getattr(alignment, "ambiguous_gold_sentence_ids", []) or [])
         unmapped_ids = list(getattr(alignment, "unmapped_gold_sentence_ids", []) or [])
@@ -281,6 +346,24 @@ def calcola_metriche_chunking(
             reason = getattr(alignment, "reason", None) or "no_gold_sentences_mapped"
         elif not evaluable:
             reason = getattr(alignment, "reason", None) or "gold_alignment_not_evaluable"
+        boundary_offsets_complete = (
+            bool(valid_ids)
+            and len(boundary_offset_sentence_ids) == len(valid_ids)
+            and bool(n)
+            and len(exact_chunk_ranges) == n
+        )
+        boundary_break_rate = (
+            len(boundary_cut_sentence_ids) / len(valid_ids)
+            if boundary_offsets_complete else None
+        )
+        boundary_reason = (
+            None if boundary_offsets_complete
+            else (
+                "one_or_more_gold_sentence_source_offsets_unavailable"
+                if len(boundary_offset_sentence_ids) != len(valid_ids)
+                else "one_or_more_chunk_source_offsets_unavailable"
+            )
+        )
         gold = {
             "evaluable": evaluable, "reason": reason, "n_gold_sentences": len(valid_ids),
             "gold_tokens": total_gold_tokens,
@@ -296,10 +379,22 @@ def calcola_metriche_chunking(
                 if evaluable and any(item["coverage"] is not None for item in sentence_details)
                 else None
             ),
-            "gold_sentence_fragmentation_rate": len(fragmented) / recovered_sentences if evaluable and recovered_sentences else (0.0 if evaluable else None),
-            "gold_boundary_break_rate": len(fragmented) / recovered_sentences if evaluable and recovered_sentences else (0.0 if evaluable else None),
+            "gold_sentence_fragmentation_rate": (
+                len(fragmented) / len(valid_ids) if evaluable and valid_ids else None
+            ),
+            "gold_boundary_break_rate": boundary_break_rate,
+            "gold_boundary_cut_count": (
+                len(boundary_cut_sentence_ids) if boundary_offsets_complete else None
+            ),
+            "gold_boundary_evaluable_sentences": len(boundary_offset_sentence_ids),
+            "gold_boundary_offset_coverage": (
+                len(boundary_offset_sentence_ids) / len(valid_ids) if valid_ids else None
+            ),
+            "gold_boundary_break_reason": boundary_reason,
             "gold_sentence_fragmentation_count": len(fragmented) if evaluable else None,
-            "gold_sentence_fragmentation_mean_chunks": mean(fragmented) if fragmented else (0.0 if evaluable else None),
+            "gold_sentence_fragmentation_mean_chunks": (
+                mean(fragmented) if fragmented else (0.0 if evaluable else None)
+            ),
             "gold_duplicate_token_occurrences": (
                 max(0, gold_token_occurrences - recovered_total) if evaluable else None
             ),
@@ -308,7 +403,17 @@ def calcola_metriche_chunking(
                 if evaluable and gold_token_occurrences else (0.0 if evaluable else None)
             ),
             "unmapped_gold_sentence_count": len(unmapped_ids),
-            "per_sentence": sentence_details, "scope": "all_chunks_for_task_not_retrieval_top_k",
+            "per_sentence": sentence_details,
+            "scope": "all_chunks_for_task_not_retrieval_top_k",
+            "fragmentation_definition": (
+                "Share of all gold sentences whose complete token span is recoverable "
+                "only by unioning at least two chunks; unrecovered/partially recovered "
+                "sentences are not counted as reconstructed fragments."
+            ),
+            "boundary_break_definition": (
+                "Share of gold sentences with an exact source span crossed by at least "
+                "one exact chunk start/end offset strictly inside the sentence span."
+            ),
         }
 
     return {
