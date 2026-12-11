@@ -57,6 +57,22 @@ def _validate_finite_pairs(values_a: Mapping[str, float], values_b: Mapping[str,
         raise ValueError(f"Valori non finiti per {len(invalid)} task appaiati")
 
 
+def _paired_effect_size(values: Sequence[float]) -> dict[str, float | None]:
+    """Paired standardized effect (Cohen dz) and Hedges small-sample correction."""
+    clean = [float(value) for value in values if _finite(value)]
+    if len(clean) < 2:
+        return {"cohens_dz": None, "hedges_gz": None}
+    spread = stdev(clean)
+    dz = 0.0 if spread == 0 and mean(clean) == 0 else (
+        mean(clean) / spread if spread > 0 else None
+    )
+    correction = 1.0 - 3.0 / (4.0 * len(clean) - 5.0) if len(clean) > 2 else None
+    return {
+        "cohens_dz": dz,
+        "hedges_gz": dz * correction if dz is not None and correction is not None else None,
+    }
+
+
 def _ci(draws: list[float], alpha: float) -> tuple[float, float]:
     if not draws:
         raise ValueError("Nessuna replica bootstrap valida")
@@ -89,7 +105,8 @@ def paired_bootstrap(
     draws = [mean(deltas[rng.randrange(len(deltas))] for _ in deltas) for _ in range(n_boot)]
     low, high = _ci(draws, alpha)
     return {
-        **summarize(deltas), "delta_mean": mean(deltas), "ci_low": low, "ci_high": high,
+        **summarize(deltas), **_paired_effect_size(deltas),
+        "delta_mean": mean(deltas), "ci_low": low, "ci_high": high,
         "confidence": 1 - alpha, "bootstrap_unit": "task_id", "n_boot": n_boot,
     }
 
@@ -128,8 +145,12 @@ def paired_cluster_bootstrap(
         for _ in range(n_boot)
     ]
     low, high = _ci(draws, alpha)
+    cluster_effect = _paired_effect_size(list(cluster_means.values()))
+    task_effect = _paired_effect_size(list(deltas.values()))
     return {
         **summarize(list(deltas.values())),
+        **{f"cluster_macro_{key}": value for key, value in cluster_effect.items()},
+        **{f"task_weighted_{key}": value for key, value in task_effect.items()},
         "delta_mean": mean(cluster_means.values()),
         "task_weighted_delta_mean": mean(deltas.values()),
         "cluster_macro_summary": summarize(list(cluster_means.values())),
@@ -174,7 +195,9 @@ def paired_crossed_cluster_bootstrap(
         raise ValueError("Bootstrap incrociato ha prodotto solo pesi nulli")
     low, high = _ci(draws, alpha)
     return {
-        **summarize(list(deltas.values())), "delta_mean": mean(deltas.values()),
+        **summarize(list(deltas.values())),
+        **{f"task_weighted_{key}": value for key, value in _paired_effect_size(list(deltas.values())).items()},
+        "delta_mean": mean(deltas.values()),
         "ci_low": low, "ci_high": high, "confidence": 1 - alpha,
         "bootstrap_unit": "crossed_contract_template_pigeonhole",
         "n_contracts": len(contracts), "n_templates": len(templates),
