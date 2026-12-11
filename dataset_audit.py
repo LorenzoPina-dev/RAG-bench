@@ -96,7 +96,9 @@ def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: 
             if key is not None and str(key).strip()
         ))
         gold_sentences_per_task.append(float(len(gold_keys)))
-        if not gold_keys:
+        if not gold_keys and not conflict:
+            # Conflicting gold was deliberately cleared during canonicalization;
+            # count it as a conflict, not as genuinely missing source labels.
             missing_gold_tasks += 1
 
         total_gold_references += len(gold_keys)
