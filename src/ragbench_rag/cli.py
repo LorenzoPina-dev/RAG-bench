@@ -224,6 +224,8 @@ def _parse_int_list(value: str, *, argument: str) -> list[int]:
 
 
 def _study_plan(dataset: str, chunk_sizes: list[int], k_values: list[int], phases: list[str]) -> dict:
+    import config
+
     profiles = {
         "techqa": {"candidate_k": 20, "rerank_top_n": 10},
         "cuad": {"candidate_k": 30, "rerank_top_n": 20},
@@ -232,7 +234,7 @@ def _study_plan(dataset: str, chunk_sizes: list[int], k_values: list[int], phase
     chunking_configs = [
         f"recursive_{size}_{round(size * 0.20)}" for size in chunk_sizes
     ]
-    flashrank_enabled = os.getenv("ENABLE_FLASHRANK", "").strip().lower() in {"1", "true", "yes", "on"}
+    flashrank_enabled = bool(config.ENABLE_FLASHRANK)
     rerankers = ["baseline", "cross_encoder", "llm"]
     if flashrank_enabled:
         rerankers.append("flashrank")
