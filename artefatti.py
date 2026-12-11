@@ -75,7 +75,7 @@ def firma_corpus(
 
 
 class Artefatti:
-    """Store JSONL dei risultati intermedi, con una riga per domanda."""
+    """Store JSONL dei risultati intermedi, con una riga per task canonico."""
 
     def __init__(
         self,
@@ -103,7 +103,7 @@ class Artefatti:
     # ---------- lettura ----------
 
     def carica(self, livello: str, chiave: str) -> Dict[str, Dict[str, Any]]:
-        """Righe per ``sample_id`` (l'ultima vince, così i rilanci si correggono)."""
+        """Righe per task_id (sample_id legacy come fallback)."""
         percorso = self.percorso(livello, chiave)
         if not percorso.exists():
             return {}
