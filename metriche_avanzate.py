@@ -180,7 +180,11 @@ def calcola_metriche_chunking(
         "unique_source_tokens_covered": len(source_ids) if offsets_complete else None,
         "offset_aligned_chunk_count": aligned,
         "offset_aligned_chunk_fraction": aligned / n if n else None,
-        "source_token_coverage": len(source_ids) / source_total if offsets_complete and source_total else None,
+        "source_token_coverage": (
+            len(source_ids) / source_total
+            if offsets_complete and source_total
+            else (0.0 if not n and source_total else None)
+        ),
         "overlap_measurement_scope": "exact_source_character_offsets_only",
     }
 
