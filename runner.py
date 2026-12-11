@@ -1202,26 +1202,65 @@ def _stampa_riepilogo(risultato: Dict[str, Any]) -> None:
 
 
 def _aggrega_strutture_metriche(righe: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Macro per task per ogni foglia numerica; i campi non applicabili restano null."""
+    """Aggregate task metrics without treating booleans/metadata as numbers.
+
+    Numeric leaves expose applicable/missing counts. Boolean leaves become
+    explicit true rates. String leaves are categorical metadata distributions.
+    Lists and other structured values are deliberately not averaged.
+    """
     def walk(values: List[Any]) -> Any:
         dictionaries = [value for value in values if isinstance(value, dict)]
         if dictionaries:
             keys = sorted({key for value in dictionaries for key in value})
             return {
-                key: walk([value.get(key) for value in dictionaries if key in value])
+                key: walk([
+                    value.get(key) if isinstance(value, dict) else None
+                    for value in values
+                ])
                 for key in keys
             }
+
+        present = [value for value in values if value is not None]
+        if present and all(isinstance(value, bool) for value in present):
+            true_count = sum(present)
+            return {
+                "n": len(present),
+                "n_total": len(values),
+                "n_missing": len(values) - len(present),
+                "true_count": true_count,
+                "true_rate": true_count / len(present) if present else None,
+            }
+
         numerics = [
-            float(value) for value in values
+            float(value) for value in present
             if isinstance(value, (int, float))
+            and not isinstance(value, bool)
             and not isinstance(value, complex)
-            and (not isinstance(value, float) or math.isfinite(value))
+            and math.isfinite(float(value))
         ]
-        if not numerics:
-            return {"n": 0, "mean": None, "median": None, "std": None,
-                    "min": None, "max": None, "p25": None, "p50": None,
-                    "p75": None, "p90": None, "p95": None}
-        return descriptive_stats(numerics)
+        if numerics:
+            return {
+                **descriptive_stats(numerics),
+                "n_total": len(values),
+                "n_missing": len(values) - len(numerics),
+            }
+
+        strings = [str(value) for value in present if isinstance(value, str)]
+        if strings:
+            counts = dict(sorted(Counter(strings).items()))
+            return {
+                "n": len(strings),
+                "n_total": len(values),
+                "n_missing": len(values) - len(strings),
+                "n_unique": len(counts),
+                "value_counts": counts,
+            }
+
+        return {
+            "n": 0,
+            "n_total": len(values),
+            "n_missing": len(values),
+        }
 
     return walk(righe)
 
