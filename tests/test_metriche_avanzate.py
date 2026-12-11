@@ -158,10 +158,14 @@ def test_query_processing_duplicate_results_are_counted_across_subqueries():
 def test_reranking_correlations_and_candidate_pool_integrity():
     unchanged = calcola_metriche_reranking(["a", "b", "c"], ["a", "b"], k=2)
     assert unchanged["reranker_pool_integrity"] is True
-    assert unchanged["kendall_tau_b_full_candidate_pool"] == pytest.approx(1.0)
-    assert unchanged["spearman_rank_correlation_full_candidate_pool"] == pytest.approx(1.0)
+    assert unchanged["kendall_tau_b_retained_candidates"] == pytest.approx(1.0)
+    assert unchanged["spearman_rank_correlation_retained_candidates"] == pytest.approx(1.0)
     changed = calcola_metriche_reranking(["a", "b", "c"], ["c", "a"], k=2)
     assert changed["top_k_jaccard"] == pytest.approx(1.0 / 3.0)
+    assert changed["top_k_retention_precision"] == pytest.approx(0.5)
+    assert changed["top_k_retention_recall"] == pytest.approx(0.5)
+    assert changed["kendall_tau_b_retained_candidates"] == pytest.approx(-1.0)
+    assert changed["spearman_rank_correlation_retained_candidates"] == pytest.approx(-1.0)
     bad = calcola_metriche_reranking(["a"], ["outside"], k=1)
     assert bad["reranker_pool_integrity"] is False
     assert bad["top_k_jaccard"] is None
