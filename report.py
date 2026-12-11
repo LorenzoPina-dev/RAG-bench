@@ -574,21 +574,45 @@ def genera_report_fase(
         if column in comparison.columns
         and pd.to_numeric(comparison[column], errors="coerce").notna().any()
     ]
+    # Rank only metrics with a defensible monotonic objective. Descriptive
+    # quantities and ranking-change diagnostics stay visible but have no
+    # intrinsically "best" value.
+    metric_directions = {
+        "retrieval.sentence_strict.metriche.ndcg.mean": "maximize",
+        "retrieval.sentence_strict.metriche.recall.mean": "maximize",
+        "retrieval.evidence.evidence_coverage_at_k.mean": "maximize",
+        "retrieval.evidence.evidence_complete_recall_at_k.mean": "maximize",
+        "retrieval.evidence.gold_token_precision_at_k.mean": "maximize",
+        "retrieval.evidence.gold_token_recall_at_k.mean": "maximize",
+        "chunking.gold.gold_span_coverage.mean": "maximize",
+        "chunking.gold.gold_span_integrity.mean": "maximize",
+        "chunking.gold.complete_gold_sentence_preservation.mean": "maximize",
+        "chunking.overlap_redundancy.average_overlap_tokens.mean": "minimize",
+        "chunking.overlap_redundancy.token_duplication_rate.mean": "minimize",
+        "embedding.invalid_vector_rate.mean": "minimize",
+        "embedding.zero_vector_rate.mean": "minimize",
+        "embedding.positive_negative_margin.mean": "maximize",
+        "query_processing.duplicate_results_across_subqueries.mean": "minimize",
+        "query_processing.duplicate_result_rate_across_subqueries.mean": "minimize",
+        "generation_metrics.token_f1.mean": "maximize",
+        "generation_metrics.exact_match.mean": "maximize",
+        "ragas.faithfulness": "maximize",
+        "ragas.answer_relevancy": "maximize",
+        "ragas.context_precision": "maximize",
+        "ragas.context_recall": "maximize",
+    }
     rankings = {}
     for column, label in metric_columns:
+        direction = metric_directions.get(column)
+        if direction is None:
+            continue
         values = pd.to_numeric(comparison[column], errors="coerce")
         valid = comparison.loc[values.notna(), ["configuration"]].copy()
         valid["value"] = values[values.notna()].values
         if len(valid):
-            lower_is_better = any(
-                term in column for term in (
-                    "latency", "displacement", "duplication", "overlap_tokens",
-                    "invalid_vector_rate", "zero_vector_rate",
-                )
-            )
-            ranked = valid.sort_values("value", ascending=lower_is_better)
+            ranked = valid.sort_values("value", ascending=(direction == "minimize"))
             rankings[label] = {
-                "direction": "minimize" if lower_is_better else "maximize",
+                "direction": direction,
                 "ranked_configurations": [
                     {"configuration": row["configuration"], "value": float(row["value"])}
                     for _, row in ranked.iterrows()
@@ -715,8 +739,14 @@ def genera_report_fase(
         "rankings_per_metric": rankings,
         "paired_comparisons_vs_first_configuration": paired_comparisons,
         "paired_comparisons_note": (
-            "Paired on task_id and clustered for CuAD. Descriptive, not adjusted "
-            "for multiple comparisons, and no composite winner is produced."
+            "Paired on task_id. CuAD contract bootstrap estimates an equal-weighted "
+            "mean of contract-level task means; template and crossed-cluster results "
+            "are sensitivity analyses. Intervals are not multiplicity-adjusted."
+        ),
+        "ranking_policy_note": (
+            "Only metrics with a defensible monotonic objective are ranked. "
+            "Descriptive dimensions and ranking-change diagnostics remain visible "
+            "but do not generate a misleading best-configuration label. No composite winner."
         ),
         "plots": plot_paths,
         "files": {
