@@ -642,9 +642,11 @@ def calcola_metriche_reranking(
     base_top, new_top = set(candidates[:k]), set(valid[:k])
     union = base_top | new_top
     result["top_k_jaccard"] = len(base_top & new_top) / len(union) if union else 1.0
-    initial_rank = {x: i + 1 for i, x in enumerate(candidates)}
-    retained_initial_ranks = [initial_rank[x] for x in valid]
-    retained_reranked_ranks = list(range(1, len(valid) + 1))
+    retained_initial_order = [x for x in candidates if x in set(valid)]
+    retained_initial_rank = {x: i + 1 for i, x in enumerate(retained_initial_order)}
+    retained_reranked_rank = {x: i + 1 for i, x in enumerate(valid)}
+    retained_initial_ranks = [retained_initial_rank[x] for x in valid]
+    retained_reranked_ranks = [retained_reranked_rank[x] for x in valid]
     result["top_k_overlap_count"] = len(base_top & new_top)
     result["top_k_retention_precision"] = (
         len(base_top & new_top) / len(new_top) if new_top else None
@@ -659,7 +661,7 @@ def calcola_metriche_reranking(
         retained_initial_ranks, retained_reranked_ranks
     )
     result["mean_absolute_rank_displacement_retained"] = (
-        mean(abs(initial_rank[x] - rank) for rank, x in enumerate(valid, 1))
+        mean(abs(retained_initial_rank[x] - retained_reranked_rank[x]) for x in valid)
         if valid else None
     )
     return result
