@@ -271,3 +271,114 @@ def test_gold_alignment_success_is_zero_when_no_chunk_preserves_gold():
     assert metrics["gold"]["gold_alignment_success_rate"] == 0.0
     assert metrics["gold"]["gold_span_coverage"] == 0.0
     assert metrics["gold"]["complete_gold_sentence_preservation"] == 0.0
+
+
+
+def test_boundary_break_and_fragmentation_are_distinct_exact_metrics():
+    source = "alpha beta gamma delta"
+    alignment = SimpleNamespace(
+        gold_sentence_ids=["g1"],
+        sentence_records=[SimpleNamespace(
+            sentence_id="g1",
+            sentence_text=source,
+            doc_idx=0,
+            source_start=0,
+            source_end=len(source),
+        )],
+        chunks=[
+            SimpleNamespace(
+                chunk_id="c1",
+                sentence_matches={"g1": {"status": "partial", "matched_intervals": [(0, 2)]}},
+            ),
+            SimpleNamespace(
+                chunk_id="c2",
+                sentence_matches={"g1": {"status": "partial", "matched_intervals": [(2, 4)]}},
+            ),
+        ],
+        sentence_to_chunks={"g1": ["c1", "c2"]},
+        evaluable=True,
+        ambiguous_gold_sentence_ids=[],
+        unmapped_gold_sentence_ids=[],
+    )
+    chunks = [
+        _chunk("c1", "alpha beta", 0, len("alpha beta")),
+        _chunk("c2", "gamma delta", source.index("gamma"), len(source)),
+    ]
+
+    metrics = calcola_metriche_chunking([source], chunks, alignment=alignment)
+    gold = metrics["gold"]
+    assert gold["gold_span_integrity"] == pytest.approx(1.0)
+    assert gold["complete_gold_sentence_preservation"] == pytest.approx(0.0)
+    assert gold["gold_sentence_fragmentation_rate"] == pytest.approx(1.0)
+    assert gold["gold_boundary_break_rate"] == pytest.approx(1.0)
+    assert gold["gold_boundary_cut_count"] == 1
+    assert gold["gold_boundary_offset_coverage"] == pytest.approx(1.0)
+
+
+def test_boundary_break_is_zero_when_chunk_keeps_gold_sentence_intact():
+    source = "alpha beta gamma delta"
+    alignment = SimpleNamespace(
+        gold_sentence_ids=["g1"],
+        sentence_records=[SimpleNamespace(
+            sentence_id="g1",
+            sentence_text=source,
+            doc_idx=0,
+            source_start=0,
+            source_end=len(source),
+        )],
+        chunks=[
+            SimpleNamespace(
+                chunk_id="c1",
+                sentence_matches={"g1": {"status": "full", "matched_intervals": [(0, 4)]}},
+            ),
+        ],
+        sentence_to_chunks={"g1": ["c1"]},
+        evaluable=True,
+        ambiguous_gold_sentence_ids=[],
+        unmapped_gold_sentence_ids=[],
+    )
+    metrics = calcola_metriche_chunking(
+        [source], [_chunk("c1", source, 0, len(source))], alignment=alignment
+    )
+    assert metrics["gold"]["gold_sentence_fragmentation_rate"] == 0.0
+    assert metrics["gold"]["gold_boundary_break_rate"] == 0.0
+    assert metrics["gold"]["gold_boundary_cut_count"] == 0
+
+
+def test_reranking_rank_displacement_uses_original_absolute_candidate_ranks():
+    metrics = calcola_metriche_reranking(
+        ["a", "b", "c", "d"],
+        ["d", "a"],
+        k=2,
+    )
+    # Original ranks are d=4, a=1; reranked positions are d=1, a=2.
+    assert metrics["mean_absolute_rank_displacement_retained"] == pytest.approx(2.0)
+
+
+def test_generation_disabled_returns_not_applicable_instead_of_zero_scores():
+    metrics = calcola_metriche_generazione(
+        "",
+        "verified answer",
+        generation_enabled=False,
+    )
+    assert metrics["generation_executed"] is False
+    assert metrics["reference_available"] is True
+    assert metrics["answer_empty"] is None
+    assert metrics["answer_token_count"] is None
+    assert metrics["exact_match"] is None
+    assert metrics["token_precision"] is None
+    assert metrics["token_recall"] is None
+    assert metrics["token_f1"] is None
+    assert metrics["generation_metrics_reason"] == "generation_disabled"
+
+
+def test_embedding_metrics_reject_non_aligned_nodes_and_vectors():
+    with pytest.raises(ValueError, match="allineati uno-a-uno"):
+        calcola_metriche_embedding(
+            [[1.0, 0.0]],
+            n_input_texts=2,
+            nodes=[
+                {"metadata": {"chunk_id": "c1"}},
+                {"metadata": {"chunk_id": "c2"}},
+            ],
+        )
