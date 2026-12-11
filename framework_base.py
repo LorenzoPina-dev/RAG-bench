@@ -371,6 +371,7 @@ def costruisci_nodi(
     da_embedare = sorted(
         {nodo.get_content() for nodo in nodi} - set(embeddings_per_testo)
     )
+    embedding_started = time.perf_counter()
     if da_embedare:
         from llama_index.core.indices.utils import embed_nodes
 
@@ -378,6 +379,7 @@ def costruisci_nodi(
         calcolati = embed_nodes(temporanei, embed_model, show_progress=False)
         for nodo in temporanei:
             embeddings_per_testo[nodo.get_content()] = calcolati[nodo.node_id]
+    embedding_compute_s = time.perf_counter() - embedding_started
     for nodo in nodi:
         nodo.embedding = embeddings_per_testo[nodo.get_content()]
 
@@ -393,6 +395,37 @@ def costruisci_nodi(
         chiavi = list(nodo.metadata.keys())
         nodo.excluded_embed_metadata_keys = chiavi
         nodo.excluded_llm_metadata_keys = list(chiavi)
+
+    if alignment_engine is not None:
+        vectors = [
+            list(nodo.embedding)
+            for nodo in nodi
+            if getattr(nodo, "embedding", None) is not None
+        ]
+        dims = sorted({len(vector) for vector in vectors if vector})
+        unique_text_count = len({nodo.get_content() for nodo in nodi})
+        alignment_engine.embedding_build_metrics = {
+            "embedding_model": EMBED_MODEL,
+            "embedding_dimension": dims[0] if len(dims) == 1 else None,
+            "n_vectors": len(vectors),
+            "n_unique_texts": unique_text_count,
+            "n_vectors_computed": len(da_embedare),
+            "n_vectors_reused_from_cache": max(0, unique_text_count - len(da_embedare)),
+            "embedding_compute_s": embedding_compute_s,
+            "average_embedding_latency_s": (
+                embedding_compute_s / len(da_embedare) if da_embedare else None
+            ),
+            "embedding_throughput_vectors_s": (
+                len(da_embedare) / embedding_compute_s if embedding_compute_s > 0 else None
+            ),
+            "embedding_cache_hit_rate": (
+                max(0, unique_text_count - len(da_embedare)) / unique_text_count
+                if unique_text_count else None
+            ),
+            "embedding_peak_memory_mb": None,
+            "embedding_truncation_rate": None,
+            "embedding_truncation_reason": "Model tokenizer/max input length not exposed consistently.",
+        }
 
     for testo_documento in documenti_da_salvare:
         testi = testi_per_documento[testo_documento]
@@ -563,7 +596,6 @@ def _annota_provenienza(
             continue
         alignments[question_idx] = risultato
         per_chunk = {c.chunk_id: c for c in risultato.chunks}
-        offsets_by_document: Dict[int, tuple[int, int]] = {}
         sample = samples[question_idx] if 0 <= question_idx < len(samples) else None
         source_documents = (
             getattr(sample, "documents", None)
@@ -575,53 +607,63 @@ def _annota_provenienza(
             if chunk is None:
                 continue
             node.metadata["sentence_ids"] = list(chunk.sentence_ids)
-            # Includes partial matches too; sentence_ids remains the strict/full set.
             node.metadata["source_sentence_ids"] = list(chunk.sentence_matches.keys())
             stable_source_id = (
                 node.metadata.get("contract_id")
                 or node.metadata.get("task_id")
                 or chunk.document_id
             )
-            node.metadata["document_id"] = f"{stable_source_id}_d{int(node.metadata.get('doc_idx', 0) or 0)}"
+            node.metadata["document_id"] = (
+                f"{stable_source_id}_d{int(node.metadata.get('doc_idx', 0) or 0)}"
+            )
             node.metadata["chunker_type"] = chunker_type
             node.metadata["chunk_size"] = chunker_kwargs.get("chunk_size")
             node.metadata["chunk_overlap"] = chunker_kwargs.get("chunk_overlap")
             doc_idx = int(node.metadata.get("doc_idx", 0) or 0)
             source_text = (
                 str(source_documents[doc_idx])
-                if doc_idx < len(source_documents)
+                if 0 <= doc_idx < len(source_documents)
                 else ""
             )
             chunk_text = node.get_content()
-            previous = offsets_by_document.get(doc_idx)
-            if previous is None:
-                expected_start = 0
-                search_from = 0
-            else:
-                previous_start, previous_length = previous
-                chunk_size = int(chunker_kwargs.get("chunk_size", 0) or 0)
-                overlap = int(chunker_kwargs.get("chunk_overlap", 0) or 0)
-                stride_ratio = (
-                    max(0.0, min(1.0, 1.0 - overlap / chunk_size))
-                    if chunk_size else 1.0
-                )
-                expected_start = previous_start + max(1, round(previous_length * stride_ratio))
-                search_from = previous_start + 1
-            starts = []
-            position = source_text.find(chunk_text, search_from)
-            while position >= 0:
-                starts.append(position)
-                position = source_text.find(chunk_text, position + 1)
-            start = min(starts, key=lambda value: abs(value - expected_start)) if starts else -1
-            if start >= 0:
-                end = start + len(chunk_text)
-                node.metadata["start_offset"] = start
-                node.metadata["end_offset"] = end
-                offsets_by_document[doc_idx] = (start, len(chunk_text))
+
+            # Prefer exact offsets from the splitter. Otherwise accept only a
+            # unique exact substring; never guess among repeated source spans.
+            start_offset = getattr(node, "start_char_idx", None)
+            end_offset = getattr(node, "end_char_idx", None)
+            exact = False
+            if start_offset is not None and end_offset is not None:
+                try:
+                    start_offset, end_offset = int(start_offset), int(end_offset)
+                    exact = (
+                        0 <= start_offset < end_offset <= len(source_text)
+                        and source_text[start_offset:end_offset] == chunk_text
+                    )
+                except (TypeError, ValueError):
+                    exact = False
+
+            if not exact and source_text and chunk_text:
+                occurrences = []
+                position = source_text.find(chunk_text)
+                while position >= 0:
+                    occurrences.append(position)
+                    position = source_text.find(chunk_text, position + 1)
+                if len(occurrences) == 1:
+                    start_offset = occurrences[0]
+                    end_offset = start_offset + len(chunk_text)
+                    exact = True
+                elif len(occurrences) > 1:
+                    node.metadata["offset_alignment"] = "ambiguous_repeated_substring"
+            if exact:
+                node.metadata["start_offset"] = start_offset
+                node.metadata["end_offset"] = end_offset
+                node.metadata["offset_alignment"] = "exact_source_slice"
             else:
                 node.metadata["start_offset"] = None
                 node.metadata["end_offset"] = None
-                node.metadata["offset_alignment"] = "not_exact_source_substring"
+                node.metadata.setdefault(
+                    "offset_alignment", "not_exact_or_not_unique_source_substring"
+                )
     return engine, alignments
 
 
