@@ -140,8 +140,14 @@ def test_query_processing_duplicate_results_are_counted_across_subqueries():
     )
     assert metrics["query_expansion_ratio"] == pytest.approx(1.5)
     assert metrics["number_generated_subqueries"] == 2
+    assert metrics["number_generated_subqueries_raw"] == 2
+    assert metrics["duplicate_subquery_count"] == 0
     assert metrics["duplicate_results_across_subqueries"] == 1
     assert metrics["duplicate_result_rate_across_subqueries"] == pytest.approx(0.25)
+    assert metrics["pairwise_subquery_result_jaccard_mean"] == pytest.approx(1 / 3)
+    assert metrics["pairwise_subquery_result_overlap_mean"] == pytest.approx(0.5)
+    assert metrics["subquery_details"][1]["marginal_unique_result_count"] == 1
+    assert metrics["subquery_details"][1]["overlap_with_previous_subqueries"] == 1
 
 
 def test_reranking_correlations_and_candidate_pool_integrity():
