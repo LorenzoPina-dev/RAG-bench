@@ -88,6 +88,7 @@ def cmd_run(args) -> int:
             f"\nCarico {ds} split={args.split} samples={args.samples} "
             f"seed={args.seed} strategy={args.sampling}"
         )
+        dataset_load_started = time.perf_counter()
         samples = carica_campioni_normalizzati(
             config=ds,
             split=args.split,
@@ -96,6 +97,7 @@ def cmd_run(args) -> int:
             strategy=args.sampling,
             dedup_questions=args.dedup_questions,
         )
+        dataset_load_and_normalize_s = time.perf_counter() - dataset_load_started
         print(f"Campioni caricati: {len(samples)}")
         risultati = esegui_esperimento(
             args.experiment,
@@ -106,6 +108,7 @@ def cmd_run(args) -> int:
             solo_config=args.config,
             dataset_config=ds,
             retrieval_only=args.no_generation,
+            dataset_load_and_normalize_s=dataset_load_and_normalize_s,
         )
         totale_config += len(risultati)
     print(f"\nConfigurazioni eseguite: {totale_config}")
