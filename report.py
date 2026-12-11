@@ -15,6 +15,9 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 import config
+from statistical_analysis import (
+    paired_bootstrap, paired_cluster_bootstrap, paired_crossed_cluster_bootstrap,
+)
 from metrics import percentile
 from runs import RunStore
 
@@ -120,9 +123,11 @@ def _valori_per_query(
 
 def _id_query(riga: Dict[str, Any]) -> str:
     """Use a per-question key; sample_id may identify a source document shared by queries."""
-    query_id = riga.get("question_id")
-    if query_id is None:
+    query_id = riga.get("task_id")
+    if query_id in (None, ""):
         query_id = riga.get("sample_id")
+    if query_id in (None, ""):
+        query_id = riga.get("question_id")
     if query_id is None:
         raise ValueError("Dettaglio senza question_id né sample_id")
     return str(query_id)
@@ -148,17 +153,29 @@ def verifica_stessa_coorte(run_a, run_b):
     config_b = mb.get("config") or {}
 
     for campo in ("dataset_revision", "sampling_strategy"):
-        if config_a.get(campo) != config_b.get(campo):
+        valore_a = ma.get(campo, config_a.get(campo))
+        valore_b = mb.get(campo, config_b.get(campo))
+        if valore_a != valore_b:
             raise ValueError(
                 f"Run non confrontabili: {campo} differente: "
-                f"{config_a.get(campo)} vs {config_b.get(campo)}"
+                f"{valore_a} vs {valore_b}"
             )
+    for campo in ("cohort_hash", "contract_ids", "template_ids"):
+        valore_a, valore_b = ma.get(campo), mb.get(campo)
+        if valore_a and valore_b and valore_a != valore_b:
+            raise ValueError(f"Run non confrontabili: {campo} differente.")
     if ma.get("source_fingerprint") != mb.get("source_fingerprint"):
         raise ValueError("Run non confrontabili: codice sorgente differente.")
     ids_a_list = [_id_query(row) for row in run_a["details"]]
     ids_b_list = [_id_query(row) for row in run_b["details"]]
     if len(ids_a_list) != len(set(ids_a_list)) or len(ids_b_list) != len(set(ids_b_list)):
-        raise ValueError("question_id non univoco nelle run appaiate")
+        raise ValueError("task_id non univoco nelle run appaiate")
+    manifest_ids_a = set(map(str, ma.get("task_ids") or []))
+    manifest_ids_b = set(map(str, mb.get("task_ids") or []))
+    if manifest_ids_a and manifest_ids_a != set(ids_a_list):
+        raise ValueError("Run A: manifest.task_ids non coincide con details.")
+    if manifest_ids_b and manifest_ids_b != set(ids_b_list):
+        raise ValueError("Run B: manifest.task_ids non coincide con details.")
     ids_a, ids_b = set(ids_a_list), set(ids_b_list)
     if ids_a != ids_b:
         raise ValueError(
@@ -167,18 +184,60 @@ def verifica_stessa_coorte(run_a, run_b):
         )
 
 
+def _cluster_per_task(run: Dict[str, Any], field: str) -> Dict[str, str]:
+    mapping: Dict[str, str] = {}
+    for row in run["details"]:
+        task_id = _id_query(row)
+        value = row.get(field)
+        if value in (None, ""):
+            raise ValueError(f"Run CuAD: {field} mancante per task {task_id}")
+        mapping[task_id] = str(value)
+    return mapping
+
+
 def confronto_paired(
     run_a: Dict[str, Any], run_b: Dict[str, Any], livello: str, metrica: str
-) -> Optional[Dict[str, float]]:
-    """Bootstrap paired sulle stesse query; None se non ci sono query comuni."""
+) -> Optional[Dict[str, Any]]:
+    """Appaiamento rigoroso: task-level TechQA, cluster CuAD per contratto.
+
+    Per CuAD riporta anche analisi di sensibilità per template e bootstrap
+    incrociato contract×template (pigeonhole). Delta sempre B - A.
+    """
     verifica_stessa_coorte(run_a, run_b)
     a = _valori_per_query(run_a, livello, metrica)
     b = _valori_per_query(run_b, livello, metrica)
-    comuni = sorted(set(a) & set(b))
-    if not comuni:
+    if set(a) != set(b):
+        raise ValueError(
+            "Run non confrontabili: insieme dei task valutabili differente "
+            f"({len(a)} vs {len(b)}). Non viene usata l'intersezione."
+        )
+    if not a:
         return None
-    differenze = [a[q] - b[q] for q in comuni]
-    return _bootstrap_ci(differenze)
+
+    dataset = str((run_a["manifest"].get("dataset_subset") or "")).lower()
+    if dataset != "cuad":
+        return paired_bootstrap(a, b)
+
+    contracts_a = _cluster_per_task(run_a, "contract_id")
+    contracts_b = _cluster_per_task(run_b, "contract_id")
+    templates_a = _cluster_per_task(run_a, "question_template_id")
+    templates_b = _cluster_per_task(run_b, "question_template_id")
+    for label, left, right in (
+        ("contract_id", contracts_a, contracts_b),
+        ("question_template_id", templates_a, templates_b),
+    ):
+        if left != right:
+            raise ValueError(f"Run non confrontabili: mapping {label} differente.")
+
+    primary = paired_cluster_bootstrap(a, b, contracts_a)
+    template_sensitivity = paired_cluster_bootstrap(a, b, templates_a)
+    crossed = paired_crossed_cluster_bootstrap(a, b, contracts_a, templates_a)
+    return {
+        **primary,
+        "primary": primary,
+        "template_sensitivity": template_sensitivity,
+        "crossed_cluster_sensitivity": crossed,
+    }
 
 
 def confronta_run(run_ids: Sequence[str]) -> List[Dict[str, Any]]:
