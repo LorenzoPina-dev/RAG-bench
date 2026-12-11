@@ -986,6 +986,8 @@ def valuta_su_dataset(
             "response_variants": task_metadata.get("response_variants", []),
             "annotation_conflict": bool(task_metadata.get("annotation_conflict", False)),
             "n_chunks_question": chunk_per_domanda.get(idx, 0),
+            "context_budget": esito.context_budget,
+            "context_budget_tokens": cfg.context_budget_tokens,
             "question": question,
             "original_generated_response":
                 sample.original_generated_response,
