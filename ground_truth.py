@@ -618,14 +618,17 @@ class GroundTruthAlignmentEngine:
         unaligned = [
             s.sentence_id for s in sentence_records if s.sentence_id not in all_mapped
         ]
+        missing_gold_records = sorted(
+            sid for sid in gold if sentence_id_counts.get(sid, 0) == 0
+        )
+        # Evaluability is a property of the source annotation, not of the
+        # chunker. A valid gold sentence that no chunk can represent is a
+        # measured preservation/alignment failure, not a reason to drop the task.
         evaluable = (
             bool(gold)
             and bool(sentence_records)
             and not ambiguous_gold
-            and any(
-                sentence_coverage_by_id.get(sid, 0.0) > 0.0
-                for sid in gold
-            )
+            and not missing_gold_records
         )
         reason = None
         if not sentence_records:
@@ -634,8 +637,8 @@ class GroundTruthAlignmentEngine:
             reason = "no_relevant_sentence_annotations"
         elif ambiguous_gold:
             reason = "ambiguous_duplicate_gold_sentence_ids"
-        elif not any(c.sentence_ids for c in chunk_records):
-            reason = "no_chunk_contains_a_relevant_sentence"
+        elif missing_gold_records:
+            reason = "gold_sentence_ids_not_present_in_source_annotations"
         return AlignmentResult(
             question_id=qkey,
             chunks=chunk_records,
