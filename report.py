@@ -77,8 +77,8 @@ def riepilogo_run(run_id: str, store: Optional[RunStore] = None) -> Dict[str, An
 
             riga[f"{livello}_{chiave}"] = valore
     for nome, stat in (risultati.get("retrieval", {}).get("evidence") or {}).items():
-        riga[f"evidence_{nome}_mean"] = stat.get("mean")
-        riga[f"evidence_{nome}_n"] = stat.get("n")
+        riga[f"{nome}_mean"] = stat.get("mean")
+        riga[f"{nome}_n"] = stat.get("n")
     for nome, valore in (risultati.get("ragas") or {}).items():
         riga[f"ragas_{nome}"] = valore
     riga["ragas_reason"] = risultati.get("ragas_reason")
@@ -261,9 +261,9 @@ def confronta_run(run_ids: Sequence[str]) -> List[Dict[str, Any]]:
         "sentence_strict_mrr_mean",
         "sentence_strict_ndcg_mean",
         "sentence_strict_map_mean",
-        "evidence_evidence_coverage_at_k_mean",
-        "evidence_evidence_complete_recall_at_k_mean",
-        "evidence_evidence_mrr_mean",
+        "evidence_coverage_at_k_mean",
+        "evidence_complete_recall_at_k_mean",
+        "evidence_mrr_mean",
         "evidence_chunk_coverage_at_k_mean",
         "evidence_token_coverage_at_k_mean",
     ]
