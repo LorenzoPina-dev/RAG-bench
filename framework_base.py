@@ -563,7 +563,7 @@ def _annota_provenienza(
             continue
         alignments[question_idx] = risultato
         per_chunk = {c.chunk_id: c for c in risultato.chunks}
-        offsets_by_document: Dict[int, int] = {}
+        offsets_by_document: Dict[int, tuple[int, int]] = {}
         sample = samples[question_idx] if 0 <= question_idx < len(samples) else None
         source_documents = (
             getattr(sample, "documents", None)
@@ -588,15 +588,31 @@ def _annota_provenienza(
                 else ""
             )
             chunk_text = node.get_content()
-            cursor = offsets_by_document.get(doc_idx, 0)
-            start = source_text.find(chunk_text, max(0, cursor - int(chunker_kwargs.get("chunk_overlap", 0) or 0) * 8))
-            if start < 0:
-                start = source_text.find(chunk_text)
+            previous = offsets_by_document.get(doc_idx)
+            if previous is None:
+                expected_start = 0
+                search_from = 0
+            else:
+                previous_start, previous_length = previous
+                chunk_size = int(chunker_kwargs.get("chunk_size", 0) or 0)
+                overlap = int(chunker_kwargs.get("chunk_overlap", 0) or 0)
+                stride_ratio = (
+                    max(0.0, min(1.0, 1.0 - overlap / chunk_size))
+                    if chunk_size else 1.0
+                )
+                expected_start = previous_start + max(1, round(previous_length * stride_ratio))
+                search_from = previous_start + 1
+            starts = []
+            position = source_text.find(chunk_text, search_from)
+            while position >= 0:
+                starts.append(position)
+                position = source_text.find(chunk_text, position + 1)
+            start = min(starts, key=lambda value: abs(value - expected_start)) if starts else -1
             if start >= 0:
                 end = start + len(chunk_text)
                 node.metadata["start_offset"] = start
                 node.metadata["end_offset"] = end
-                offsets_by_document[doc_idx] = max(cursor, start + 1)
+                offsets_by_document[doc_idx] = (start, len(chunk_text))
             else:
                 node.metadata["start_offset"] = None
                 node.metadata["end_offset"] = None
