@@ -917,7 +917,7 @@ def _retrieve_rrf(
             "fusion": "reciprocal_rank_fusion",
             "rrf_constant": k_rrf,
         }
-        return output, diagnostics
+        return output, per_subquery_ids
     return output
 
 
