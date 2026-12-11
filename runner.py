@@ -352,16 +352,16 @@ class PipelineRAG:
             node = getattr(node_with_score, "node", node_with_score)
             metadata = getattr(node, "metadata", {}) or {}
             actual_question = metadata.get("question_id")
-            if actual_question is not None and int(actual_question) != question_id:
+            if actual_question is None or int(actual_question) != question_id:
                 raise RuntimeError(
                     "Retrieval contamination: candidate has question_id="
                     f"{actual_question}, expected={question_id}"
                 )
             actual_task = metadata.get("task_id")
-            if expected_task and actual_task and str(actual_task) != expected_task:
+            if expected_task and str(actual_task or "") != expected_task:
                 raise RuntimeError(
                     "Retrieval contamination: candidate task_id does not match "
-                    f"the active task ({expected_task})."
+                    f"the active task ({expected_task}); got {actual_task!r}."
                 )
 
     def _retriever_per_domanda(self, question_id: int):
