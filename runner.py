@@ -135,9 +135,15 @@ def diagnostiche_evidenza(
         source_token_covered = len(retrieved_source_token_ids)
 
     offset_fraction = offset_known / len(retrieved) if retrieved else None
+    retrieved_offsets_complete = offset_known == len(retrieved)
     corpus_token_coverage = (
         source_token_covered / source_token_total
-        if source_documents is not None and source_token_total else None
+        if source_documents is not None and source_token_total and retrieved_offsets_complete
+        else (
+            0.0
+            if source_documents is not None and source_token_total and not retrieved
+            else None
+        )
     )
     retrieved_token_count = 0
     try:
@@ -154,7 +160,9 @@ def diagnostiche_evidenza(
     )
     source_token_duplicate_rate = (
         duplicate_source_tokens / sum(source_token_occurrences.values())
-        if source_token_occurrences else None
+        if retrieved_offsets_complete and source_token_occurrences else (
+            0.0 if retrieved_offsets_complete and not retrieved else None
+        )
     )
 
     # Gold lexical tokens are mapped to exact source spans. A partially mapped
@@ -195,16 +203,20 @@ def diagnostiche_evidenza(
     retrieved_gold_source_tokens = (
         retrieved_source_token_ids & gold_source_token_ids
     )
+    # Precision/recall need complete offsets for every retrieved chunk too;
+    # otherwise unaligned retrieved text would disappear from the denominator.
     gold_token_precision = (
         len(retrieved_gold_source_tokens) / len(retrieved_source_token_ids)
-        if gold_offsets_complete and retrieved_source_token_ids else (
-            0.0 if gold_offsets_complete and source_token_total and not retrieved_source_token_ids
+        if gold_offsets_complete and retrieved_offsets_complete and retrieved_source_token_ids
+        else (
+            0.0 if gold_offsets_complete and retrieved_offsets_complete and not retrieved
             else None
         )
     )
     gold_token_recall = (
         len(retrieved_gold_source_tokens) / len(gold_source_token_ids)
-        if gold_offsets_complete and gold_source_token_ids else None
+        if gold_offsets_complete and retrieved_offsets_complete and gold_source_token_ids
+        else None
     )
 
     def evaluate_evidence(*, inclusive: bool) -> Dict[str, Any]:
@@ -1322,14 +1334,16 @@ def valuta_su_dataset(
         )
         chunking_diagnostics_all.append(chunking_diagnostics)
 
-        task_vectors = [
-            list(node.embedding)
-            for node in task_nodes
+        task_vector_nodes = [
+            node for node in task_nodes
             if getattr(node, "embedding", None) is not None
         ]
+        task_vectors = [list(node.embedding) for node in task_vector_nodes]
         embedding_diagnostics = calcola_metriche_embedding(
             task_vectors,
             n_input_texts=len(task_nodes),
+            nodes=task_vector_nodes,
+            alignment=alignment,
         )
         embedding_diagnostics["embedding_model"] = config.EMBED_MODEL
         embedding_diagnostics["embedding_latency_scope"] = (
@@ -1408,7 +1422,9 @@ def valuta_su_dataset(
 
             token_retrieved.append(sum(conta_token(t) for t in context_texts))
         except Exception:
-            token_retrieved.append(0)
+            # Fallback coerente e dichiarato: non sostituire la mancata
+            # disponibilità del tokenizer con un conteggio pari a zero.
+            token_retrieved.append(len(re.findall(r"\w+", t, re.UNICODE)))
 
         task_metadata = sample.metadata.get("task", {}) if sample.metadata else {}
         dettagli.append({
@@ -1487,6 +1503,11 @@ def valuta_su_dataset(
         "retrieved_token_count",
         "source_tokens_total",
         "source_tokens_covered",
+        "retrieved_unique_source_token_count",
+        "retrieved_source_token_duplicate_rate",
+        "gold_token_precision_at_k",
+        "gold_token_recall_at_k",
+        "gold_source_offsets_coverage",
     )
     evidence_aggregate = {}
     for metric_name in evidence_metric_names:
@@ -1528,6 +1549,20 @@ def valuta_su_dataset(
             "n": valid_evidence_count,
             "mean": recovered_count / valid_evidence_count if valid_evidence_count else None,
         }
+    # Publish strict and inclusive evidence scores as separate task-macro
+    # summaries. The legacy top-level evidence fields retain inclusive policy.
+    for policy in ("strict", "inclusive"):
+        blocks = [
+            item.get(f"gold_evidence_{policy}") or {}
+            for item in evidence_diagnostics_all
+        ]
+        eligible = [block for block in blocks if block.get("evaluable")]
+        summary = _aggrega_strutture_metriche(eligible)
+        summary["n_evaluable_tasks"] = len(eligible)
+        summary["n_non_evaluable_tasks"] = len(blocks) - len(eligible)
+        retrieval_key = f"macro_{policy}"
+        evidence_aggregate[retrieval_key] = summary
+
     retrieval_aggregato = {
         "evidence": evidence_aggregate,
         "chunk": aggrega_metriche(valutazioni, "chunk"),
@@ -1573,6 +1608,7 @@ def valuta_su_dataset(
     ragas_reason = None
     if ragas_enabled:
         print(f"  RAGAS su {len(domande)} campioni...")
+        ragas_started = time.perf_counter()
         try:
             ragas_metrics, ragas_per_sample = calcola_metriche_ragas(
                 domande,
@@ -1595,8 +1631,13 @@ def valuta_su_dataset(
             ragas_per_sample = []
             ragas_reason = f"ragas_error: {type(exc).__name__}: {exc}"
             print(f"  RAGAS non disponibile: {ragas_reason}")
+        finally:
+            profiler.imposta(
+                "evaluation_judge_duration_s", time.perf_counter() - ragas_started
+            )
     else:
         ragas_reason = "retrieval_only" if cfg.retrieval_only else "ragas_disabled"
+        profiler.imposta("evaluation_judge_duration_s", None)
 
     risultato = {
         "esperimento": esperimento,
