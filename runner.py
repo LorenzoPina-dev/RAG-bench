@@ -1221,6 +1221,29 @@ def _aggrega_strutture_metriche(righe: List[Dict[str, Any]]) -> Dict[str, Any]:
     return walk(righe)
 
 
+def _latency_scope(cfg: ConfigEsperimento, esito: EsitoPipeline) -> str:
+    """Classify comparable latency scopes without collapsing stage cache hits."""
+    if cfg.retrieval_only:
+        return (
+            "retrieval_only_partial_artifact_reuse"
+            if esito.retrieval_cache_hit or esito.reranking_cache_hit
+            else "retrieval_only"
+        )
+    if (
+        esito.retrieval_cache_hit
+        and esito.reranking_cache_hit
+        and esito.generation_cache_hit is True
+    ):
+        return "cached_pipeline_output"
+    if (
+        esito.retrieval_cache_hit
+        or esito.reranking_cache_hit
+        or esito.generation_cache_hit is True
+    ):
+        return "partial_artifact_reuse"
+    return "full_pipeline"
+
+
 def _delta_metriche_retrieval(
     baseline: Dict[str, Any], candidate: Dict[str, Any]
 ) -> Dict[str, Dict[str, Optional[float]]]:
@@ -1295,8 +1318,12 @@ def valuta_su_dataset(
         t0 = time.perf_counter()
         esito = pipeline.esegui(question, question_id=idx)
         totale = time.perf_counter() - t0
+        latency_scope = _latency_scope(cfg, esito)
         latenze.append(totale)
-        profiler.registra("total", totale)
+        profiler.registra("total_observed", totale)
+        profiler.registra(f"total_{latency_scope}", totale)
+        if latency_scope == "full_pipeline":
+            profiler.registra("total", totale)
         for fase, secondi in esito.timings.items():
             if secondi is not None:
                 profiler.registra(fase.removesuffix("_s"), secondi)
@@ -1443,30 +1470,12 @@ def valuta_su_dataset(
         except Exception:
             # Fallback coerente e dichiarato: non sostituire la mancata
             # disponibilità del tokenizer con un conteggio pari a zero.
-            token_retrieved.append(len(re.findall(r"\w+", t, re.UNICODE)))
+            token_retrieved.append(sum(
+                len(re.findall(r"\w+", text, re.UNICODE))
+                for text in context_texts
+            ))
 
         task_metadata = sample.metadata.get("task", {}) if sample.metadata else {}
-        if cfg.retrieval_only:
-            latency_scope = (
-                "retrieval_only_partial_artifact_reuse"
-                if esito.retrieval_cache_hit or esito.reranking_cache_hit
-                else "retrieval_only"
-            )
-        elif (
-            esito.retrieval_cache_hit
-            and esito.reranking_cache_hit
-            and esito.generation_cache_hit is True
-        ):
-            latency_scope = "cached_pipeline_output"
-        elif (
-            esito.retrieval_cache_hit
-            or esito.reranking_cache_hit
-            or esito.generation_cache_hit is True
-        ):
-            latency_scope = "partial_artifact_reuse"
-        else:
-            latency_scope = "full_pipeline"
-
         dettagli.append({
             "question_id": idx,
             "sample_id": sample.sample_id,
