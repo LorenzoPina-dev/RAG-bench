@@ -173,6 +173,7 @@ def calcola_metriche_chunking(
             if sum(len(_WORD.findall(d)) for d in docs) else None
         ),
         "tokenizer": tokenizer,
+        "source_word_tokenizer": "unicode_word_regex",
     }
 
     aligned, occurrences, source_ids, _ = _exact_chunk_offsets(docs, chunks)
@@ -202,6 +203,7 @@ def calcola_metriche_chunking(
             else (0.0 if not n and source_total else None)
         ),
         "overlap_measurement_scope": "exact_source_character_offsets_only",
+        "source_word_tokenizer": "unicode_word_regex",
     }
 
     gold = {
@@ -339,9 +341,10 @@ def calcola_metriche_embedding(
 ) -> dict[str, Any]:
     """Vector validity and gold-overlap positive/negative cosine margin.
 
-    Margin = mean cosine for chunk pairs sharing a mapped gold sentence minus
-    mean cosine for pairs sharing none. It is a local supervised diagnostic,
-    not an intrinsic embedding benchmark or a human similarity correlation.
+    Gap = mean cosine for chunk pairs sharing a mapped gold sentence minus
+    mean cosine for pairs sharing none. The latter are unlabeled/non-gold pairs,
+    not human-verified negatives. This is a local diagnostic, not an intrinsic
+    embedding benchmark or a human similarity correlation.
     """
     raw = list(vectors or [])
     expected_dim = None
@@ -443,13 +446,26 @@ def calcola_metriche_embedding(
     return {
         "n_input_texts": n_inputs, "n_vectors": len(raw), "n_valid_vectors": len(valid),
         "n_missing_vectors": max(0, n_inputs - len(raw)),
-        "n_invalid_vectors": invalid, "invalid_vector_rate": invalid / n_inputs if n_inputs else None,
+        "n_extra_vectors": max(0, len(raw) - n_inputs),
+        "n_invalid_vectors": invalid,
+        "invalid_vector_rate": invalid / len(raw) if raw else None,
+        "embedding_vector_provision_rate": len(raw) / n_inputs if n_inputs else None,
+        "valid_embedding_coverage_rate": len(valid) / n_inputs if n_inputs else None,
         "dimension_mismatch_count": dimension_mismatches, "embedding_dimension": expected_dim,
         "n_zero_vectors": zero, "zero_vector_rate": zero / len(valid) if valid else None,
         "vector_norm_distribution": descriptive_stats(norms),
-        "positive_negative_margin": margin, "mean_positive_similarity": pos_mean,
-        "mean_negative_similarity": neg_mean, "n_positive_pairs": pos_n,
-        "n_negative_pairs": neg_n, "positive_negative_margin_reason": margin_reason,
+        "positive_non_gold_similarity_gap": margin,
+        "mean_positive_similarity": pos_mean,
+        "mean_non_gold_pair_similarity": neg_mean,
+        "n_positive_pairs": pos_n,
+        "n_non_gold_pairs": neg_n,
+        "positive_non_gold_similarity_gap_reason": margin_reason,
+        # Deprecated aliases retained for compatibility; the comparison
+        # group contains unlabeled pairs, not verified negative examples.
+        "positive_negative_margin": margin,
+        "mean_negative_similarity": neg_mean,
+        "n_negative_pairs": neg_n,
+        "positive_negative_margin_reason": margin_reason,
         "n_total_candidate_pairs": total_pairs,
         "n_sampled_candidate_pairs": pair_sample_count,
         "n_valid_cosine_pairs": valid_pair_count,
@@ -458,7 +474,11 @@ def calcola_metriche_embedding(
         ),
         "pair_sampling_seed": pair_sampling_seed if alignment_valid and nodes is not None else None,
         "pair_sampling_strategy": "uniform_without_replacement" if alignment_valid and nodes is not None else None,
-        "similarity_scope": "gold_sentence_overlap_between_chunk_pairs",
+        "similarity_scope": "positive_gold_overlap_vs_unlabeled_non_gold_pairs",
+        "similarity_interpretation": (
+            "Pairs sharing a mapped gold sentence are positive; pairs sharing none "
+            "are unlabeled comparisons, not verified negatives."
+        ),
     }
 
 
