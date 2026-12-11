@@ -187,10 +187,14 @@ def verifica_stessa_coorte(run_a, run_b):
         )
 
 
-def _cluster_per_task(run: Dict[str, Any], field: str) -> Dict[str, str]:
+def _cluster_per_task(
+    run: Dict[str, Any], field: str, included_task_ids: Optional[set[str]] = None
+) -> Dict[str, str]:
     mapping: Dict[str, str] = {}
     for row in run["details"]:
         task_id = _id_query(row)
+        if included_task_ids is not None and task_id not in included_task_ids:
+            continue
         value = row.get(field)
         if value in (None, ""):
             raise ValueError(f"Run CuAD: {field} mancante per task {task_id}")
@@ -221,10 +225,11 @@ def confronto_paired(
     if dataset != "cuad":
         return paired_bootstrap(b, a)
 
-    contracts_a = _cluster_per_task(run_a, "contract_id")
-    contracts_b = _cluster_per_task(run_b, "contract_id")
-    templates_a = _cluster_per_task(run_a, "question_template_id")
-    templates_b = _cluster_per_task(run_b, "question_template_id")
+    paired_task_ids = set(a)
+    contracts_a = _cluster_per_task(run_a, "contract_id", paired_task_ids)
+    contracts_b = _cluster_per_task(run_b, "contract_id", paired_task_ids)
+    templates_a = _cluster_per_task(run_a, "question_template_id", paired_task_ids)
+    templates_b = _cluster_per_task(run_b, "question_template_id", paired_task_ids)
     for label, left, right in (
         ("contract_id", contracts_a, contracts_b),
         ("question_template_id", templates_a, templates_b),
