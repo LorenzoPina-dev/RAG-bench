@@ -350,6 +350,9 @@ def costruisci_nodi(
                         "corpus_id",
                         "num_source_docs",
                         "document_id",
+                        "task_id",
+                        "contract_id",
+                        "question_template_id",
                     }
                 }
                 nodo = TextNode(
