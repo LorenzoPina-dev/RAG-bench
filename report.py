@@ -518,6 +518,11 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
         ("retrieval.evidence.evidence_complete_recall_at_k.mean", "Gold Evidence Complete Recall"),
         ("retrieval.evidence.gold_token_precision_at_k.mean", "Gold Token Precision"),
         ("retrieval.evidence.gold_token_recall_at_k.mean", "Gold Token Recall"),
+        ("retrieval.evidence.gold_token_gain_ndcg.mean", "Gold Token Gain nDCG"),
+        ("retrieval.evidence.macro_strict.evidence_coverage_at_k.mean", "Strict Evidence Coverage"),
+        ("retrieval.evidence.macro_strict.evidence_complete_recall_at_k.mean", "Strict Complete Evidence Recall"),
+        ("retrieval.evidence.macro_inclusive.evidence_coverage_at_k.mean", "Inclusive Evidence Coverage"),
+        ("retrieval.evidence.macro_inclusive.evidence_complete_recall_at_k.mean", "Inclusive Complete Evidence Recall"),
     ]
     if phase == "chunking":
         return [
@@ -607,6 +612,11 @@ def genera_report_fase(
         "retrieval.evidence.evidence_complete_recall_at_k.mean": "maximize",
         "retrieval.evidence.gold_token_precision_at_k.mean": "maximize",
         "retrieval.evidence.gold_token_recall_at_k.mean": "maximize",
+        "retrieval.evidence.gold_token_gain_ndcg.mean": "maximize",
+        "retrieval.evidence.macro_strict.evidence_coverage_at_k.mean": "maximize",
+        "retrieval.evidence.macro_strict.evidence_complete_recall_at_k.mean": "maximize",
+        "retrieval.evidence.macro_inclusive.evidence_coverage_at_k.mean": "maximize",
+        "retrieval.evidence.macro_inclusive.evidence_complete_recall_at_k.mean": "maximize",
         "chunking.gold.gold_span_coverage.mean": "maximize",
         "chunking.gold.gold_span_integrity.mean": "maximize",
         "chunking.gold.complete_gold_sentence_preservation.mean": "maximize",
@@ -728,12 +738,29 @@ def genera_report_fase(
             plt.close(fig)
             plot_paths.append(str(path))
 
-    latency_column = "latency.total.mean"
+    # Never mix partial/cached timings with complete end-to-end latency.
+    full_latency_column = "latency.full_pipeline.mean"
+    retrieval_latency_column = "latency.retrieval_only.mean"
+    if (
+        full_latency_column in comparison.columns
+        and pd.to_numeric(comparison[full_latency_column], errors="coerce").notna().any()
+    ):
+        latency_column = full_latency_column
+        latency_label = "Latenza end-to-end media (s)"
+    elif (
+        retrieval_latency_column in comparison.columns
+        and pd.to_numeric(comparison[retrieval_latency_column], errors="coerce").notna().any()
+    ):
+        latency_column = retrieval_latency_column
+        latency_label = "Latenza retrieval-only media (s)"
+    else:
+        latency_column = None
+        latency_label = None
     quality_column = next(
         (column for column, _ in metric_columns if "ndcg" in column or "coverage_at_k" in column),
         None,
     )
-    if latency_column in comparison.columns and quality_column:
+    if latency_column and quality_column:
         x_values = pd.to_numeric(comparison[latency_column], errors="coerce")
         y_values = pd.to_numeric(comparison[quality_column], errors="coerce")
         valid = x_values.notna() & y_values.notna()
@@ -742,9 +769,9 @@ def genera_report_fase(
             ax.scatter(x_values[valid], y_values[valid])
             for _, row in comparison.loc[valid].iterrows():
                 ax.annotate(str(row["configuration"]), (row[latency_column], row[quality_column]))
-            ax.set_xlabel("Latenza end-to-end media (s)")
+            ax.set_xlabel(latency_label)
             ax.set_ylabel(quality_column)
-            ax.set_title("Qualità vs latenza")
+            ax.set_title("Qualità vs latenza nello stesso perimetro")
             ax.grid(alpha=0.2)
             fig.tight_layout()
             path = report_dir / "quality_vs_latency.png"
@@ -765,6 +792,9 @@ def genera_report_fase(
             "Paired on task_id. CuAD contract bootstrap estimates an equal-weighted "
             "mean of contract-level task means; template and crossed-cluster results "
             "are sensitivity analyses. Intervals are not multiplicity-adjusted."
+        ),
+        "latency_comparison_scope": (
+            latency_label if latency_column else "not_available"
         ),
         "ranking_policy_note": (
             "Only metrics with a defensible monotonic objective are ranked. "
