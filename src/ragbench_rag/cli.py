@@ -296,6 +296,20 @@ def cmd_study(args) -> int:
         invalid = sorted(set(phases) - set(STUDY_PHASES))
         if invalid:
             raise ValueError(f"Fasi sconosciute: {', '.join(invalid)}")
+        if args.no_generation:
+            phases = [phase for phase in phases if phase != "prompting"]
+        if args.samples < 0:
+            raise ValueError("--samples deve essere >= 0 (0 = tutti)")
+        if args.min_chunks < 1:
+            raise ValueError("--min-chunks deve essere >= 1")
+        if args.only_config:
+            phases = [
+                phase for phase in phases
+                if args.only_config in _study_plan(dataset="techqa", chunk_sizes=chunk_sizes,
+                    k_values=k_values, phases=[phase])["phases"][phase]
+                or args.only_config in _study_plan(dataset="cuad", chunk_sizes=chunk_sizes,
+                    k_values=k_values, phases=[phase])["phases"][phase]
+            ]
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -312,7 +326,7 @@ def cmd_study(args) -> int:
         print("Nessun dataset o modello è stato caricato.")
         return 0
 
-    from cohort import select_common_cohort
+    from cohort import select_common_cohort, select_individual_cohorts
     from data import normalizza_campione, seleziona_indici
     from dataset_audit import audit_huggingface_dataset, write_audit_report
     from chunking import crea_splitter
@@ -377,6 +391,28 @@ def cmd_study(args) -> int:
         cohort = select_common_cohort(
             chunk_counts, evaluable_ids, min_chunks=args.min_chunks
         )
+        individual_cohorts = select_individual_cohorts(
+            chunk_counts, evaluable_ids, min_chunks=args.min_chunks
+        )
+        audit_rows_by_id = {
+            str(row["task_id"]): row for row in audit["task_records"]
+        }
+        excluded_rows = [
+            audit_rows_by_id[task_id]
+            for task_id in cohort["excluded"]
+            if task_id in audit_rows_by_id
+        ]
+        excluded_characteristics = {
+            "n_tasks": len(excluded_rows),
+            "mean_documents_per_task": (
+                sum(row["n_documents"] for row in excluded_rows) / len(excluded_rows)
+                if excluded_rows else None
+            ),
+            "mean_gold_sentences_per_task": (
+                sum(row["n_gold_sentences"] for row in excluded_rows) / len(excluded_rows)
+                if excluded_rows else None
+            ),
+        }
         cohort_dir = Path(config.RESULTS_DIR) / dataset_name / "cohort" / stamp
         cohort_dir.mkdir(parents=True, exist_ok=True)
         cohort_path = cohort_dir / "common_cohort.json"
@@ -390,6 +426,14 @@ def cmd_study(args) -> int:
             "canonical_tasks": audit["summary"]["unique_tasks"],
             "selected_tasks": len(samples),
             "chunk_counts": chunk_counts,
+            "individual_cohorts": individual_cohorts,
+            "selected_evaluable_tasks_before_chunking": len(evaluable_ids),
+            "selected_non_evaluable_tasks_before_chunking": len(samples) - len(evaluable_ids),
+            "selected_tasks_with_gold_conflicts": sum(
+                1 for row in audit["task_records"]
+                if row.get("task_id") in selected_task_ids and row.get("annotation_conflict")
+            ),
+            "excluded_task_characteristics": excluded_characteristics,
             "cohort": cohort,
         }
         with cohort_path.open("x", encoding="utf-8") as handle:
@@ -416,9 +460,6 @@ def cmd_study(args) -> int:
         os.environ["CHUNK_GRID_METHODS"] = "recursive"
         os.environ["CHUNK_GRID_TOP_K"] = str(10 if 10 in k_values else k_values[-1])
         SUBSET_PROFILES[dataset_name]["k_sweep"] = tuple(k_values)
-        if args.no_generation:
-            phases = [phase for phase in phases if phase != "prompting"]
-
         for phase in phases:
             print(f"\n=== {dataset_name.upper()} — {phase} ===")
             results = esegui_esperimento(
