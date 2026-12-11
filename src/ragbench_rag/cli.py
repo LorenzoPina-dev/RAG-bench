@@ -208,6 +208,7 @@ STUDY_PHASES = (
     "reranking",
     "query_processing",
     "prompting",
+    "context_budget",
 )
 
 
@@ -223,13 +224,20 @@ def _parse_int_list(value: str, *, argument: str) -> list[int]:
     return values
 
 
-def _study_plan(dataset: str, chunk_sizes: list[int], k_values: list[int], phases: list[str]) -> dict:
+def _study_plan(
+    dataset: str,
+    chunk_sizes: list[int],
+    k_values: list[int],
+    phases: list[str],
+    context_budgets: list[int] | None = None,
+) -> dict:
     import config
 
     profiles = {
-        "techqa": {"candidate_k": 20, "rerank_top_n": 10},
-        "cuad": {"candidate_k": 30, "rerank_top_n": 20},
+        "techqa": {"candidate_k": 20, "rerank_top_n": 10, "top_k": 10},
+        "cuad": {"candidate_k": 30, "rerank_top_n": 20, "top_k": 20},
     }
+    context_budgets = context_budgets or [512, 1024, 2048]
     profile = profiles[dataset]
     chunking_configs = [
         f"recursive_{size}_{round(size * 0.20)}" for size in chunk_sizes
@@ -254,6 +262,10 @@ def _study_plan(dataset: str, chunk_sizes: list[int], k_values: list[int], phase
             "query_decomposition",
         ],
         "prompting": ["zero_shot", "few_shot", "structured", "context_formatting"],
+        "context_budget": [
+            f"hybrid_top{profile['top_k']}_budget{budget}"
+            for budget in context_budgets
+        ],
     }
     selected = {phase: phase_configs[phase] for phase in phases}
     return {
@@ -288,6 +300,9 @@ def cmd_study(args) -> int:
     try:
         chunk_sizes = _parse_int_list(args.chunk_sizes, argument="--chunk-sizes")
         k_values = _parse_int_list(args.k_values, argument="--k-values")
+        context_budgets = _parse_int_list(
+            args.context_budgets, argument="--context-budgets"
+        )
         phases = (
             list(STUDY_PHASES)
             if args.phases == "all"
@@ -323,7 +338,10 @@ def cmd_study(args) -> int:
         return 2
 
     datasets = ["techqa", "cuad"] if args.dataset == "both" else [args.dataset]
-    plans = [_study_plan(ds, chunk_sizes, k_values, phases) for ds in datasets]
+    plans = [
+        _study_plan(ds, chunk_sizes, k_values, phases, context_budgets)
+        for ds in datasets
+    ]
     if args.only_config:
         for plan in plans:
             plan["phases"] = {
@@ -479,6 +497,7 @@ def cmd_study(args) -> int:
         os.environ["CHUNK_GRID_SIZES"] = ",".join(map(str, chunk_sizes))
         os.environ["CHUNK_GRID_METHODS"] = "recursive"
         os.environ["CHUNK_GRID_TOP_K"] = str(10 if 10 in k_values else k_values[-1])
+        os.environ["CONTEXT_BUDGETS"] = ",".join(map(str, context_budgets))
         SUBSET_PROFILES[dataset_name]["k_sweep"] = tuple(k_values)
         for phase in phases:
             print(f"\n=== {dataset_name.upper()} — {phase} ===")
@@ -525,6 +544,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_study.add_argument("--chunk-sizes", default="64,128,256")
     p_study.add_argument("--min-chunks", type=int, default=20)
     p_study.add_argument("--k-values", default="1,3,5,10,20")
+    p_study.add_argument(
+        "--context-budgets",
+        default="512,1024,2048",
+        help="Budget token per la fase context_budget, separati da virgola.",
+    )
     p_study.add_argument("--seed", type=int, default=42)
     p_study.add_argument("--samples", type=int, default=0, help="0 = tutti i task canonici.")
     p_study.add_argument("--sampling", default="seeded", choices=["seeded", "first", "all"])
