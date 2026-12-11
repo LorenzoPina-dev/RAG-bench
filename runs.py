@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 import os
 import platform
 import subprocess
@@ -275,6 +276,18 @@ class RunStore:
     def _salva_csv(self, run_id: str, risultato: Dict[str, Any]) -> None:
         path = os.path.join(self.percorso(run_id), "metrics.csv")
         riga = {"run_id": run_id}
+
+        def flatten_numeric(value: Any, prefix: str = "") -> None:
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    name = f"{prefix}.{key}" if prefix else str(key)
+                    flatten_numeric(child, name)
+            elif (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(float(value))
+            ):
+                riga[prefix] = float(value)
         for livello in (
             "chunk",
             "sentence",
@@ -294,6 +307,11 @@ class RunStore:
             riga[f"ragas_{nome}"] = valore
         for nome, valore in (risultato.get("performance") or {}).items():
             riga[f"perf_{nome}"] = valore
+        for section in (
+            "chunking", "embedding", "embedding_build_metrics",
+            "query_processing", "reranking", "generation_metrics",
+        ):
+            flatten_numeric(risultato.get(section) or {}, section)
         with open(path, "w", encoding="utf-8", newline="") as fh:
             writer = csv.DictWriter(fh, fieldnames=list(riga.keys()))
             writer.writeheader()
