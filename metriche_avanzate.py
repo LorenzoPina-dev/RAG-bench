@@ -1,0 +1,522 @@
+"""Metriche avanzate per il benchmark RAG-Bench V2.
+
+Le metriche dipendenti da gold label o da offset non ambigui restano None
+quando i dati necessari mancano. I denominatori sono descritti nei docstring.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import unicodedata
+from collections import Counter
+from itertools import combinations
+from statistics import mean, median, stdev
+from typing import Any, Iterable, Mapping, Optional, Sequence
+
+_WORD = re.compile(r"\w+", re.UNICODE)
+_EPS = 1e-12
+
+
+def _finite(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _percentile(values: Sequence[float], p: float) -> Optional[float]:
+    if not values:
+        return None
+    if not 0 <= p <= 100:
+        raise ValueError("p deve essere tra 0 e 100")
+    if len(values) == 1:
+        return float(values[0])
+    position = (len(values) - 1) * p / 100
+    lo, hi = math.floor(position), math.ceil(position)
+    if lo == hi:
+        return float(values[lo])
+    return float(values[lo] + (values[hi] - values[lo]) * (position - lo))
+
+
+def descriptive_stats(values: Iterable[Any]) -> dict[str, Any]:
+    """Statistiche descrittive; ignora null, NaN e infiniti."""
+    clean = sorted(float(x) for x in values if _finite(x))
+    if not clean:
+        return {key: None for key in ("mean", "median", "std", "min", "max", "p25", "p50", "p75", "p90", "p95")} | {"n": 0}
+    return {
+        "n": len(clean), "mean": mean(clean), "median": median(clean),
+        "std": stdev(clean) if len(clean) > 1 else 0.0,
+        "min": clean[0], "max": clean[-1],
+        "p25": _percentile(clean, 25), "p50": _percentile(clean, 50),
+        "p75": _percentile(clean, 75), "p90": _percentile(clean, 90),
+        "p95": _percentile(clean, 95),
+    }
+
+
+def _words(text: Any) -> list[str]:
+    return _WORD.findall(str(text or "").casefold())
+
+
+def _token_counter():
+    try:
+        from chunking import conta_token
+        conta_token("probe")
+        return conta_token, "tiktoken_cl100k_base"
+    except Exception:
+        return lambda text: len(_words(text)), "unicode_word_fallback"
+
+
+def _text(node: Any) -> str:
+    if isinstance(node, Mapping):
+        return str(node.get("text") or node.get("content") or "")
+    if hasattr(node, "get_content"):
+        return str(node.get_content() or "")
+    return str(getattr(node, "text", "") or getattr(node, "content", "") or "")
+
+
+def _metadata(node: Any) -> dict[str, Any]:
+    if isinstance(node, Mapping):
+        return dict(node.get("metadata") or {})
+    return dict(getattr(node, "metadata", {}) or {})
+
+
+def _merge(intervals: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    result: list[tuple[int, int]] = []
+    for start, end in sorted((int(a), int(b)) for a, b in intervals if int(b) > int(a)):
+        if result and start <= result[-1][1]:
+            result[-1] = (result[-1][0], max(result[-1][1], end))
+        else:
+            result.append((start, end))
+    return result
+
+
+def _covered(intervals: Iterable[tuple[int, int]]) -> int:
+    return sum(end - start for start, end in _merge(intervals))
+
+
+def _source_token_spans(documents: Sequence[str]):
+    return {
+        i: [(m.start(), m.end()) for m in _WORD.finditer(str(document or ""))]
+        for i, document in enumerate(documents)
+    }
+
+
+def _exact_chunk_offsets(documents: Sequence[str], chunks: Sequence[Any]):
+    spans = _source_token_spans(documents)
+    token_ids: set[tuple[int, int]] = set()
+    occurrences = 0
+    aligned = 0
+    for chunk in chunks:
+        metadata = _metadata(chunk)
+        try:
+            doc_idx = int(metadata["doc_idx"])
+            start, end = int(metadata["start_offset"]), int(metadata["end_offset"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (0 <= doc_idx < len(documents) and 0 <= start < end <= len(documents[doc_idx])):
+            continue
+        if documents[doc_idx][start:end] != _text(chunk):
+            continue
+        aligned += 1
+        local = {
+            (doc_idx, index)
+            for index, (a, b) in enumerate(spans[doc_idx])
+            if a < end and b > start
+        }
+        occurrences += len(local)
+        token_ids.update(local)
+    return aligned, occurrences, token_ids, spans
+
+
+def calcola_metriche_chunking(
+    source_documents: Sequence[str], chunks: Sequence[Any], *,
+    target_chunk_size: Optional[int] = None,
+    expected_task_id: str = "", alignment: Any = None,
+) -> dict[str, Any]:
+    """Chunk-size stats, source overlap and gold-span preservation.
+
+    gold_span_coverage = unique gold tokens recoverable across all chunks /
+    all gold tokens. gold_span_integrity = fraction of gold sentences whose
+    entire span is recoverable across the union of chunks. In contrast,
+    complete_gold_sentence_preservation requires a single chunk to contain
+    the complete gold sentence.
+    """
+    docs = [str(x or "") for x in (source_documents or [])]
+    chunks = list(chunks or [])
+    count_tokens, tokenizer = _token_counter()
+    texts = [_text(c) for c in chunks]
+    sizes = [int(count_tokens(t)) for t in texts]
+    n = len(chunks)
+    empty = sum(not t.strip() for t in texts)
+    oversize = sum(s > int(target_chunk_size) for s in sizes) if target_chunk_size and target_chunk_size > 0 else None
+    dimensional = {
+        "n_chunks": n, "average_chunk_length": mean(sizes) if sizes else None,
+        "median_chunk_length": median(sizes) if sizes else None,
+        "std_chunk_length": stdev(sizes) if len(sizes) > 1 else (0.0 if sizes else None),
+        "min_chunk_length": min(sizes) if sizes else None,
+        "max_chunk_length": max(sizes) if sizes else None,
+        "p25_chunk_length": _percentile(sorted(sizes), 25),
+        "p75_chunk_length": _percentile(sorted(sizes), 75),
+        "p90_chunk_length": _percentile(sorted(sizes), 90),
+        "p95_chunk_length": _percentile(sorted(sizes), 95),
+        "chunk_length_distribution": descriptive_stats(sizes),
+        "target_chunk_size": target_chunk_size,
+        "oversize_chunk_count": oversize,
+        "oversize_chunk_rate": oversize / n if oversize is not None and n else (0.0 if oversize == 0 else None),
+        "within_target_size_rate": 1 - oversize / n if oversize is not None and n else (1.0 if oversize == 0 else None),
+        "empty_chunk_count": empty, "empty_chunk_rate": empty / n if n else None,
+        "unique_chunk_text_rate": len(set(texts)) / n if n else None,
+        "tokenizer": tokenizer,
+    }
+
+    aligned, occurrences, source_ids, _ = _exact_chunk_offsets(docs, chunks)
+    source_total = sum(len(_WORD.findall(d)) for d in docs)
+    offsets_complete = bool(n) and aligned == n
+    duplicate_count = max(0, occurrences - len(source_ids))
+    overlap = {
+        "average_overlap_tokens": duplicate_count / n if offsets_complete else None,
+        "token_duplication_rate": duplicate_count / occurrences if offsets_complete and occurrences else (0.0 if offsets_complete else None),
+        "duplicate_source_token_occurrences": duplicate_count if offsets_complete else None,
+        "chunk_source_token_occurrences": occurrences if offsets_complete else None,
+        "unique_source_tokens_covered": len(source_ids) if offsets_complete else None,
+        "offset_aligned_chunk_count": aligned,
+        "offset_aligned_chunk_fraction": aligned / n if n else None,
+        "source_token_coverage": len(source_ids) / source_total if offsets_complete and source_total else None,
+        "overlap_measurement_scope": "exact_source_character_offsets_only",
+    }
+
+    gold = {
+        "evaluable": False, "reason": "ground_truth_alignment_not_available",
+        "n_gold_sentences": 0, "gold_tokens": 0, "recovered_gold_tokens": None,
+        "gold_span_coverage": None, "gold_span_integrity": None,
+        "complete_gold_sentence_preservation": None, "gold_sentence_recovery_rate": None,
+        "gold_sentence_fragmentation_rate": None, "gold_sentence_fragmentation_mean_chunks": None,
+        "unmapped_gold_sentence_count": None,
+    }
+    if alignment is not None:
+        ids = list(dict.fromkeys(getattr(alignment, "gold_sentence_ids", []) or []))
+        sentence_by_id = {}
+        for sentence in getattr(alignment, "sentence_records", []) or []:
+            sentence_by_id.setdefault(sentence.sentence_id, sentence)
+        chunks_by_id = {c.chunk_id: c for c in (getattr(alignment, "chunks", []) or [])}
+        valid_ids = [sid for sid in ids if sid in sentence_by_id]
+        total_gold_tokens = recovered_total = complete_union = complete_one = recovered_sentences = 0
+        fragmented = []
+        sentence_details = []
+        for sid in valid_ids:
+            sentence = sentence_by_id[sid]
+            total = len(_WORD.findall(sentence.sentence_text))
+            total_gold_tokens += total
+            intervals, contributors, one_chunk_full = [], 0, False
+            for chunk in chunks_by_id.values():
+                match = (chunk.sentence_matches or {}).get(sid) or {}
+                ranges = [(max(0, int(a)), min(total, int(b))) for a, b in (match.get("matched_intervals") or []) if total and int(b) > int(a)]
+                if ranges:
+                    contributors += 1
+                    intervals.extend(ranges)
+                if match.get("status") == "full" or (total and _covered(ranges) >= total):
+                    one_chunk_full = True
+            recovered = min(total, _covered(intervals)) if total else 0
+            is_recovered = recovered > 0
+            union_complete = bool(total and recovered == total)
+            recovered_total += recovered
+            recovered_sentences += int(is_recovered)
+            complete_union += int(union_complete)
+            complete_one += int(one_chunk_full)
+            if is_recovered and not one_chunk_full:
+                fragmented.append(contributors)
+            sentence_details.append({
+                "sentence_id": sid, "gold_tokens": total, "recovered_tokens": recovered,
+                "coverage": recovered / total if total else None,
+                "reconstructed_across_chunks": union_complete,
+                "preserved_in_single_chunk": one_chunk_full,
+                "n_contributing_chunks": contributors,
+            })
+        ambiguous = list(getattr(alignment, "ambiguous_gold_sentence_ids", []) or [])
+        evaluable = bool(valid_ids) and bool(getattr(alignment, "evaluable", False)) and not ambiguous
+        reason = None
+        if ambiguous:
+            reason = "ambiguous_duplicate_gold_sentence_ids"
+        elif not valid_ids:
+            reason = getattr(alignment, "reason", None) or "no_gold_sentences_mapped"
+        elif not evaluable:
+            reason = getattr(alignment, "reason", None) or "gold_alignment_not_evaluable"
+        gold = {
+            "evaluable": evaluable, "reason": reason, "n_gold_sentences": len(valid_ids),
+            "gold_tokens": total_gold_tokens,
+            "recovered_gold_tokens": recovered_total if evaluable else None,
+            "gold_span_coverage": recovered_total / total_gold_tokens if evaluable and total_gold_tokens else None,
+            "gold_span_integrity": complete_union / len(valid_ids) if evaluable else None,
+            "complete_gold_sentence_preservation": complete_one / len(valid_ids) if evaluable else None,
+            "gold_sentence_recovery_rate": recovered_sentences / len(valid_ids) if evaluable else None,
+            "gold_sentence_fragmentation_rate": len(fragmented) / recovered_sentences if evaluable and recovered_sentences else (0.0 if evaluable else None),
+            "gold_sentence_fragmentation_mean_chunks": mean(fragmented) if fragmented else (0.0 if evaluable else None),
+            "unmapped_gold_sentence_count": len(getattr(alignment, "unmapped_gold_sentence_ids", []) or []),
+            "per_sentence": sentence_details, "scope": "all_chunks_for_task_not_retrieval_top_k",
+        }
+
+    return {
+        "n_documents": len(docs), "n_chunks": n, "chunking_tokenizer": tokenizer,
+        "dimensional": dimensional, "overlap_redundancy": overlap, "gold": gold,
+        "expected_task_id": expected_task_id or None,
+    }
+
+
+def _vector(value: Any) -> Optional[list[float]]:
+    try:
+        output = [float(x) for x in value]
+    except (TypeError, ValueError):
+        return None
+    return output or None
+
+
+def _cosine(a: Sequence[float], b: Sequence[float]) -> Optional[float]:
+    if len(a) != len(b):
+        return None
+    na, nb = math.sqrt(sum(x*x for x in a)), math.sqrt(sum(x*x for x in b))
+    if na <= _EPS or nb <= _EPS:
+        return None
+    return sum(x*y for x, y in zip(a, b)) / (na * nb)
+
+
+def calcola_metriche_embedding(
+    vectors: Sequence[Any], *, n_input_texts: Optional[int] = None,
+    nodes: Optional[Sequence[Any]] = None, alignment: Any = None,
+) -> dict[str, Any]:
+    """Vector validity and gold-overlap positive/negative cosine margin.
+
+    Margin = mean cosine for chunk pairs sharing a mapped gold sentence minus
+    mean cosine for pairs sharing none. It is a local supervised diagnostic,
+    not an intrinsic embedding benchmark or a human similarity correlation.
+    """
+    raw = list(vectors or [])
+    expected_dim = None
+    valid: list[list[float]] = []
+    norms = []
+    invalid = zero = dimension_mismatches = 0
+    for value in raw:
+        vector = _vector(value)
+        if vector is None or any(not math.isfinite(x) for x in vector):
+            invalid += 1
+            continue
+        if expected_dim is None:
+            expected_dim = len(vector)
+        if len(vector) != expected_dim:
+            invalid += 1
+            dimension_mismatches += 1
+            continue
+        norm = math.sqrt(sum(x*x for x in vector))
+        norms.append(norm)
+        zero += int(norm <= _EPS)
+        valid.append(vector)
+    n_inputs = max(0, int(n_input_texts if n_input_texts is not None else len(raw)))
+    margin = pos_mean = neg_mean = None
+    pos_n = neg_n = 0
+    margin_reason = "ground_truth_alignment_not_available"
+    if nodes is not None and alignment is not None:
+        chunk_map = {x.chunk_id: x for x in (getattr(alignment, "chunks", []) or [])}
+        gold_ids = set(getattr(alignment, "gold_sentence_ids", []) or [])
+        aligned = []
+        for node, value in zip(nodes, raw):
+            vector = _vector(value)
+            if vector is None or any(not math.isfinite(x) for x in vector) or len(vector) != expected_dim:
+                continue
+            chunk = chunk_map.get(str(_metadata(node).get("chunk_id") or ""))
+            sentence_ids = {
+                sid for sid, match in ((chunk.sentence_matches or {}).items() if chunk else [])
+                if sid in gold_ids and match.get("status") != "none"
+            }
+            aligned.append((vector, sentence_ids))
+        n = len(aligned)
+        total_pairs = n * (n - 1) // 2
+        step = max(1, math.ceil(total_pairs / 100_000))
+        positive, negative = [], []
+        for pair_index, (i, j) in enumerate(combinations(range(n), 2)):
+            if pair_index % step:
+                continue
+            score = _cosine(aligned[i][0], aligned[j][0])
+            if score is None:
+                continue
+            (positive if aligned[i][1] & aligned[j][1] else negative).append(score)
+        pos_n, neg_n = len(positive), len(negative)
+        if positive and negative:
+            pos_mean, neg_mean = mean(positive), mean(negative)
+            margin, margin_reason = pos_mean - neg_mean, None
+        elif not positive:
+            margin_reason = "no_positive_gold_pairs"
+        else:
+            margin_reason = "no_negative_gold_pairs"
+    return {
+        "n_input_texts": n_inputs, "n_vectors": len(raw), "n_valid_vectors": len(valid),
+        "n_missing_vectors": max(0, n_inputs - len(raw)),
+        "n_invalid_vectors": invalid, "invalid_vector_rate": invalid / n_inputs if n_inputs else None,
+        "dimension_mismatch_count": dimension_mismatches, "embedding_dimension": expected_dim,
+        "n_zero_vectors": zero, "zero_vector_rate": zero / len(valid) if valid else None,
+        "vector_norm_distribution": descriptive_stats(norms),
+        "positive_negative_margin": margin, "mean_positive_similarity": pos_mean,
+        "mean_negative_similarity": neg_mean, "n_positive_pairs": pos_n,
+        "n_negative_pairs": neg_n, "positive_negative_margin_reason": margin_reason,
+        "similarity_scope": "gold_sentence_overlap_between_chunk_pairs",
+    }
+
+
+def calcola_metriche_query_processing(
+    original_query: str, transformed_query: str,
+    subquestions: Optional[Sequence[str]],
+    subquery_result_ids: Optional[Sequence[Sequence[str]]],
+) -> dict[str, Any]:
+    """Expansion ratio uses normalized word-token counts; subquery duplicates
+    count repeated unique chunk IDs across distinct subquery result lists.
+    """
+    original, transformed = _words(original_query), _words(transformed_query)
+    questions = [str(q).strip() for q in (subquestions or []) if str(q).strip()]
+    unique_questions = list(dict.fromkeys(" ".join(_words(q)) for q in questions))
+    result_lists = [list(dict.fromkeys(str(x) for x in ids if x not in (None, ""))) for ids in (subquery_result_ids or [])]
+    occurrences = sum(len(x) for x in result_lists)
+    unique_ids = set(x for ids in result_lists for x in ids)
+    duplicates = max(0, occurrences - len(unique_ids))
+    subquery_tokens = sum(len(_words(q)) for q in questions)
+    return {
+        "original_query_tokens": len(original), "transformed_query_tokens": len(transformed),
+        "query_token_delta": len(transformed) - len(original),
+        "query_expansion_ratio": len(transformed) / len(original) if original else None,
+        "number_generated_subqueries": len(unique_questions),
+        "subquery_token_count_total": subquery_tokens,
+        "subquery_expansion_ratio": subquery_tokens / len(original) if original else None,
+        "subquery_result_occurrences": occurrences, "subquery_unique_result_count": len(unique_ids),
+        "duplicate_results_across_subqueries": duplicates,
+        "duplicate_result_rate_across_subqueries": duplicates / occurrences if occurrences else None,
+        "subquery_result_overlap_rate": duplicates / occurrences if occurrences else None,
+        "query_transform_changed": str(original_query or "").strip() != str(transformed_query or "").strip(),
+    }
+
+
+def _kendall_tau_b(x: Sequence[float], y: Sequence[float]) -> Optional[float]:
+    if len(x) != len(y) or len(x) < 2:
+        return None
+    concordant = discordant = ties_x = ties_y = 0
+    for i, j in combinations(range(len(x)), 2):
+        a, b = x[i] - x[j], y[i] - y[j]
+        if a == 0 and b == 0:
+            continue
+        if a == 0:
+            ties_x += 1
+        elif b == 0:
+            ties_y += 1
+        elif a * b > 0:
+            concordant += 1
+        else:
+            discordant += 1
+    denominator = math.sqrt((concordant + discordant + ties_x) * (concordant + discordant + ties_y))
+    return (concordant - discordant) / denominator if denominator else None
+
+
+def _spearman(x: Sequence[float], y: Sequence[float]) -> Optional[float]:
+    if len(x) != len(y) or len(x) < 2:
+        return None
+    def ranks(values):
+        order = sorted((value, i) for i, value in enumerate(values))
+        output = [0.0] * len(values)
+        start = 0
+        while start < len(order):
+            end = start + 1
+            while end < len(order) and order[end][0] == order[start][0]:
+                end += 1
+            rank = ((start + 1) + end) / 2
+            for _, index in order[start:end]:
+                output[index] = rank
+            start = end
+        return output
+    rx, ry = ranks(x), ranks(y)
+    mx, my = mean(rx), mean(ry)
+    dx, dy = [v - mx for v in rx], [v - my for v in ry]
+    denominator = math.sqrt(sum(v*v for v in dx) * sum(v*v for v in dy))
+    return sum(a*b for a, b in zip(dx, dy)) / denominator if denominator else None
+
+
+def calcola_metriche_reranking(
+    candidate_ids: Optional[Sequence[str]], selected_ids: Optional[Sequence[str]], *, k: int,
+) -> dict[str, Any]:
+    """Compare initial and final ranking on the *same* candidate pool.
+
+    Unselected candidates are appended in their original relative order, so
+    both correlations compare complete permutations and baseline top-k keeps
+    correlation 1.0 when no reordering happened.
+    """
+    if k < 1:
+        raise ValueError("K deve essere >= 1")
+    candidates = list(dict.fromkeys(str(x) for x in (candidate_ids or []) if x not in (None, "")))
+    selected_raw = [str(x) for x in (selected_ids or []) if x not in (None, "")]
+    selected = list(dict.fromkeys(selected_raw))
+    pool = set(candidates)
+    outside = [x for x in selected if x not in pool]
+    valid = [x for x in selected if x in pool]
+    n = len(candidates)
+    result = {
+        "candidate_pool_size": n, "final_retrieved_count": len(valid),
+        "selected_unique_count": len(selected), "duplicate_selected_count": len(selected_raw) - len(selected),
+        "selected_outside_candidate_pool_count": len(outside),
+        "reranker_pool_integrity": not outside,
+        "retained_candidate_fraction": len(valid) / n if n else None, "top_k": k,
+        "top_k_jaccard": None, "kendall_tau_b_full_candidate_pool": None,
+        "spearman_rank_correlation_full_candidate_pool": None,
+        "mean_absolute_rank_displacement_retained": None, "reranking_reason": None,
+    }
+    if not n:
+        result["reranking_reason"] = "empty_candidate_pool"
+        return result
+    if outside:
+        result["reranking_reason"] = "selected_chunk_outside_candidate_pool"
+        return result
+    base_top, new_top = set(candidates[:k]), set(valid[:k])
+    union = base_top | new_top
+    result["top_k_jaccard"] = len(base_top & new_top) / len(union) if union else 1.0
+    selected_set = set(valid)
+    final_order = valid + [x for x in candidates if x not in selected_set]
+    initial_rank = {x: i + 1 for i, x in enumerate(candidates)}
+    final_rank = {x: i + 1 for i, x in enumerate(final_order)}
+    initial = [initial_rank[x] for x in candidates]
+    final = [final_rank[x] for x in candidates]
+    result["kendall_tau_b_full_candidate_pool"] = _kendall_tau_b(initial, final)
+    result["spearman_rank_correlation_full_candidate_pool"] = _spearman(initial, final)
+    result["mean_absolute_rank_displacement_retained"] = mean(abs(initial_rank[x] - final_rank[x]) for x in valid) if valid else None
+    return result
+
+
+def _normalize_answer(text: Any) -> str:
+    text = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    return " ".join(_WORD.findall(text))
+
+
+def calcola_metriche_generazione(
+    answer: str, verified_reference: Optional[str], *, structured_output: bool = False,
+) -> dict[str, Any]:
+    """Exact match and multiset token P/R/F1 against verified reference only."""
+    answer_text, reference = str(answer or ""), str(verified_reference or "")
+    pred, gold = _words(answer_text), _words(reference)
+    has_reference = bool(reference.strip())
+    result = {
+        "reference_available": has_reference, "answer_empty": not bool(answer_text.strip()),
+        "answer_token_count": len(pred), "reference_token_count": len(gold) if has_reference else None,
+        "answer_reference_length_ratio": len(pred) / len(gold) if has_reference and gold else None,
+        "exact_match": None, "token_precision": None, "token_recall": None, "token_f1": None,
+        "token_jaccard": None,
+        "generation_metrics_reason": None if has_reference else "verified_reference_answer_unavailable",
+        "structured_output_expected": bool(structured_output), "structured_output_valid_json": None,
+    }
+    if has_reference:
+        overlap = sum((Counter(pred) & Counter(gold)).values())
+        precision = overlap / len(pred) if pred else 0.0
+        recall = overlap / len(gold) if gold else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        union = sum((Counter(pred) | Counter(gold)).values())
+        result.update({
+            "exact_match": float(_normalize_answer(answer_text) == _normalize_answer(reference)),
+            "token_precision": precision, "token_recall": recall, "token_f1": f1,
+            "token_jaccard": overlap / union if union else 1.0,
+        })
+    if structured_output:
+        try:
+            json.loads(answer_text)
+            result["structured_output_valid_json"] = True
+        except (TypeError, ValueError):
+            result["structured_output_valid_json"] = False
+    return result
