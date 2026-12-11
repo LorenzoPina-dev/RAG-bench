@@ -248,12 +248,27 @@ def write_audit_report(audit: Mapping[str, Any], output_dir: str | Path):
         json.dump(audit, handle, ensure_ascii=False, indent=2, default=str)
     fields = (
         "raw_rows", "unique_tasks", "unique_questions", "unique_documents",
-        "unique_contracts", "unique_templates", "duplicate_rows",
-        "gold_evaluable_tasks", "gold_non_evaluable_tasks",
-        "gold_alignment_failures", "conflicting_annotations",
+        "unique_contracts", "unique_templates", "duplicate_rows", "duplicate_rate",
+        "gold_evaluable_tasks", "gold_non_evaluable_tasks", "evaluable_rate",
+        "non_evaluable_rate", "gold_alignment_failures",
+        "gold_alignment_failure_task_rate", "conflicting_annotations",
+        "annotation_conflict_rate", "missing_gold_tasks", "missing_gold_rate",
+        "total_gold_references", "invalid_gold_references", "invalid_reference_rate",
+        "utilized_annotation_available_tasks", "utilized_annotation_availability_rate",
+        "total_utilized_references", "valid_utilized_references",
+        "utilized_reference_validity_rate", "gold_token_count", "tokenizer",
     )
     lines = [f"# Dataset audit — {dataset} ({split})", "", "| Metrica | Valore |", "|---|---:|"]
     lines += [f"| {key} | {summary[key]} |" for key in fields if summary.get(key) is not None]
+    lines.extend(["", "## Distribuzioni", ""])
+    for distribution_name, stats in (summary.get("distributions") or {}).items():
+        lines.append(f"### {distribution_name}")
+        lines.append("")
+        lines.append("| Statistica | Valore |")
+        lines.append("|---|---:|")
+        for stat_name, value in (stats or {}).items():
+            lines.append(f"| {stat_name} | {value} |")
+        lines.append("")
     lines += ["", "## Expected count checks", ""]
     lines += [f"- {'PASS' if ok else 'CHECK'}: {key}" for key, ok in summary.get("count_checks", {}).items()]
     lines += ["", "## Annotation conflicts", ""]
