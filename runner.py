@@ -1707,6 +1707,39 @@ def valuta_su_dataset(
         ragas_reason = "retrieval_only" if cfg.retrieval_only else "ragas_disabled"
         profiler.imposta("evaluation_judge_duration_s", None)
 
+    per_question_index_builds = (
+        getattr(pipeline._engine, "per_question_index_build_observations", []) or []
+    )
+    if per_question_index_builds:
+        embedding_build_metrics = dict(embedding_build_metrics)
+        build_times = [
+            float(item["index_construction_s"])
+            for item in per_question_index_builds
+            if isinstance(item.get("index_construction_s"), (int, float))
+            and math.isfinite(float(item["index_construction_s"]))
+        ]
+        embedding_build_metrics.update({
+            "per_question_index_build_observations": len(per_question_index_builds),
+            "per_question_index_construction_s_total": sum(build_times),
+            "per_question_index_construction_s_mean": (
+                sum(build_times) / len(build_times) if build_times else None
+            ),
+            "per_question_index_construction_s_p90": percentile(build_times, 90),
+            "per_question_indexed_chunks_total": sum(
+                int(item.get("n_indexed_chunks") or 0)
+                for item in per_question_index_builds
+            ),
+            "per_question_estimated_vector_bytes_total": sum(
+                int(item.get("estimated_embedding_vector_bytes_float32") or 0)
+                for item in per_question_index_builds
+            ),
+            "per_question_estimated_text_bytes_total": sum(
+                int(item.get("estimated_chunk_text_bytes_utf8") or 0)
+                for item in per_question_index_builds
+            ),
+            "per_question_index_build_scope": "per_query_temporary_index_construction_included_in_retrieval_latency",
+        })
+
     risultato = {
         "esperimento": esperimento,
         "config": asdict(cfg),
