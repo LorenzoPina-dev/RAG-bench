@@ -504,12 +504,18 @@ def costruisci_campioni_ragas(
 ):
     from ragas import EvaluationDataset, SingleTurnSample
 
+    lengths = {len(domande), len(risposte), len(contesti), len(riferimenti)}
+    if len(lengths) != 1:
+        raise ValueError(
+            "RAGAS richiede liste allineate: domande, risposte, contesti e riferimenti "
+            "devono avere la stessa lunghezza."
+        )
     samples = [
         SingleTurnSample(
             user_input=q,
             response=r,
             retrieved_contexts=c,
-            reference=ref,
+            reference=ref if ref and str(ref).strip() else None,
         )
         for q, r, c, ref in zip(domande, risposte, contesti, riferimenti)
     ]
@@ -522,10 +528,13 @@ def _converti_risultato_ragas(risultato):
         return {}, []
     per_sample = []
     for row in scores:
-        converted = {
-            nome: float(valore) if isinstance(valore, (int, float)) else None
-            for nome, valore in row.items()
-        }
+        converted = {}
+        for nome, valore in row.items():
+            try:
+                number = float(valore) if valore is not None else None
+            except (TypeError, ValueError):
+                number = None
+            converted[nome] = number if number is not None and math.isfinite(number) else None
         per_sample.append(converted)
     nomi_metriche = (
         per_sample[0].keys()
@@ -538,7 +547,7 @@ def _converti_risultato_ragas(risultato):
             row[nome]
             for row in per_sample
             if row.get(nome) is not None
-            and not math.isnan(row[nome])
+            and math.isfinite(row[nome])
         ]
         medie[nome] = (
             sum(valori) / len(valori)
@@ -705,10 +714,12 @@ def calcola_trace_sentence_proxy(
 
 
 def percentile(valori: Iterable[Optional[float]], p: float) -> Optional[float]:
+    if not 0 <= p <= 100:
+        raise ValueError("p deve essere compreso tra 0 e 100")
     puliti = sorted(
         float(v)
         for v in valori
-        if v is not None and not (isinstance(v, float) and math.isnan(v))
+        if isinstance(v, (int, float)) and math.isfinite(float(v))
     )
     if not puliti:
         return None
