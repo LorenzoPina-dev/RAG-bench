@@ -452,23 +452,58 @@ def calcola_metriche_query_processing(
     """
     original, transformed = _words(original_query), _words(transformed_query)
     questions = [str(q).strip() for q in (subquestions or []) if str(q).strip()]
-    unique_questions = list(dict.fromkeys(" ".join(_words(q)) for q in questions))
-    result_lists = [list(dict.fromkeys(str(x) for x in ids if x not in (None, ""))) for ids in (subquery_result_ids or [])]
+    normalized_questions = [" ".join(_words(q)) for q in questions]
+    unique_questions = list(dict.fromkeys(normalized_questions))
+    duplicate_queries = len(normalized_questions) - len(unique_questions)
+    result_lists = [
+        list(dict.fromkeys(str(x) for x in ids if x not in (None, "")))
+        for ids in (subquery_result_ids or [])
+    ]
     occurrences = sum(len(x) for x in result_lists)
     unique_ids = set(x for ids in result_lists for x in ids)
     duplicates = max(0, occurrences - len(unique_ids))
     subquery_tokens = sum(len(_words(q)) for q in questions)
+
+    pairwise_jaccard = []
+    pairwise_overlap = []
+    for left_index, right_index in combinations(range(len(result_lists)), 2):
+        left, right = set(result_lists[left_index]), set(result_lists[right_index])
+        union = left | right
+        intersection = left & right
+        pairwise_jaccard.append(len(intersection) / len(union) if union else 0.0)
+        pairwise_overlap.append(len(intersection) / min(len(left), len(right)) if min(len(left), len(right)) else 0.0)
+
+    seen_before: set[str] = set()
+    subquery_details = []
+    for index, ids in enumerate(result_lists):
+        current = set(ids)
+        marginal = current - seen_before
+        subquery_details.append({
+            "subquery_index": index,
+            "result_count": len(ids),
+            "marginal_unique_result_count": len(marginal),
+            "marginal_unique_contribution_rate": len(marginal) / len(ids) if ids else None,
+            "overlap_with_previous_subqueries": len(current & seen_before),
+        })
+        seen_before.update(current)
+
     return {
         "original_query_tokens": len(original), "transformed_query_tokens": len(transformed),
         "query_token_delta": len(transformed) - len(original),
         "query_expansion_ratio": len(transformed) / len(original) if original else None,
         "number_generated_subqueries": len(unique_questions),
+        "number_generated_subqueries_raw": len(questions),
+        "duplicate_subquery_count": duplicate_queries,
+        "duplicate_subquery_rate": duplicate_queries / len(questions) if questions else None,
         "subquery_token_count_total": subquery_tokens,
         "subquery_expansion_ratio": subquery_tokens / len(original) if original else None,
         "subquery_result_occurrences": occurrences, "subquery_unique_result_count": len(unique_ids),
         "duplicate_results_across_subqueries": duplicates,
         "duplicate_result_rate_across_subqueries": duplicates / occurrences if occurrences else None,
         "subquery_result_overlap_rate": duplicates / occurrences if occurrences else None,
+        "pairwise_subquery_result_jaccard_mean": mean(pairwise_jaccard) if pairwise_jaccard else None,
+        "pairwise_subquery_result_overlap_mean": mean(pairwise_overlap) if pairwise_overlap else None,
+        "subquery_details": subquery_details,
         "query_transform_changed": str(original_query or "").strip() != str(transformed_query or "").strip(),
     }
 
