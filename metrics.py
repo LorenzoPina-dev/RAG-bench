@@ -94,67 +94,144 @@ def _vuote(reason: Optional[str]) -> Dict[str, Optional[float]]:
     return {nome: None for nome in NOMI_METRICHE} | {"_reason": reason}
 
 
-def _precision_at_k(
-    retrieved: List[str],
-    relevant: set[str],
-    k: int,
-    n_available: Optional[int] = None,
-) -> float:
-    """Precision@K con K effettivo = min(K, unità disponibili nel corpus).
-
-    Se il corpus della domanda ha meno di K unità (es. 4 chunk con K=5) il
-    massimo ottenibile con il K nominale sarebbe n/K < 1: si divide invece
-    per il numero di unità che il retriever poteva davvero restituire.
-    """
-    if k <= 0:
-        return 0.0
-    k_eff = k if not n_available else min(k, int(n_available))
-    retrieved_k = retrieved[:k_eff]
-    return sum(1 for rid in retrieved_k if rid in relevant) / max(k_eff, 1)
-
-
-def _recall_at_k(retrieved: List[str], relevant: set[str], k: int) -> float:
-    if not relevant:
-        return 0.0
-    retrieved_k = set(retrieved[:k])
-    return len(relevant & retrieved_k) / len(relevant)
-
-
-def _mrr(retrieved: List[str], relevant: set[str]) -> float:
-    return next(
-        (
-            1.0 / rank
-            for rank, rid in enumerate(retrieved, 1)
-            if rid in relevant
-        ),
-        0.0,
+def _dcg_at_k(relevances: Sequence[float], k: int) -> float:
+    return sum(
+        float(rel) / math.log2(rank + 1)
+        for rank, rel in enumerate(relevances[:max(0, k)], 1)
     )
 
 
-def _ndcg_at_k(retrieved: List[str], relevant: set[str], k: int) -> float:
-    dcg = 0.0
-    for rank, rid in enumerate(retrieved[:k], 1):
-        if rid in relevant:
-            dcg += 1.0 / math.log2(rank + 1)
-    ideale = min(len(relevant), k)
-    idcg = sum(1.0 / math.log2(i + 1) for i in range(1, ideale + 1))
-    return dcg / idcg if idcg > 0 else 0.0
+def calcola_metriche_ranking_con_pareggi(
+    ranked_groups: Sequence[Sequence[str]],
+    relevant_ids: Sequence[str],
+    k: int,
+    *,
+    level: str = "sentence",
+    n_available: Optional[int] = None,
+) -> MetricheRetrieval:
+    """IR metrics for ranked groups with equal rank (ties).
 
+    Each group contains items returned by the same parent chunk/rank. Metrics
+    use the expected value over all permutations inside a tie group; they do
+    not arbitrarily order sentences that came from the same chunk.
+    Precision@K uses the standard fixed denominator K. MAP@K uses
+    min(number_of_relevant_items, K).
+    """
+    if k < 1:
+        raise ValueError("K deve essere >= 1")
 
-def _average_precision_at_k(retrieved: List[str], relevant: set[str], k: int) -> float:
-    if not relevant or k <= 0:
-        return 0.0
-    hits = 0
-    somma = 0.0
-    for rank, rid in enumerate(retrieved[:k], 1):
-        if rid in relevant:
-            hits += 1
-            somma += hits / rank
-    return somma / min(len(relevant), k)
+    groups: List[List[str]] = []
+    seen: set[str] = set()
+    for group in ranked_groups:
+        current = []
+        for item in group:
+            item = str(item)
+            if item and item not in seen:
+                seen.add(item)
+                current.append(item)
+        if current:
+            groups.append(current)
 
+    retrieved = [item for group in groups for item in group]
+    relevant = set(deduplica_ids(relevant_ids))
+    if not relevant:
+        return MetricheRetrieval(
+            level=level, k=k, retrieved_ids=retrieved, relevant_ids=[],
+            metrics=_vuote("no_relevant_annotations"), evaluable=False,
+            reason="no_relevant_annotations", n_available_chunks=n_available,
+        )
 
-def _hit_rate_at_k(retrieved: List[str], relevant: set[str], k: int) -> float:
-    return 1.0 if any(rid in relevant for rid in retrieved[:k]) else 0.0
+    total_relevant = len(relevant)
+    position = 0
+    expected_hits = 0.0
+    expected_dcg = 0.0
+    expected_ap_sum = 0.0
+    expected_mrr = 0.0
+    hit_probability_none = 1.0
+    first_relevant_rank = None
+    resolved_mrr = False
+
+    for group in groups:
+        m = len(group)
+        r = sum(item in relevant for item in group)
+        if r and first_relevant_rank is None:
+            first_relevant_rank = position + 1
+        if position >= k:
+            break
+        t = min(m, k - position)
+        if t <= 0:
+            break
+
+        # Expected number of relevant items in the portion of this tie group.
+        expected_hits_in_group = t * r / m
+        expected_hits += expected_hits_in_group
+        hit_probability_none *= (
+            math.comb(m - r, t) / math.comb(m, t)
+            if r and m - r >= t else (1.0 if r == 0 else 0.0)
+        )
+
+        discounts = [
+            1.0 / math.log2(position + offset + 1)
+            for offset in range(1, t + 1)
+        ]
+        if r:
+            expected_dcg += (r / m) * sum(discounts)
+
+        # Expected AP contribution under a uniformly random tie permutation.
+        if r:
+            for offset in range(1, t + 1):
+                expected_previous_relevant = (
+                    (offset - 1) * (r - 1) / (m - 1) if m > 1 else 0.0
+                )
+                probability_current_relevant = r / m
+                precision_if_relevant = (
+                    position + expected_previous_relevant + 1
+                ) / (position + offset)
+                expected_ap_sum += (
+                    probability_current_relevant * precision_if_relevant
+                )
+
+        # Expected reciprocal rank of the first relevant item in this group.
+        if r and not resolved_mrr:
+            max_offset = min(t, m - r + 1)
+            for offset in range(1, max_offset + 1):
+                if offset == 1:
+                    probability_no_relevant_before = 1.0
+                else:
+                    probability_no_relevant_before = (
+                        math.comb(m - r, offset - 1)
+                        / math.comb(m, offset - 1)
+                    )
+                probability_relevant_now = r / (m - offset + 1)
+                expected_mrr += (
+                    probability_no_relevant_before
+                    * probability_relevant_now
+                    / (position + offset)
+                )
+            resolved_mrr = True
+
+        position += m
+
+    idcg = _dcg_at_k([1.0] * min(total_relevant, k), k)
+    metrics = {
+        "precision": expected_hits / k,
+        "recall": expected_hits / total_relevant,
+        "mrr": expected_mrr,
+        "reciprocal_rank": expected_mrr,
+        "ndcg": expected_dcg / idcg if idcg else 0.0,
+        "dcg": expected_dcg,
+        "map": expected_ap_sum / min(total_relevant, k),
+        "hit_rate": 1.0 - hit_probability_none,
+        "relevant_count_at_k": expected_hits,
+        "first_relevant_rank": (
+            float(first_relevant_rank) if first_relevant_rank is not None else None
+        ),
+    }
+    return MetricheRetrieval(
+        level=level, k=k, retrieved_ids=retrieved,
+        relevant_ids=sorted(relevant), metrics=metrics, evaluable=True,
+        n_available_chunks=n_available,
+    )
 
 
 def calcola_metriche_livello(
@@ -164,44 +241,22 @@ def calcola_metriche_livello(
     level: str,
     n_available: Optional[int] = None,
 ) -> MetricheRetrieval:
-    """Calcola Precision/Recall/MRR/nDCG/MAP/HitRate@K su un ranking.
+    """Metriche IR standard per un ranking senza pareggi.
 
-    ``retrieved_ids`` e ``relevant_ids`` devono essere già espressi nella
-    stessa unità (chunk oppure frasi). La deduplica avviene qui: una stessa
-    unità non viene contata due volte.
+    Precision@K mantiene il denominatore nominale K anche quando il sistema
+    restituisce meno di K risultati. Il numero realmente disponibile e quello
+    effettivamente restituito sono conservati separatamente nel risultato.
     """
+    if k < 1:
+        raise ValueError("K deve essere >= 1")
     retrieved = deduplica_ids(retrieved_ids)
-    relevant = set(deduplica_ids(relevant_ids))
-    if not relevant:
-        return MetricheRetrieval(
-            level=level,
-            k=k,
-            retrieved_ids=retrieved,
-            relevant_ids=sorted(relevant),
-            metrics=_vuote("no_relevant_annotations"),
-            evaluable=False,
-            reason="no_relevant_annotations",
-            n_available_chunks=n_available,
-        )
-
-    metrics = {
-        "precision": _precision_at_k(retrieved, relevant, k, n_available),
-        "recall": _recall_at_k(retrieved, relevant, k),
-        "mrr": _mrr(retrieved[:k], relevant),
-        "ndcg": _ndcg_at_k(retrieved, relevant, k),
-        "map": _average_precision_at_k(retrieved, relevant, k),
-        "hit_rate": _hit_rate_at_k(retrieved, relevant, k),
-    }
-    return MetricheRetrieval(
+    return calcola_metriche_ranking_con_pareggi(
+        [[item] for item in retrieved],
+        relevant_ids,
+        k,
         level=level,
-        k=k,
-        retrieved_ids=retrieved,
-        relevant_ids=sorted(relevant),
-        metrics=metrics,
-        evaluable=True,
-        n_available_chunks=n_available,
+        n_available=n_available,
     )
-
 
 def calcola_metriche_retrieval(
     retrieved_ids: Sequence[str],
@@ -286,20 +341,13 @@ def valuta_retrieval_campione(
     alignment: Any,
     k: int,
 ) -> Dict[str, Any]:
-    """Valuta un campione a livello chunk e a livello frase.
-
-    ``alignment`` è un ``ground_truth.AlignmentResult``. I due livelli sono
-    restituiti separatamente e non vanno mediati insieme.
-    """
+    """Valuta retrieval su chunk e frasi con ranking sentence ties-aware."""
     retrieved_chunks = deduplica_ids(retrieved_chunk_ids)
-    retrieved_chunks_k = retrieved_chunks[:k] if k > 0 else retrieved_chunks
+    retrieved_chunks_k = retrieved_chunks[:k]
 
     def _eval_chunk(gold_chunks: List[str], level: str) -> Dict[str, Any]:
         m = calcola_metriche_livello(
-            retrieved_chunks,
-            gold_chunks,
-            k,
-            level=level,
+            retrieved_chunks, gold_chunks, k, level=level,
             n_available=len(alignment.chunks),
         )
         if not gold_chunks and alignment.gold_sentence_ids:
@@ -308,33 +356,42 @@ def valuta_retrieval_campione(
             m.metrics = _vuote("no_gold_chunk_mapped")
         return m.as_dict()
 
-    def _eval_sentence(retrieved_sentences: List[str], level: str) -> Dict[str, Any]:
-        sentence_k = len(retrieved_sentences) if retrieved_sentences else k
-        m = calcola_metriche_livello(
-            retrieved_sentences,
+    def _sentence_groups(policy: str) -> List[List[str]]:
+        method = getattr(alignment, f"sentence_ranking_groups_{policy}", None)
+        if callable(method):
+            return method(retrieved_chunks_k)
+        # Backward compatibility: use singleton ranks when an older alignment
+        # object does not expose tied sentence groups.
+        method_flat = getattr(alignment, f"sentence_ranking_{policy}", None)
+        flat = method_flat(retrieved_chunks_k) if callable(method_flat) else []
+        return [[item] for item in flat]
+
+    def _eval_sentence(groups: List[List[str]], level: str) -> Dict[str, Any]:
+        metric = calcola_metriche_ranking_con_pareggi(
+            groups,
             alignment.gold_sentence_ids,
-            sentence_k,
+            k,
             level=level,
             n_available=len(alignment.sentence_records),
         )
         if not alignment.evaluable:
-            m.evaluable = False
-            m.reason = alignment.reason or "gold_alignment_not_evaluable"
-            m.metrics = _vuote(m.reason)
-        return m.as_dict()
+            metric.evaluable = False
+            metric.reason = alignment.reason or "gold_alignment_not_evaluable"
+            metric.metrics = _vuote(metric.reason)
+        result = metric.as_dict()
+        result["rank_ties"] = [list(group) for group in groups]
+        result["tie_policy"] = "expected_uniform_permutation_within_first_chunk_rank"
+        return result
 
     strict_chunk = _eval_chunk(alignment.gold_chunk_ids_strict, "chunk_strict")
     inclusive_chunk = _eval_chunk(alignment.gold_chunk_ids_inclusive, "chunk_inclusive")
-    strict_sentence = _eval_sentence(
-        alignment.sentence_ranking_strict(retrieved_chunks_k), "sentence_strict"
-    )
-    inclusive_sentence = _eval_sentence(
-        alignment.sentence_ranking_inclusive(retrieved_chunks_k), "sentence_inclusive"
-    )
-    # Compatibilità: chiavi storiche = strict, con level storico.
+    strict_groups = _sentence_groups("strict")
+    inclusive_groups = _sentence_groups("inclusive")
+    strict_sentence = _eval_sentence(strict_groups, "sentence_strict")
+    inclusive_sentence = _eval_sentence(inclusive_groups, "sentence_inclusive")
+
     chunk_compat = dict(strict_chunk, level="chunk")
     sentence_compat = dict(strict_sentence, level="sentence")
-
     return {
         "chunk": chunk_compat,
         "sentence": sentence_compat,
@@ -343,72 +400,74 @@ def valuta_retrieval_campione(
         "sentence_strict": strict_sentence,
         "sentence_inclusive": inclusive_sentence,
         "gold_sentence_coverage": alignment.gold_sentence_coverage,
-        "sentence_evaluation_policy":
-            "all_unique_sentences_inside_top_k_chunks",
-        "sentence_evaluation_k":
-            len(
-                alignment.sentence_ranking_strict(
-                    retrieved_chunks_k
-                )
-            ),
+        "sentence_evaluation_policy": (
+            "top_k_unique_sentences_with_expected_metrics_for_same_chunk_rank_ties"
+        ),
+        "sentence_evaluation_k": k,
+        "sentence_rank_ties_strict": strict_groups,
+        "sentence_rank_ties_inclusive": inclusive_groups,
         "mapping_evaluable": alignment.evaluable,
         "mapping_reason": alignment.reason,
         "n_gold_chunks": len(alignment.gold_chunk_ids_strict),
         "n_gold_chunks_strict": len(alignment.gold_chunk_ids_strict),
         "n_gold_chunks_inclusive": len(alignment.gold_chunk_ids_inclusive),
-        "n_gold_sentences": len(alignment.gold_sentence_ids),
-        "n_unmapped_gold_sentences": len(alignment.unmapped_gold_sentence_ids),
+        "n_gold_sentences": len(set(alignment.gold_sentence_ids)),
+        "n_unmapped_gold_sentences": len(set(alignment.unmapped_gold_sentence_ids)),
     }
 
 
 def aggrega_metriche(risultati: Sequence[Dict[str, Any]], level: str) -> Dict[str, Any]:
-    """Aggrega metriche per livello, ignorando i campioni non valutabili.
-
-    Restituisce media, deviazione standard, mediana, conteggi e motivazioni
-    dei campioni esclusi.
-    """
-    valori: Dict[str, List[float]] = {nome: [] for nome in NOMI_METRICHE}
-    n_valutabili = 0
-    motivi: Dict[str, int] = {}
-    for risultato in risultati:
-        blocco = risultato.get(level) or {}
-        # compat: risultati vecchi possono avere solo chunk/sentence strict
-        if not blocco and level in {"chunk_strict", "sentence_strict"}:
-            blocco = risultato.get(level.split("_")[0]) or {}
-        if not blocco.get("evaluable"):
-            motivo = blocco.get("reason") or "not_evaluable"
-            motivi[motivo] = motivi.get(motivo, 0) + 1
+    """Aggregate query-level metrics with explicit sample counts and quantiles."""
+    nomi = (
+        "precision", "recall", "mrr", "reciprocal_rank", "ndcg", "dcg",
+        "map", "hit_rate", "relevant_count_at_k", "first_relevant_rank",
+    )
+    values: Dict[str, List[float]] = {name: [] for name in nomi}
+    n_evaluable = 0
+    excluded: Dict[str, int] = {}
+    for result in risultati:
+        block = result.get(level) or {}
+        if not block.get("evaluable"):
+            reason = block.get("reason") or "not_evaluable"
+            excluded[reason] = excluded.get(reason, 0) + 1
             continue
-        n_valutabili += 1
-        for nome in NOMI_METRICHE:
-            valore = (blocco.get("metrics") or {}).get(nome)
-            if isinstance(valore, (int, float)) and not math.isnan(float(valore)):
-                valori[nome].append(float(valore))
+        n_evaluable += 1
+        for name in nomi:
+            value = (block.get("metrics") or {}).get(name)
+            if isinstance(value, (int, float)) and math.isfinite(float(value)):
+                values[name].append(float(value))
 
-    def _stat(lst: List[float]) -> Dict[str, Optional[float]]:
-        if not lst:
-            return {"mean": None, "std": None, "median": None}
-        media = sum(lst) / len(lst)
-        varianza = sum((v - media) ** 2 for v in lst) / len(lst) if len(lst) > 1 else 0.0
-        ordinati = sorted(lst)
-        n = len(ordinati)
-        mediana = (
-            ordinati[n // 2]
-            if n % 2
-            else (ordinati[n // 2 - 1] + ordinati[n // 2]) / 2
-        )
-        return {"mean": media, "std": math.sqrt(varianza), "median": mediana}
+    def stats(items: List[float]) -> Dict[str, Optional[float]]:
+        if not items:
+            return {
+                "n": 0, "mean": None, "std": None, "median": None,
+                "min": None, "max": None, "p25": None, "p50": None,
+                "p75": None, "p90": None, "p95": None,
+            }
+        ordered = sorted(items)
+        return {
+            "n": len(ordered),
+            "mean": sum(ordered) / len(ordered),
+            "std": __import__("statistics").stdev(ordered) if len(ordered) > 1 else 0.0,
+            "median": percentile(ordered, 50),
+            "min": ordered[0],
+            "max": ordered[-1],
+            "p25": percentile(ordered, 25),
+            "p50": percentile(ordered, 50),
+            "p75": percentile(ordered, 75),
+            "p90": percentile(ordered, 90),
+            "p95": percentile(ordered, 95),
+        }
 
-    out: Dict[str, Any] = {
+    return {
         "level": level,
-        "n_valutabili": n_valutabili,
-        "n_non_valutabili": len(risultati) - n_valutabili,
-        "motivi_esclusione": motivi,
-        "metriche": {},
+        "n_total": len(risultati),
+        "n_valutabili": n_evaluable,
+        "n_non_valutabili": len(risultati) - n_evaluable,
+        "motivi_esclusione": excluded,
+        "metriche": {name: stats(items) for name, items in values.items()},
     }
-    for nome, lst in valori.items():
-        out["metriche"][nome] = _stat(lst)
-    return out
+
 
 # ============================================================
 # Metriche RAGAS (import lazy: il benchmark deve partire anche senza RAGAS)
