@@ -47,9 +47,11 @@ def _stat_metriche(blocco: Dict[str, Any]) -> Dict[str, Any]:
         "motivi_esclusione": blocco.get("motivi_esclusione"),
     }
     for nome, stat in (blocco.get("metriche") or {}).items():
-        out[f"{nome}_mean"] = stat.get("mean")
-        out[f"{nome}_std"] = stat.get("std")
-        out[f"{nome}_median"] = stat.get("median")
+        for statistic in (
+            "mean", "median", "std", "min", "max",
+            "p25", "p50", "p75", "p90", "p95",
+        ):
+            out[f"{nome}_{statistic}"] = stat.get(statistic)
     return out
 
 
@@ -81,8 +83,11 @@ def riepilogo_run(run_id: str, store: Optional[RunStore] = None) -> Dict[str, An
 
             riga[f"{livello}_{chiave}"] = valore
     for nome, stat in (risultati.get("retrieval", {}).get("evidence") or {}).items():
-        riga[f"{nome}_mean"] = stat.get("mean")
-        riga[f"{nome}_n"] = stat.get("n")
+        for statistic in (
+            "mean", "median", "std", "min", "max",
+            "p25", "p50", "p75", "p90", "p95", "n",
+        ):
+            riga[f"{nome}_{statistic}"] = stat.get(statistic)
     for nome, valore in (risultati.get("ragas") or {}).items():
         riga[f"ragas_{nome}"] = valore
     riga["ragas_reason"] = risultati.get("ragas_reason")
