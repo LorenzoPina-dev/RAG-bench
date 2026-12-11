@@ -615,6 +615,120 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
     return common
 
 
+def _plot_tradeoffs(
+    comparison: pd.DataFrame,
+    report_dir: Path,
+    *,
+    latency_column: Optional[str] = None,
+    latency_label: Optional[str] = None,
+) -> List[str]:
+    """Generate only trade-off plots whose measured axes are available."""
+    pairs = [
+        (
+            "retrieval.evidence.token_coverage_at_k.mean",
+            "retrieval.sentence_strict.metriche.ndcg.mean",
+            "ranking_quality_vs_corpus_coverage.png",
+            "Corpus token coverage",
+            "Sentence nDCG@K (strict)",
+        ),
+        (
+            "retrieval.evidence.retrieved_token_count.mean",
+            "retrieval.evidence.evidence_coverage_at_k.mean",
+            "evidence_coverage_vs_retrieved_tokens.png",
+            "Retrieved context tokens",
+            "Gold evidence coverage@K",
+        ),
+        (
+            "context_budget_tokens",
+            "retrieval.evidence.evidence_coverage_at_k.mean",
+            "evidence_coverage_vs_context_budget.png",
+            "Context budget (tokens)",
+            "Gold evidence coverage@K",
+        ),
+        (
+            "retrieval.evidence.retrieved_token_count.mean",
+            "retrieval.sentence_strict.metriche.precision.mean",
+            "precision_vs_retrieved_context_size.png",
+            "Retrieved context tokens",
+            "Sentence Precision@K (strict)",
+        ),
+        (
+            "top_k",
+            "context_budget_tokens",
+            "fixed_k_vs_fixed_context_budget.png",
+            "Fixed K",
+            "Fixed context budget (tokens)",
+        ),
+        (
+            "chunk_size",
+            "chunking.gold.gold_span_coverage.mean",
+            "chunk_size_vs_evidence_preservation.png",
+            "Chunk size",
+            "Gold span token coverage",
+        ),
+        (
+            "chunk_size",
+            "retrieval.sentence_strict.metriche.ndcg.mean",
+            "chunk_size_vs_retrieval_performance.png",
+            "Chunk size",
+            "Sentence nDCG@K (strict)",
+        ),
+        (
+            "chunk_size",
+            "embedding_build_metrics.index_construction_s",
+            "chunk_size_vs_indexing_cost.png",
+            "Chunk size",
+            "Index construction time (s)",
+        ),
+    ]
+    if latency_column and latency_label:
+        pairs.extend([
+            (
+                latency_column,
+                "retrieval.sentence_strict.metriche.recall.mean",
+                "recall_vs_latency.png",
+                latency_label,
+                "Sentence Recall@K (strict)",
+            ),
+            (
+                latency_column,
+                "retrieval.sentence_strict.metriche.ndcg.mean",
+                "ndcg_vs_latency.png",
+                latency_label,
+                "Sentence nDCG@K (strict)",
+            ),
+        ])
+
+    outputs = []
+    for x_key, y_key, filename, x_label, y_label in pairs:
+        if x_key not in comparison.columns or y_key not in comparison.columns:
+            continue
+        x = pd.to_numeric(comparison[x_key], errors="coerce")
+        y = pd.to_numeric(comparison[y_key], errors="coerce")
+        valid = x.notna() & y.notna() & x.map(math.isfinite) & y.map(math.isfinite)
+        if not valid.any():
+            continue
+        fig, ax = plt.subplots(figsize=(7, 5))
+        ax.scatter(x[valid], y[valid])
+        for _, row in comparison.loc[valid].iterrows():
+            ax.annotate(
+                str(row.get("configuration", "")),
+                (float(row[x_key]), float(row[y_key])),
+                fontsize=7,
+                alpha=0.8,
+            )
+        ax.set_xlabel(x_label)
+        ax.set_ylabel(y_label)
+        ax.set_title(filename.removesuffix(".png").replace("_", " ").title())
+        ax.grid(alpha=0.2)
+        fig.tight_layout()
+        output = report_dir / filename
+        fig.savefig(output, dpi=160)
+        plt.close(fig)
+        outputs.append(str(output))
+    return outputs
+
+
 def genera_report_fase(
     risultati: Sequence[Dict[str, Any]],
     *,
