@@ -165,6 +165,13 @@ def test_tie_aware_ranking_uses_expected_values_not_arbitrary_order():
     assert result.metrics["map"] == pytest.approx(0.5)
     assert result.metrics["ndcg"] == pytest.approx(0.5)
     assert result.metrics["hit_rate"] == pytest.approx(0.5)
+    assert result.metrics["first_relevant_rank"] == pytest.approx(1.5)
+    assert result.metrics["first_relevant_rank_min"] == 1.0
+    assert result.metrics["first_relevant_rank_max"] == 2.0
+    # K cuts the tie group: conditional on the relevant item being in top-1,
+    # its rank must be 1 even though its unconditional expected rank is 1.5.
+    assert result.metrics["first_relevant_rank_at_k"] == pytest.approx(1.0)
+    assert result.metrics["retrieved_count_at_k"] == 2
 
 
 def test_tie_aware_full_group_average_precision_and_mrr():
@@ -181,3 +188,34 @@ def test_tie_aware_full_group_average_precision_and_mrr():
     assert result.metrics["map"] == pytest.approx(1.0)
     assert result.metrics["ndcg"] == pytest.approx(1.0)
     assert result.metrics["hit_rate"] == pytest.approx(1.0)
+
+
+
+def test_first_relevant_rank_at_k_is_conditional_on_a_top_k_hit():
+    result = calcola_metriche_ranking_con_pareggi(
+        [["irrelevant"], ["relevant", "also-irrelevant"]],
+        ["relevant"],
+        1,
+        level="sentence",
+    )
+    assert result.metrics["first_relevant_rank"] == pytest.approx(2.5)
+    assert result.metrics["first_relevant_rank_at_k"] is None
+    assert result.metrics["hit_rate"] == 0.0
+
+
+def test_metric_aggregation_includes_rank_bounds_and_retrieved_count():
+    result = calcola_metriche_ranking_con_pareggi(
+        [["relevant", "irrelevant"]],
+        ["relevant"],
+        1,
+        level="sentence",
+    )
+    aggregate = aggrega_metriche(
+        [{"sentence": result.as_dict()}],
+        "sentence",
+    )
+    metrics = aggregate["metriche"]
+    assert metrics["first_relevant_rank_min"]["mean"] == pytest.approx(1.0)
+    assert metrics["first_relevant_rank_max"]["mean"] == pytest.approx(2.0)
+    assert metrics["first_relevant_rank_at_k"]["mean"] == pytest.approx(1.0)
+    assert metrics["retrieved_count_at_k"]["mean"] == pytest.approx(2.0)
