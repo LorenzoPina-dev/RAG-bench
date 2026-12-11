@@ -184,3 +184,15 @@ def test_empty_chunk_set_means_zero_source_coverage():
         ["alpha beta gamma"], [], target_chunk_size=3
     )
     assert metrics["overlap_redundancy"]["source_token_coverage"] == 0.0
+
+
+
+def test_generation_rejects_tokenless_reference_as_not_evaluable():
+    metrics = calcola_metriche_generazione(
+        "I am an answer.", "— ... !!!"
+    )
+    assert metrics["reference_available"] is True
+    assert metrics["reference_has_word_tokens"] is False
+    assert metrics["token_f1"] is None
+    assert metrics["exact_match"] is None
+    assert metrics["generation_metrics_reason"] == "verified_reference_has_no_word_tokens"
