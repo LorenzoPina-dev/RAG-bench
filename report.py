@@ -201,7 +201,7 @@ def confronto_paired(
     """Appaiamento rigoroso: task-level TechQA, cluster CuAD per contratto.
 
     Per CuAD riporta anche analisi di sensibilità per template e bootstrap
-    incrociato contract×template (pigeonhole). Delta sempre B - A.
+    incrociato contract×template (pigeonhole). Delta sempre baseline - variante.
     """
     verifica_stessa_coorte(run_a, run_b)
     a = _valori_per_query(run_a, livello, metrica)
