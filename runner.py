@@ -352,6 +352,7 @@ class EsitoPipeline:
     candidate_ids: Optional[List[str]] = None
     query_processing_metrics: Optional[Dict[str, Any]] = None
     reranking_metrics: Optional[Dict[str, Any]] = None
+    pre_budget_retrieved: Optional[List[RetrievedChunk]] = None
 
 
 class PipelineRAG:
@@ -686,10 +687,18 @@ class PipelineRAG:
                 rerank_cached = (
                     calcola_metriche_reranking(
                         candidate_ids_cached,
-                        [r.chunk_id for r in normalizza_risultati(nodi)],
+                        [
+                            str((getattr(x, "node", x).metadata or {}).get("chunk_id") or "")
+                            for x in self._nodi_da_righe(
+                                riga_gen.get("pre_budget_selected") or riga_gen.get("selected") or []
+                            ) or []
+                        ],
                         k=self.cfg.k_effettivo,
                     )
                     if candidate_ids_cached is not None else None
+                )
+                pre_budget_nodes = self._nodi_da_righe(
+                    riga_gen.get("pre_budget_selected") or riga_gen.get("selected") or []
                 )
                 query_cached = (
                     calcola_metriche_query_processing(
@@ -719,6 +728,10 @@ class PipelineRAG:
                     candidate_ids=candidate_ids_cached,
                     query_processing_metrics=query_cached,
                     reranking_metrics=rerank_cached,
+                    pre_budget_retrieved=(
+                        normalizza_risultati(pre_budget_nodes)
+                        if pre_budget_nodes is not None else None
+                    ),
                 )
 
         # Livello retrieval: pool di candidati già calcolato per la stessa query.
@@ -837,6 +850,7 @@ class PipelineRAG:
         query_processing_metrics = calcola_metriche_query_processing(
             question, transformed_query, subquestions, subquery_result_ids
         )
+        pre_budget_nodi = list(selezionati)
         selezionati, context_budget_report = seleziona_con_budget_contesto(
             selezionati, self.cfg.context_budget_tokens
         )
@@ -860,6 +874,7 @@ class PipelineRAG:
                 "transformed_query": transformed_query,
                 "subquestions": subquestions,
                 "selected": self._righe_da_nodi(selezionati),
+                "pre_budget_selected": self._righe_da_nodi(pre_budget_nodi),
                 "context_budget": context_budget_report,
             },
         )
@@ -874,6 +889,7 @@ class PipelineRAG:
             candidate_ids=candidate_ids,
             query_processing_metrics=query_processing_metrics,
             reranking_metrics=reranking_metrics,
+            pre_budget_retrieved=normalizza_risultati(pre_budget_nodi),
         )
 
 
