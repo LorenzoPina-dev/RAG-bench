@@ -178,6 +178,10 @@ class PipelineRAG:
             idx: str(getattr(sample, "task_id", "") or "")
             for idx, sample in enumerate(self.samples)
         }
+        self._artifact_ids = {
+            idx: self._task_ids[idx] or self._sample_ids[idx]
+            for idx in self._sample_ids
+        }
         self._alignments: Dict[int, Any] = dict(
             getattr(indice, "alignments", None) or {}
         )
@@ -217,7 +221,7 @@ class PipelineRAG:
             subset=self.dataset_config,
             split=config.RAGBENCH_SPLIT,
             sample_ids=[
-                self._sample_ids[idx] for idx in sorted(self._sample_ids)
+                self._artifact_ids[idx] for idx in sorted(self._artifact_ids)
             ],
             chunker=self.cfg.chunker,
             chunker_kwargs=self.cfg.chunker_kwargs,
@@ -298,7 +302,8 @@ class PipelineRAG:
         if not sample_id or righe is None:
             return
         riga = {
-            "sample_id": sample_id,
+            "sample_id": self._sample_ids.get(question_id, sample_id),
+            "task_id": self._task_ids.get(question_id) or sample_id,
             "question_id": question_id,
             **contenuto,
         }
@@ -446,7 +451,7 @@ class PipelineRAG:
     def esegui(self, question: str, question_id: Optional[int] = None) -> EsitoPipeline:
         original_bundle = QueryBundle(query_str=question)
         qid = int(question_id) if question_id is not None else None
-        sid = getattr(self, "_sample_ids", {}).get(qid) if qid is not None else None
+        sid = getattr(self, "_artifact_ids", {}).get(qid) if qid is not None else None
         timings: Dict[str, Optional[float]] = {}
 
         # Livello generazione: risposta già calcolata per questa configurazione.
