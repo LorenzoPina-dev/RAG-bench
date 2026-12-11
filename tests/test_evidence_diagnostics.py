@@ -1,0 +1,52 @@
+from ground_truth import GroundTruthAlignmentEngine
+from retrieval import RetrievedChunk
+from data import normalizza_campione
+from runner import diagnostiche_evidenza
+
+
+def test_partial_gold_sentence_reconstructs_across_two_retrieved_chunks():
+    source = "The alpha beta gamma delta epsilon zeta."
+    sample = normalizza_campione(
+        {
+            "id": "sample-1",
+            "question": "Find the evidence",
+            "documents": [source],
+            "documents_sentences": [[["0a", source]]],
+            "all_relevant_sentence_keys": ["0a"],
+            "all_utilized_sentence_keys": ["0a"],
+        },
+        dataset="techqa",
+        split="validation",
+    )
+    alignment = GroundTruthAlignmentEngine([sample]).align(
+        sample.sample_id,
+        [
+            {"chunk_id": "c1", "question_id": sample.sample_id,
+             "doc_idx": 0, "text": "The alpha beta gamma delta"},
+            {"chunk_id": "c2", "question_id": sample.sample_id,
+             "doc_idx": 0, "text": "delta epsilon zeta."},
+        ],
+    )
+    retrieved = [
+        RetrievedChunk(
+            document_id="source", chunk_id="c1", score=1.0, rank=1,
+            metadata={"doc_idx": 0, "start_offset": 0, "end_offset": len("The alpha beta gamma delta")},
+            text="The alpha beta gamma delta",
+        ),
+        RetrievedChunk(
+            document_id="source", chunk_id="c2", score=0.9, rank=2,
+            metadata={"doc_idx": 0, "start_offset": source.index("delta"), "end_offset": len(source)},
+            text="delta epsilon zeta.",
+        ),
+    ]
+
+    metrics = diagnostiche_evidenza(alignment, retrieved, [source])
+    assert metrics["evidence_coverage_at_k"] == 1.0
+    assert metrics["evidence_complete_recall_at_k"] == 1.0
+    assert metrics["gold_sentence_recovery_rate_at_k"] == 1.0
+    assert metrics["gold_evidence_strict"]["evidence_complete_recall_at_k"] == 0.0
+    assert metrics["gold_evidence_inclusive"]["evidence_complete_recall_at_k"] == 1.0
+    assert metrics["duplicate_evidence_rate"] > 0.0
+    assert metrics["chunk_coverage_at_k"] == 1.0
+    assert metrics["token_coverage_at_k"] == 1.0
+    assert metrics["offset_aligned_chunk_fraction"] == 1.0

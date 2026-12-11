@@ -1,0 +1,136 @@
+"""Paired bootstrap procedures with explicit cluster handling."""
+from __future__ import annotations
+
+import math
+import random
+from collections import Counter
+from statistics import mean, median, stdev
+from typing import Any, Mapping, Sequence
+
+
+def summarize(values: Sequence[float]) -> dict[str, float | int | None]:
+    clean = [float(v) for v in values if v is not None and math.isfinite(float(v))]
+    if not clean:
+        return {"n": 0, "mean": None, "median": None, "std": None, "p25": None, "p75": None}
+    ordered = sorted(clean)
+
+    def percentile(p: float) -> float:
+        if len(ordered) == 1:
+            return ordered[0]
+        position = (len(ordered) - 1) * p
+        lo, hi = math.floor(position), math.ceil(position)
+        if lo == hi:
+            return ordered[lo]
+        return ordered[lo] + (ordered[hi] - ordered[lo]) * (position - lo)
+
+    return {
+        "n": len(clean),
+        "mean": mean(clean),
+        "median": median(clean),
+        "std": stdev(clean) if len(clean) > 1 else 0.0,
+        "p25": percentile(0.25),
+        "p75": percentile(0.75),
+    }
+
+
+def _ci(draws: list[float], alpha: float) -> tuple[float, float]:
+    ordered = sorted(draws)
+    lo = max(0, min(len(ordered) - 1, int((alpha / 2) * len(ordered))))
+    hi = max(0, min(len(ordered) - 1, math.ceil((1 - alpha / 2) * len(ordered)) - 1))
+    return ordered[lo], ordered[hi]
+
+
+def paired_bootstrap(
+    values_a: Mapping[str, float], values_b: Mapping[str, float],
+    *, n_boot: int = 2000, alpha: float = 0.05, seed: int = 42,
+) -> dict[str, Any]:
+    """Paired task-level bootstrap; delta is B minus A."""
+    if set(values_a) != set(values_b):
+        raise ValueError("Paired bootstrap richiede gli stessi task_id")
+    ids = sorted(values_a)
+    if not ids:
+        raise ValueError("Nessun task appaiato")
+    deltas = [float(values_b[i]) - float(values_a[i]) for i in ids]
+    rng = random.Random(seed)
+    draws = [mean(deltas[rng.randrange(len(deltas))] for _ in deltas) for _ in range(n_boot)]
+    low, high = _ci(draws, alpha)
+    return {
+        **summarize(deltas), "delta_mean": mean(deltas), "ci_low": low, "ci_high": high,
+        "confidence": 1 - alpha, "bootstrap_unit": "task_id", "n_boot": n_boot,
+    }
+
+
+def paired_cluster_bootstrap(
+    values_a: Mapping[str, float], values_b: Mapping[str, float],
+    cluster_by_task: Mapping[str, str],
+    *, n_boot: int = 2000, alpha: float = 0.05, seed: int = 42,
+) -> dict[str, Any]:
+    """Resample clusters with replacement and retain all tasks in sampled clusters."""
+    if set(values_a) != set(values_b):
+        raise ValueError("Paired cluster bootstrap richiede gli stessi task_id")
+    if not values_a:
+        raise ValueError("Nessun task appaiato")
+    missing = set(values_a) - set(cluster_by_task)
+    if missing:
+        raise ValueError(f"Cluster mancante per {len(missing)} task")
+    clusters: dict[str, list[str]] = {}
+    for task_id in sorted(values_a):
+        clusters.setdefault(str(cluster_by_task[task_id]), []).append(task_id)
+    labels = sorted(clusters)
+    if len(labels) < 2:
+        raise ValueError("Servono almeno due cluster distinti")
+    deltas = {task: float(values_b[task]) - float(values_a[task]) for task in values_a}
+    rng = random.Random(seed)
+    draws = []
+    for _ in range(n_boot):
+        sampled = [labels[rng.randrange(len(labels))] for _ in labels]
+        sampled_values = [
+            deltas[task] for label in sampled for task in clusters[label]
+        ]
+        draws.append(mean(sampled_values))
+    low, high = _ci(draws, alpha)
+    return {
+        **summarize(list(deltas.values())), "delta_mean": mean(deltas.values()),
+        "ci_low": low, "ci_high": high, "confidence": 1 - alpha,
+        "bootstrap_unit": "cluster", "n_clusters": len(labels), "n_boot": n_boot,
+    }
+
+
+def paired_crossed_cluster_bootstrap(
+    values_a: Mapping[str, float], values_b: Mapping[str, float],
+    contract_by_task: Mapping[str, str], template_by_task: Mapping[str, str],
+    *, n_boot: int = 2000, alpha: float = 0.05, seed: int = 42,
+) -> dict[str, Any]:
+    """Pigeonhole bootstrap: each task weight is contract weight × template weight."""
+    ids = set(values_a)
+    if ids != set(values_b):
+        raise ValueError("Crossed bootstrap richiede gli stessi task_id")
+    if not ids:
+        raise ValueError("Nessun task appaiato")
+    if ids - set(contract_by_task) or ids - set(template_by_task):
+        raise ValueError("Mapping contract/template incompleto")
+    contracts = sorted({str(contract_by_task[i]) for i in ids})
+    templates = sorted({str(template_by_task[i]) for i in ids})
+    deltas = {i: float(values_b[i]) - float(values_a[i]) for i in ids}
+    rng = random.Random(seed)
+    draws = []
+    for _ in range(n_boot):
+        wc = Counter(contracts[rng.randrange(len(contracts))] for _ in contracts)
+        wt = Counter(templates[rng.randrange(len(templates))] for _ in templates)
+        weighted_sum = weight_sum = 0.0
+        for task_id in ids:
+            weight = wc[str(contract_by_task[task_id])] * wt[str(template_by_task[task_id])]
+            weighted_sum += weight * deltas[task_id]
+            weight_sum += weight
+        if weight_sum:
+            draws.append(weighted_sum / weight_sum)
+    if not draws:
+        raise ValueError("Bootstrap incrociato ha prodotto solo pesi nulli")
+    low, high = _ci(draws, alpha)
+    return {
+        **summarize(list(deltas.values())), "delta_mean": mean(deltas.values()),
+        "ci_low": low, "ci_high": high, "confidence": 1 - alpha,
+        "bootstrap_unit": "crossed_contract_template_pigeonhole",
+        "n_contracts": len(contracts), "n_templates": len(templates),
+        "n_boot": len(draws),
+    }

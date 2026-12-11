@@ -356,3 +356,26 @@ end-to-end con chunking reale, valutazione e report su dataset sintetico.
 - I risultati prodotti con versioni precedenti del codice non sono
   confrontabili con le run attuali: usare solo run con lo stesso manifest e la
   stessa versione.
+
+
+## Protocollo RAG-Bench V2 (TechQA / CuAD)
+
+La branch refactor/benchmark-v2 aggiunge audit e studio separati per i due subset. I conteggi 304/152 per TechQA e 510/102/41 per CuAD sono **controlli attesi**, non risultati reali finché l'audit non viene eseguito sulla revisione fissata.
+
+    uv run ragbench-rag audit --dataset techqa --split validation
+    uv run ragbench-rag audit --dataset cuad --split validation
+    uv run ragbench-rag audit --dataset cuad --split validation --cross-split
+
+    uv run ragbench-rag study --dataset techqa --plan
+    uv run ragbench-rag study --dataset cuad --plan
+
+    uv run ragbench-rag study --dataset both --split validation \
+      --chunk-sizes 64,128,256 --min-chunks 20 \
+      --k-values 1,3,5,10,20 --context-budgets 512,1024,2048 \
+      --seed 42 --samples 0
+
+Le nuove identità SHA-256 canonicalizzano TechQA prima del campionamento e conservano le varianti GPT/Claude; le annotazioni in conflitto vengono conservate e messe fuori dalla coorte gold primaria. CuAD mantiene le coppie domanda-contratto e crea hash distinti per contenuto del contratto e domanda-template esatta. Ogni task usa il proprio corpus e la modalità global è rifiutata nello study primario.
+
+La grid chunking primaria usa recursive 64/128/256 con overlap 20%. La coorte comune applica il limite di 20 chunk per task in tutte le dimensioni. Il livello context_budget confronta contesti a budget token fisso, conservando i chunk completi e scartando il primo chunk che supera il limite e quelli successivi.
+
+**Stato:** implementazione incrementale sopra i livelli esistenti, non ancora pienamente validata come protocollo completo. Restano da completare/validare lo sweep multi-modello degli embedding, l'esecuzione delle coorti secondarie, il set completo di metriche dimensionali/statistiche cluster aggregate, la suite grafica e le prestazioni dettagliate. I test sintetici sono stati aggiunti ma non eseguiti durante questa modifica. Nessun risultato sui dataset reali viene dichiarato.

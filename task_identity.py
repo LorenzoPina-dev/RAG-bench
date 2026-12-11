@@ -1,0 +1,225 @@
+"""Stable task identities and deterministic duplicate reconciliation."""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import math
+import unicodedata
+from collections import defaultdict
+from typing import Any, Iterable, Mapping
+
+
+ANNOTATION_FIELDS = (
+    "documents_sentences",
+    "all_relevant_sentence_keys",
+    "all_utilized_sentence_keys",
+    "annotating_model_name",
+    "relevance_score",
+    "utilization_score",
+    "completeness_score",
+    "adherence_score",
+    "unsupported_response_sentence_keys",
+    "sentence_support_information",
+    "overall_supported_explanation",
+    "relevance_explanation",
+)
+
+
+def _jsonable(value: Any) -> Any:
+    """Convert Arrow/numpy-like values and nested containers to JSON values."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if hasattr(value, "as_py"):
+        return _jsonable(value.as_py())
+    if isinstance(value, Mapping):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def normalize_text(value: Any) -> str:
+    """Unicode NFKC, typographic normalization, whitespace and case folding."""
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = (
+        text.replace("\u2018", "'")
+        .replace("\u2019", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2013", "-")
+        .replace("\u2014", "-")
+        .replace("\u2212", "-")
+    )
+    return " ".join(text.split()).casefold()
+
+
+def normalize_documents(value: Any) -> list[str]:
+    if value is None:
+        return []
+    docs = [value] if isinstance(value, str) else list(value)
+    return [normalize_text(doc) for doc in docs if doc is not None and str(doc).strip()]
+
+
+def canonical_json(value: Any) -> str:
+    return json.dumps(_jsonable(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def stable_hash(value: Any, *, namespace: str) -> str:
+    payload = f"{namespace}\0{canonical_json(value)}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def task_identity(
+    record: Mapping[str, Any], *, dataset: str, split: str
+) -> dict[str, str | None]:
+    """Build deterministic IDs; split is metadata, not part of task identity."""
+    question = normalize_text(record.get("question"))
+    documents = sorted(normalize_documents(record.get("documents")))
+    dataset_key = str(dataset).strip().lower()
+
+    if dataset_key == "cuad":
+        contract_id = stable_hash(
+            {"dataset": dataset_key, "documents": documents},
+            namespace="ragbench.contract.v1",
+        )
+        template_id = stable_hash(
+            {"dataset": dataset_key, "question": question},
+            namespace="ragbench.question-template.v1",
+        )
+        task_id = stable_hash(
+            {
+                "dataset": dataset_key,
+                "contract_id": contract_id,
+                "question_template_id": template_id,
+                "question": question,
+            },
+            namespace="ragbench.task.cuad.v1",
+        )
+    else:
+        contract_id = None
+        template_id = None
+        task_id = stable_hash(
+            {"dataset": dataset_key, "question": question, "documents": documents},
+            namespace="ragbench.task.question-corpus.v1",
+        )
+
+    return {
+        "task_id": task_id,
+        "contract_id": contract_id,
+        "question_template_id": template_id,
+        "dataset": dataset_key,
+        "split": str(split).strip().lower(),
+    }
+
+
+def annotation_payload(record: Mapping[str, Any]) -> dict[str, Any]:
+    return {field: _jsonable(record.get(field)) for field in ANNOTATION_FIELDS}
+
+
+def _sentence_key_set(value: Any) -> set[str]:
+    keys: set[str] = set()
+    for document_sentences in value or []:
+        for item in document_sentences or []:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                key, sentence = item[0], item[1]
+                if key is not None and str(sentence or "").strip():
+                    keys.add(str(key))
+    return keys
+
+
+def canonicalize_task_records(
+    records: Iterable[Mapping[str, Any]], *, dataset: str, split: str
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Group retrieval duplicates while preserving every annotation/response variant.
+
+    A conflicting group becomes one retrieval task marked non-evaluable; no
+    arbitrary annotation is selected and no gold annotations are unioned.
+    """
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    identities: dict[str, dict[str, str | None]] = {}
+    raw_count = 0
+
+    for raw in records:
+        record = _jsonable(dict(raw))
+        identity = task_identity(record, dataset=dataset, split=split)
+        task_id = str(identity["task_id"])
+        groups[task_id].append(record)
+        identities[task_id] = identity
+        raw_count += 1
+
+    canonical: list[dict[str, Any]] = []
+    conflicts: list[dict[str, Any]] = []
+    for task_id, variants in groups.items():
+        base = copy.deepcopy(variants[0])
+        payloads = [annotation_payload(row) for row in variants]
+        signatures = [
+            stable_hash(p, namespace="ragbench.annotations.v1") for p in payloads
+        ]
+        conflict = len(set(signatures)) > 1
+        conflict_fields = []
+        if conflict:
+            conflict_fields = [
+                field for field in ANNOTATION_FIELDS
+                if len({canonical_json(p[field]) for p in payloads}) > 1
+            ]
+
+        response_variants = [
+            {
+                "source_record_id": row.get("id"),
+                "generation_model_name": row.get("generation_model_name"),
+                "response": row.get("response"),
+            }
+            for row in variants
+        ]
+        identity = identities[task_id]
+        task_metadata = {
+            **identity,
+            "task_id": task_id,
+            "source_record_ids": [row.get("id") for row in variants],
+            "raw_variant_count": len(variants),
+            "response_variants": response_variants,
+            "annotation_conflict": conflict,
+            "annotation_conflict_fields": conflict_fields,
+            "annotation_variants": [
+                {"source_record_id": row.get("id"), "signature": signature, "payload": payload}
+                for row, signature, payload in zip(variants, signatures, payloads)
+            ],
+        }
+        base["_ragbench_task"] = task_metadata
+        base["task_id"] = task_id
+        if identity["contract_id"] is not None:
+            base["contract_id"] = identity["contract_id"]
+        if identity["question_template_id"] is not None:
+            base["question_template_id"] = identity["question_template_id"]
+
+        if conflict:
+            # There is no defensible single gold target. Preserve all versions
+            # in metadata and make the canonical record explicitly non-evaluable.
+            base["all_relevant_sentence_keys"] = []
+            base["all_utilized_sentence_keys"] = []
+            sentence_variants = {canonical_json(p["documents_sentences"]) for p in payloads}
+            if len(sentence_variants) > 1:
+                base["documents_sentences"] = []
+            conflicts.append(
+                {
+                    "task_id": task_id,
+                    "source_record_ids": task_metadata["source_record_ids"],
+                    "conflicting_fields": conflict_fields,
+                    "annotation_signatures": sorted(set(signatures)),
+                }
+            )
+
+        canonical.append(base)
+
+    return canonical, {
+        "raw_rows": raw_count,
+        "unique_tasks": len(canonical),
+        "duplicate_rows": raw_count - len(canonical),
+        "conflicting_annotation_tasks": len(conflicts),
+        "conflicts": conflicts,
+    }

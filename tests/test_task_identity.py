@@ -1,0 +1,79 @@
+from task_identity import canonicalize_task_records, task_identity
+
+
+def techqa_record(record_id, response, gold=("0a",), question="Q?", docs=None):
+    return {
+        "id": record_id,
+        "question": question,
+        "documents": docs or ["Contract text."],
+        "response": response,
+        "generation_model_name": "GPT" if record_id == "1" else "Claude",
+        "documents_sentences": [[["0a", "Sentence A."], ["0b", "Sentence B."]]],
+        "all_relevant_sentence_keys": list(gold),
+        "all_utilized_sentence_keys": list(gold),
+    }
+
+
+def cuad_record(record_id, question, docs):
+    return {
+        "id": record_id, "question": question, "documents": [docs],
+        "response": "Generated",
+        "documents_sentences": [[["0a", "Clause text."]]],
+        "all_relevant_sentence_keys": ["0a"], "all_utilized_sentence_keys": ["0a"],
+    }
+
+
+def test_techqa_duplicate_variants_collapse_but_responses_are_retained():
+    rows = [techqa_record("1", "GPT answer"), techqa_record("2", "Claude answer")]
+    canonical, summary = canonicalize_task_records(rows, dataset="techqa", split="validation")
+    assert len(canonical) == 1
+    assert summary["raw_rows"] == 2 and summary["unique_tasks"] == 1
+    variants = canonical[0]["_ragbench_task"]["response_variants"]
+    assert {x["response"] for x in variants} == {"GPT answer", "Claude answer"}
+    assert canonical[0]["_ragbench_task"]["annotation_conflict"] is False
+    assert len(canonical[0]["all_relevant_sentence_keys"]) == 1
+
+
+def test_techqa_conflicting_gold_is_preserved_and_not_selected():
+    rows = [techqa_record("1", "GPT answer", gold=("0a",)), techqa_record("2", "Claude answer", gold=("0b",))]
+    canonical, summary = canonicalize_task_records(rows, dataset="techqa", split="validation")
+    assert len(canonical) == 1 and summary["conflicting_annotation_tasks"] == 1
+    task = canonical[0]["_ragbench_task"]
+    assert task["annotation_conflict"] is True
+    assert "all_relevant_sentence_keys" in task["annotation_conflict_fields"]
+    assert canonical[0]["all_relevant_sentence_keys"] == []
+    assert len(task["annotation_variants"]) == 2
+
+
+def test_different_techqa_corpus_is_not_deduplicated():
+    rows = [techqa_record("1", "A"), techqa_record("2", "B", docs=["Other corpus."])]
+    canonical, _ = canonicalize_task_records(rows, dataset="techqa", split="validation")
+    assert len(canonical) == 2
+
+
+def test_cuad_same_question_different_contracts_are_distinct():
+    rows = [cuad_record("1", "What is the governing law?", "Contract A"), cuad_record("2", "What is the governing law?", "Contract B")]
+    canonical, _ = canonicalize_task_records(rows, dataset="cuad", split="validation")
+    assert len(canonical) == 2
+    assert canonical[0]["contract_id"] != canonical[1]["contract_id"]
+
+
+def test_cuad_different_questions_same_contract_are_distinct_and_share_contract():
+    rows = [cuad_record("1", "What is the governing law?", "Contract A"), cuad_record("2", "What is the effective date?", "Contract A")]
+    canonical, _ = canonicalize_task_records(rows, dataset="cuad", split="validation")
+    assert len(canonical) == 2
+    assert canonical[0]["contract_id"] == canonical[1]["contract_id"]
+    assert canonical[0]["task_id"] != canonical[1]["task_id"]
+
+
+def test_cuad_template_identity_uses_exact_question_not_semantic_similarity():
+    a = task_identity({"question": "What is the effective date?", "documents": ["A"]}, dataset="cuad", split="validation")
+    b = task_identity({"question": "When does this agreement become effective?", "documents": ["A"]}, dataset="cuad", split="validation")
+    assert a["question_template_id"] != b["question_template_id"]
+
+
+def test_cuad_task_and_contract_hashes_are_stable():
+    row = cuad_record("1", "What is the governing law?", "Contract A")
+    a = task_identity(row, dataset="cuad", split="validation")
+    b = task_identity(dict(reversed(list(row.items()))), dataset="cuad", split="validation")
+    assert a == b
