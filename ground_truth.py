@@ -64,6 +64,8 @@ class SentenceRecord:
     sentence_text: str
     original_position: int
     metadata: Dict[str, Any] = field(default_factory=dict)
+    source_start: Optional[int] = None
+    source_end: Optional[int] = None
 
     @property
     def normalized_text(self) -> str:
@@ -120,6 +122,7 @@ class AlignmentResult:
     sentence_coverage_by_id: Dict[str, float] = field(
         default_factory=dict
     )
+    ambiguous_gold_sentence_ids: List[str] = field(default_factory=list)
 
     @property
     def gold_sentence_coverage(self) -> Optional[float]:
@@ -173,17 +176,24 @@ class AlignmentResult:
                 out.append(chunk.chunk_id)
         return out
 
-    def sentence_ranking(self, ranked_chunk_ids: Sequence[str]) -> List[str]:
-        """Converte un ranking di chunk in un ranking di frasi (strict)."""
-        return ranking_frasi_da_chunk(
-            ranked_chunk_ids, {c.chunk_id: c.sentence_ids for c in self.chunks}
+    def sentence_ranking_groups_strict(self, ranked_chunk_ids: Sequence[str]) -> List[List[str]]:
+        mapping = {c.chunk_id: c.sentence_ids for c in self.chunks}
+        return ranking_gruppi_frasi_da_chunk(
+            ranked_chunk_ids, mapping, self.sentence_records
         )
+
+    def sentence_ranking(self, ranked_chunk_ids: Sequence[str]) -> List[str]:
+        return [
+            sentence_id
+            for group in self.sentence_ranking_groups_strict(ranked_chunk_ids)
+            for sentence_id in group
+        ]
 
     def sentence_ranking_strict(self, ranked_chunk_ids: Sequence[str]) -> List[str]:
         return self.sentence_ranking(ranked_chunk_ids)
 
-    def sentence_ranking_inclusive(self, ranked_chunk_ids: Sequence[str]) -> List[str]:
-        """Ranking di frasi includendo match full/partial e overlap significativo."""
+    def sentence_ranking_groups_inclusive(self, ranked_chunk_ids: Sequence[str]) -> List[List[str]]:
+        """Sentence candidates grouped by the first chunk rank that contains them."""
         mapping: Dict[str, List[str]] = {}
         for chunk in self.chunks:
             ids = []
@@ -193,9 +203,17 @@ class AlignmentResult:
                 matched = int(match.get("matched_tokens") or 0)
                 if status in ("full", "partial") or (matched >= 3 and cov >= 0.25):
                     ids.append(sid)
-            ids = sorted(ids, key=lambda sid: _posizione_sentence(self.sentence_records, sid))
             mapping[chunk.chunk_id] = ids
-        return ranking_frasi_da_chunk(ranked_chunk_ids, mapping)
+        return ranking_gruppi_frasi_da_chunk(
+            ranked_chunk_ids, mapping, self.sentence_records
+        )
+
+    def sentence_ranking_inclusive(self, ranked_chunk_ids: Sequence[str]) -> List[str]:
+        return [
+            sentence_id
+            for group in self.sentence_ranking_groups_inclusive(ranked_chunk_ids)
+            for sentence_id in group
+        ]
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -203,6 +221,7 @@ class AlignmentResult:
             "evaluable": self.evaluable,
             "reason": self.reason,
             "gold_sentence_ids": list(self.gold_sentence_ids),
+            "ambiguous_gold_sentence_ids": list(self.ambiguous_gold_sentence_ids),
             "utilized_sentence_ids": list(self.utilized_sentence_ids),
             "gold_sentence_coverage": self.gold_sentence_coverage,
             "unmapped_gold_sentence_ids": list(self.unmapped_gold_sentence_ids),
@@ -216,6 +235,8 @@ class AlignmentResult:
                     "question_id": s.question_id,
                     "sentence_text": s.sentence_text,
                     "original_position": s.original_position,
+                    "source_start": s.source_start,
+                    "source_end": s.source_end,
                 }
                 for s in self.sentence_records
             ],
@@ -327,24 +348,46 @@ def abbina_frase_a_chunk(
     }
 
 
+def ranking_gruppi_frasi_da_chunk(
+    ranked_chunk_ids: Sequence[str],
+    chunk_sentences: Dict[str, List[str]],
+    sentence_records: Optional[Sequence[SentenceRecord]] = None,
+) -> List[List[str]]:
+    """Return unique sentence groups; sentences in one chunk are tied.
+
+    Every sentence inherits the first retrieved chunk rank that contains it.
+    Within a tied group the original sentence order is retained for stable
+    serialization only; metrics must evaluate the group without imposing that
+    order as a relevance ranking.
+    """
+    positions = {
+        record.sentence_id: record.original_position
+        for record in (sentence_records or [])
+    }
+    seen: set[str] = set()
+    groups: List[List[str]] = []
+    for chunk_id in ranked_chunk_ids:
+        group = []
+        for sentence_id in chunk_sentences.get(chunk_id, []):
+            if sentence_id and sentence_id not in seen:
+                seen.add(sentence_id)
+                group.append(sentence_id)
+        if group:
+            group.sort(key=lambda sid: positions.get(sid, 10**9))
+            groups.append(group)
+    return groups
+
+
 def ranking_frasi_da_chunk(
     ranked_chunk_ids: Sequence[str],
     chunk_sentences: Dict[str, List[str]],
 ) -> List[str]:
-    """Converte il ranking dei chunk in ranking di frasi senza duplicati.
-
-    Strategia documentata: la frase eredita il **miglior rank** (più piccolo)
-    tra i chunk che la contengono; se compare in più chunk viene contata una
-    sola volta.
-    """
-    viste: set[str] = set()
-    out: List[str] = []
-    for chunk_id in ranked_chunk_ids:
-        for sentence_id in chunk_sentences.get(chunk_id, []):
-            if sentence_id not in viste:
-                viste.add(sentence_id)
-                out.append(sentence_id)
-    return out
+    """Compatibility flattening of the tie-aware sentence ranking."""
+    return [
+        sentence_id
+        for group in ranking_gruppi_frasi_da_chunk(ranked_chunk_ids, chunk_sentences)
+        for sentence_id in group
+    ]
 
 
 # ============================================================
@@ -381,8 +424,8 @@ class GroundTruthAlignmentEngine:
         for idx, sample in enumerate(self.samples):
             qkey = _question_key(sample, idx)
             sentences = self._estrai_sentenze(sample, qkey)
-            gold = [str(k) for k in (_campo(sample, "all_relevant_sentence_keys", []) or [])]
-            util = [str(k) for k in (_campo(sample, "all_utilized_sentence_keys", []) or [])]
+            gold = list(dict.fromkeys(str(k) for k in (_campo(sample, "all_relevant_sentence_keys", []) or []) if k not in (None, "")))
+            util = list(dict.fromkeys(str(k) for k in (_campo(sample, "all_utilized_sentence_keys", []) or []) if k not in (None, "")))
             self.sentences_by_index[idx] = sentences
             self.gold_by_index[idx] = gold
             self.utilized_by_index[idx] = util
@@ -394,8 +437,15 @@ class GroundTruthAlignmentEngine:
     def _estrai_sentenze(sample: Any, qkey: str) -> List[SentenceRecord]:
         out: List[SentenceRecord] = []
         documents_sentences = _campo(sample, "documents_sentences", []) or []
+        source_documents = _campo(sample, "documents", []) or []
         for doc_idx, doc_sentences in enumerate(documents_sentences):
             doc_sentences = doc_sentences or []
+            source_text = (
+                str(source_documents[doc_idx])
+                if doc_idx < len(source_documents) and source_documents[doc_idx] is not None
+                else ""
+            )
+            cursor = 0
             for posizione, item in enumerate(doc_sentences):
                 if not isinstance(item, (list, tuple)) or len(item) < 2:
                     continue
@@ -403,6 +453,12 @@ class GroundTruthAlignmentEngine:
                 if not isinstance(text, str) or not text.strip():
                     continue
                 sentence_id = str(key) if key not in (None, "") else f"{doc_idx}_{posizione}"
+                start = source_text.find(text, cursor) if source_text else -1
+                if start >= 0:
+                    end = start + len(text)
+                    cursor = end
+                else:
+                    start = end = None
                 out.append(
                     SentenceRecord(
                         sentence_id=sentence_id,
@@ -412,6 +468,8 @@ class GroundTruthAlignmentEngine:
                         sentence_text=text,
                         original_position=posizione,
                         metadata={"source": "documents_sentences"},
+                        source_start=start,
+                        source_end=end,
                     )
                 )
         return out
@@ -547,6 +605,11 @@ class GroundTruthAlignmentEngine:
             )
             sentence_coverage_by_id[sid] = coverage
 
+        from collections import Counter
+        sentence_id_counts = Counter(sentence.sentence_id for sentence in sentence_records)
+        ambiguous_gold = sorted(
+            sid for sid in gold if sentence_id_counts.get(sid, 0) > 1
+        )
         unmapped_gold = [
             sid
             for sid in gold
@@ -558,6 +621,7 @@ class GroundTruthAlignmentEngine:
         evaluable = (
             bool(gold)
             and bool(sentence_records)
+            and not ambiguous_gold
             and any(
                 sentence_coverage_by_id.get(sid, 0.0) > 0.0
                 for sid in gold
@@ -568,6 +632,8 @@ class GroundTruthAlignmentEngine:
             reason = "no_original_sentences"
         elif not gold:
             reason = "no_relevant_sentence_annotations"
+        elif ambiguous_gold:
+            reason = "ambiguous_duplicate_gold_sentence_ids"
         elif not any(c.sentence_ids for c in chunk_records):
             reason = "no_chunk_contains_a_relevant_sentence"
         return AlignmentResult(
@@ -583,6 +649,7 @@ class GroundTruthAlignmentEngine:
             evaluable=evaluable,
             reason=reason,
             sentence_coverage_by_id=sentence_coverage_by_id,
+            ambiguous_gold_sentence_ids=ambiguous_gold,
         )
 
 
