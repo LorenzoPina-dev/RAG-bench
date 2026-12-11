@@ -371,6 +371,7 @@ def cmd_study(args) -> int:
     from chunking import crea_splitter
     from livelli import esegui_esperimento
     from livelli.base import SUBSET_PROFILES
+    from report import genera_report_fase
 
     config.RAGBENCH_SPLIT = args.split
     config.RANDOM_SEED = args.seed
@@ -513,6 +514,17 @@ def cmd_study(args) -> int:
                 solo_config=args.only_config,
             )
             print(f"{phase}: {len(results)} configurazioni elaborate.")
+            if results:
+                phase_report = genera_report_fase(
+                    results,
+                    fase=phase,
+                    dataset=dataset_name,
+                    split=args.split,
+                )
+                print(
+                    "Report fase salvato: "
+                    f"{phase_report['files']['configuration_comparison']}"
+                )
 
     print("\nStudy completato per tutte le fasi richieste.")
     return 0
