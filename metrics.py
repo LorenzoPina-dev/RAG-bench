@@ -87,7 +87,10 @@ class MetricheRetrieval:
         }
 
 
-NOMI_METRICHE = ("precision", "recall", "mrr", "ndcg", "map", "hit_rate")
+NOMI_METRICHE = (
+    "precision", "recall", "mrr", "reciprocal_rank", "ndcg", "dcg",
+    "map", "hit_rate", "relevant_count_at_k", "first_relevant_rank",
+)
 
 
 def _vuote(reason: Optional[str]) -> Dict[str, Optional[float]]:
@@ -309,7 +312,7 @@ def calcola_con_ir_measures(
         misure = [
             Precision @ k,
             Recall @ k,
-            RR,
+            RR @ k,
             nDCG @ k,
             AP @ k,
             HitRate @ k,
