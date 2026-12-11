@@ -193,3 +193,28 @@ def test_resume_trova_la_run_completata(tmp_path, monkeypatch):
         store.cerca_completata("integration_resume", store.hash_config(config_dict))
         == primo["run_id"]
     )
+
+
+
+def test_retrieval_only_does_not_score_a_non_generated_answer(monkeypatch):
+    samples = _samples()
+    nodes = _chunk(samples)
+    cfg = ConfigEsperimento(
+        nome="retrieval_only_generation_metrics",
+        top_k=3,
+        candidate_k=3,
+        retrieval_only=True,
+    )
+    result = valuta_su_dataset(
+        FakePipeline(nodes, samples, cfg),
+        samples,
+        esperimento="retrieval_only_generation_metrics",
+        salva=False,
+        esegui_ragas=False,
+    )
+    for detail in result["dettagli"]:
+        generation = detail["generation_metrics"]
+        assert generation["generation_executed"] is False
+        assert generation["exact_match"] is None
+        assert generation["token_f1"] is None
+        assert generation["generation_metrics_reason"] == "generation_disabled"
