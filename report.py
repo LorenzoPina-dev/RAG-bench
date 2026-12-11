@@ -954,6 +954,14 @@ def genera_report_fase(
             plt.close(fig)
             plot_paths.append(str(path))
 
+    tradeoff_paths = _plot_tradeoffs(
+        comparison,
+        report_dir,
+        latency_column=latency_column,
+        latency_label=latency_label,
+    )
+    plot_paths.extend(tradeoff_paths)
+
     payload = {
         "phase": fase,
         "dataset": dataset,
