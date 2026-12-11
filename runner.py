@@ -174,6 +174,10 @@ class PipelineRAG:
             idx: str(sample.sample_id)
             for idx, sample in enumerate(self.samples)
         }
+        self._task_ids = {
+            idx: str(getattr(sample, "task_id", "") or "")
+            for idx, sample in enumerate(self.samples)
+        }
         self._alignments: Dict[int, Any] = dict(
             getattr(indice, "alignments", None) or {}
         )
@@ -336,6 +340,25 @@ class PipelineRAG:
     def _nodi_domanda(self, question_id: int) -> List[Any]:
         return self._nodi_per_domanda.get(question_id, [])
 
+    def _verifica_isolamento_task(self, nodes: List[Any], question_id: int) -> None:
+        """Fail closed if any candidate/result belongs to another task."""
+        expected_task = self._task_ids.get(question_id)
+        for node_with_score in nodes:
+            node = getattr(node_with_score, "node", node_with_score)
+            metadata = getattr(node, "metadata", {}) or {}
+            actual_question = metadata.get("question_id")
+            if actual_question is not None and int(actual_question) != question_id:
+                raise RuntimeError(
+                    "Retrieval contamination: candidate has question_id="
+                    f"{actual_question}, expected={question_id}"
+                )
+            actual_task = metadata.get("task_id")
+            if expected_task and actual_task and str(actual_task) != expected_task:
+                raise RuntimeError(
+                    "Retrieval contamination: candidate task_id does not match "
+                    f"the active task ({expected_task})."
+                )
+
     def _retriever_per_domanda(self, question_id: int):
         chiave = self.cfg.retrieval, question_id, self.cfg.pool_size
         if chiave in self._retrievers:
@@ -490,7 +513,9 @@ class PipelineRAG:
             timings["retrieval_s"] = time.perf_counter() - t0
             # Pool identico per baseline e reranker.
             candidati = list(candidati)[: self.cfg.pool_size]
-            self._registra(
+        if qid is not None and self.cfg.retrieval_mode in ("controlled", "per_question"):
+            self._verifica_isolamento_task(candidati, qid)
+        self._registra(
                 "retrieval",
                 sid,
                 qid,
@@ -532,6 +557,9 @@ class PipelineRAG:
         else:
             timings["rerank_s"] = None
             riuso = True
+
+        if qid is not None and self.cfg.retrieval_mode in ("controlled", "per_question"):
+            self._verifica_isolamento_task(selezionati, qid)
 
         if self.cfg.retrieval_only or self.synthesizer is None:
             answer = ""
@@ -726,9 +754,16 @@ def valuta_su_dataset(
         except Exception:
             token_retrieved.append(0)
 
+        task_metadata = sample.metadata.get("task", {}) if sample.metadata else {}
         dettagli.append({
             "question_id": idx,
             "sample_id": sample.sample_id,
+            "task_id": str(getattr(sample, "task_id", "") or ""),
+            "contract_id": getattr(sample, "contract_id", None),
+            "question_template_id": getattr(sample, "question_template_id", None),
+            "source_record_ids": task_metadata.get("source_record_ids", [sample.sample_id]),
+            "response_variants": task_metadata.get("response_variants", []),
+            "annotation_conflict": bool(task_metadata.get("annotation_conflict", False)),
             "n_chunks_question": chunk_per_domanda.get(idx, 0),
             "question": question,
             "original_generated_response":
@@ -815,6 +850,10 @@ def valuta_su_dataset(
         "candidate_pool": cfg.pool_size,
         "retrieval_mode": cfg.retrieval_mode,
         "num_campioni": len(samples),
+        "task_ids": [str(getattr(sample, "task_id", "") or "") for sample in samples],
+        "cohort_hash": __import__("hashlib").sha256(
+            "\n".join(sorted(str(getattr(sample, "task_id", "") or "") for sample in samples)).encode("utf-8")
+        ).hexdigest(),
         "retrieval": retrieval_aggregato,
         "ragas": ragas_metrics,
         "ragas_reason": ragas_reason,
@@ -842,6 +881,11 @@ def valuta_su_dataset(
             reranker=cfg.reranker,
             config_dict=config_dict_run(cfg, dataset_subset=subset,num_samples=len(samples)),
             run_id=run_id,
+            dataset_revision=config.RAGBENCH_REVISION,
+            task_ids=[str(getattr(sample, "task_id", "") or "") for sample in samples],
+            cohort_hash=risultato["cohort_hash"],
+            contract_ids=sorted({str(sample.contract_id) for sample in samples if getattr(sample, "contract_id", None)}),
+            template_ids=sorted({str(sample.question_template_id) for sample in samples if getattr(sample, "question_template_id", None)}),
         )
         risultato["run_id"] = run_id
         risultato["manifest"] = manifest.to_dict()
