@@ -113,12 +113,25 @@ def _bootstrap_ci(
 def _valori_per_query(
     run: Dict[str, Any], livello: str, metrica: str
 ) -> Dict[str, float]:
-    out = {}
+    """Extract paired per-task metrics from IR or evidence diagnostics."""
+    out: Dict[str, float] = {}
     for riga in run["details"]:
-        blocco = (riga.get("retrieval") or {}).get(livello) or {}
-        if not blocco.get("evaluable"):
-            continue
-        valore = (blocco.get("metrics") or {}).get(metrica)
+        if livello in ("evidence", "evidence_inclusive", "evidence_strict"):
+            diagnostics = riga.get("evidence_diagnostics") or {}
+            if livello == "evidence_strict":
+                blocco = diagnostics.get("gold_evidence_strict") or {}
+            elif livello == "evidence_inclusive":
+                blocco = diagnostics.get("gold_evidence_inclusive") or {}
+            else:
+                blocco = diagnostics
+            if blocco.get("evaluable") is False:
+                continue
+            valore = blocco.get(metrica)
+        else:
+            blocco = (riga.get("retrieval") or {}).get(livello) or {}
+            if not blocco.get("evaluable"):
+                continue
+            valore = (blocco.get("metrics") or {}).get(metrica)
         if isinstance(valore, (int, float)):
             out[_id_query(riga)] = float(valore)
     return out
