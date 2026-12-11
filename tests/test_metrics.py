@@ -9,6 +9,7 @@ from ground_truth import GroundTruthAlignmentEngine
 from metrics import (
     aggrega_metriche,
     calcola_metriche_livello,
+    calcola_metriche_ranking_con_pareggi,
     deduplica_ids,
     valuta_retrieval_campione,
 )
@@ -110,12 +111,13 @@ def test_sentence_level_independent_of_chunking():
     )
     v_fine = valuta_retrieval_campione(["c1", "c2", "c3"], fine, k=3)
     v_coarse = valuta_retrieval_campione(["big1", "big2"], coarse, k=3)
-    # Segmentazioni diverse, stessa sequenza di frasi recuperate: le metriche
-    # sentence-level coincidono.
+    # The sentence recall remains comparable; sentence ranking preserves
+    # ties when multiple sentences come from the same retrieved chunk.
     assert v_fine["sentence"]["metrics"]["recall"] == 1.0
     assert v_coarse["sentence"]["metrics"]["recall"] == 1.0
-    assert v_fine["sentence"]["metrics"]["mrr"] == v_coarse["sentence"]["metrics"]["mrr"]
-    assert v_fine["sentence"]["metrics"]["ndcg"] == v_coarse["sentence"]["metrics"]["ndcg"]
+    assert v_fine["sentence"]["rank_ties"] == [["0b"], ["0c"]]
+    assert v_coarse["sentence"]["rank_ties"] == [["0b"], ["0c"]]
+    assert v_coarse["sentence"]["tie_policy"].startswith("expected_uniform")
 
 
 
@@ -146,3 +148,36 @@ def test_aggregazione_esclude_non_valutabili():
     assert agg["n_non_valutabili"] == 1
     assert agg["motivi_esclusione"]["no_gold_chunk_mapped"] == 1
     assert agg["metriche"]["recall"]["mean"] == 1.0
+
+
+
+def test_tie_aware_ranking_uses_expected_values_not_arbitrary_order():
+    result = calcola_metriche_ranking_con_pareggi(
+        [["relevant", "irrelevant"]],
+        ["relevant"],
+        1,
+        level="sentence",
+        n_available=2,
+    )
+    assert result.metrics["precision"] == pytest.approx(0.5)
+    assert result.metrics["recall"] == pytest.approx(0.5)
+    assert result.metrics["mrr"] == pytest.approx(0.5)
+    assert result.metrics["map"] == pytest.approx(0.5)
+    assert result.metrics["ndcg"] == pytest.approx(0.5)
+    assert result.metrics["hit_rate"] == pytest.approx(0.5)
+
+
+def test_tie_aware_full_group_average_precision_and_mrr():
+    result = calcola_metriche_ranking_con_pareggi(
+        [["r1", "r2"]],
+        ["r1", "r2"],
+        2,
+        level="sentence",
+        n_available=2,
+    )
+    assert result.metrics["precision"] == pytest.approx(1.0)
+    assert result.metrics["recall"] == pytest.approx(1.0)
+    assert result.metrics["mrr"] == pytest.approx(0.75)
+    assert result.metrics["map"] == pytest.approx(1.0)
+    assert result.metrics["ndcg"] == pytest.approx(1.0)
+    assert result.metrics["hit_rate"] == pytest.approx(1.0)
