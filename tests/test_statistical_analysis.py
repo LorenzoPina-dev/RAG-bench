@@ -39,3 +39,25 @@ def test_summarize_percentiles_and_empty_values():
     assert result["median"] == pytest.approx(2.5)
     assert result["p25"] == pytest.approx(1.75)
     assert summarize([])["n"] == 0
+
+
+
+def test_cluster_bootstrap_equal_weights_contracts_not_task_counts():
+    # Contract A has one question with delta 0; contract B has three questions
+    # with delta 2. Task-weighted mean is 1.5, contract macro is 1.0.
+    a = {"a1": 0.0, "b1": 0.0, "b2": 0.0, "b3": 0.0}
+    b = {"a1": 0.0, "b1": 2.0, "b2": 2.0, "b3": 2.0}
+    clusters = {"a1": "contract-a", "b1": "contract-b", "b2": "contract-b", "b3": "contract-b"}
+    result = paired_cluster_bootstrap(a, b, clusters, n_boot=500, seed=7)
+    assert result["delta_mean"] == pytest.approx(1.0)
+    assert result["task_weighted_delta_mean"] == pytest.approx(1.5)
+    assert result["bootstrap_estimand"] == "equal_weighted_mean_of_cluster_task_means"
+
+
+def test_bootstrap_rejects_nonfinite_values_and_invalid_parameters():
+    with pytest.raises(ValueError, match="non finiti"):
+        paired_bootstrap({"a": 0.0}, {"a": float("nan")})
+    with pytest.raises(ValueError, match="alpha"):
+        paired_bootstrap({"a": 0.0}, {"a": 1.0}, alpha=1.0)
+    with pytest.raises(ValueError, match="n_boot"):
+        paired_bootstrap({"a": 0.0}, {"a": 1.0}, n_boot=0)
