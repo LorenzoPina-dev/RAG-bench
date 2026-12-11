@@ -1475,6 +1475,7 @@ def valuta_su_dataset(
             esito.answer,
             reference,
             structured_output=(cfg.prompting == "structured"),
+            generation_enabled=not cfg.retrieval_only,
         )
         generation_diagnostics_all.append(generation_diagnostics)
 
