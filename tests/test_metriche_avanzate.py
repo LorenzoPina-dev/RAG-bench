@@ -87,6 +87,8 @@ def test_embedding_invalid_zero_and_gold_pair_margin():
     ]
     alignment = SimpleNamespace(
         gold_sentence_ids=["g"],
+        evaluable=True,
+        ambiguous_gold_sentence_ids=[],
         chunks=[
             SimpleNamespace(chunk_id="a", sentence_matches={"g": {"status": "full"}}),
             SimpleNamespace(chunk_id="b", sentence_matches={"g": {"status": "full"}}),
@@ -112,6 +114,8 @@ def test_embedding_pair_sampling_is_uniform_reproducible_and_bounded():
     vectors = [[float(i % 7 + 1), float(i % 11 + 1)] for i in range(500)]
     alignment = SimpleNamespace(
         gold_sentence_ids=[],
+        evaluable=True,
+        ambiguous_gold_sentence_ids=[],
         chunks=[
             SimpleNamespace(chunk_id=f"c{i}", sentence_matches={})
             for i in range(500)
@@ -202,3 +206,34 @@ def test_generation_rejects_tokenless_reference_as_not_evaluable():
     assert metrics["token_f1"] is None
     assert metrics["exact_match"] is None
     assert metrics["generation_metrics_reason"] == "verified_reference_has_no_word_tokens"
+
+
+
+def test_embedding_margin_is_not_computed_without_evaluable_gold():
+    vectors = [[1.0, 0.0], [0.0, 1.0]]
+    nodes = [{"metadata": {"chunk_id": "a"}}, {"metadata": {"chunk_id": "b"}}]
+    metrics = calcola_metriche_embedding(vectors, n_input_texts=2, nodes=nodes)
+    assert metrics["positive_negative_margin"] is None
+    assert metrics["n_positive_pairs"] is None
+    assert metrics["n_negative_pairs"] is None
+    assert metrics["positive_negative_margin_reason"] == "ground_truth_alignment_not_available"
+
+
+def test_embedding_margin_rejects_ambiguous_gold_alignment():
+    vectors = [[1.0, 0.0], [0.9, 0.1]]
+    nodes = [{"metadata": {"chunk_id": "a"}}, {"metadata": {"chunk_id": "b"}}]
+    alignment = SimpleNamespace(
+        gold_sentence_ids=["g"],
+        evaluable=False,
+        ambiguous_gold_sentence_ids=["g"],
+        chunks=[
+            SimpleNamespace(chunk_id="a", sentence_matches={"g": {"status": "full"}}),
+            SimpleNamespace(chunk_id="b", sentence_matches={"g": {"status": "full"}}),
+        ],
+    )
+    metrics = calcola_metriche_embedding(
+        vectors, n_input_texts=2, nodes=nodes, alignment=alignment
+    )
+    assert metrics["positive_negative_margin"] is None
+    assert metrics["n_total_candidate_pairs"] is None
+    assert metrics["positive_negative_margin_reason"] == "ambiguous_gold_sentence_alignment"
