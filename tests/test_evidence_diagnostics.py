@@ -50,3 +50,50 @@ def test_partial_gold_sentence_reconstructs_across_two_retrieved_chunks():
     assert metrics["chunk_coverage_at_k"] == 1.0
     assert metrics["token_coverage_at_k"] == 1.0
     assert metrics["offset_aligned_chunk_fraction"] == 1.0
+
+
+
+def test_gold_token_gain_sums_independent_sentence_coordinate_spaces():
+    source = "alpha beta. gamma delta epsilon."
+    sample = normalizza_campione(
+        {
+            "id": "sample-two-gold",
+            "question": "Find both statements",
+            "documents": [source],
+            "documents_sentences": [[
+                ["0a", "alpha beta."],
+                ["0b", "gamma delta epsilon."],
+            ]],
+            "all_relevant_sentence_keys": ["0a", "0b"],
+            "all_utilized_sentence_keys": ["0a", "0b"],
+        },
+        dataset="techqa",
+        split="validation",
+    )
+    alignment = GroundTruthAlignmentEngine([sample]).align(
+        sample.sample_id,
+        [{
+            "chunk_id": "c1",
+            "question_id": sample.sample_id,
+            "doc_idx": 0,
+            "text": source,
+        }],
+    )
+    retrieved = [
+        RetrievedChunk(
+            document_id="source",
+            chunk_id="c1",
+            score=1.0,
+            rank=1,
+            metadata={
+                "doc_idx": 0,
+                "start_offset": 0,
+                "end_offset": len(source),
+            },
+            text=source,
+        )
+    ]
+
+    metrics = diagnostiche_evidenza(alignment, retrieved, [source])
+    assert metrics["gold_token_gain_dcg"] == 5.0
+    assert metrics["gold_token_gain_ndcg"] == 1.0
