@@ -531,12 +531,26 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
     ]
     if phase == "chunking":
         return [
+            ("chunking.gold.gold_alignment_success_rate.mean", "Gold Alignment Success"),
             ("chunking.gold.gold_span_coverage.mean", "Gold Span Coverage"),
+            ("chunking.gold.gold_sentence_average_coverage.mean", "Average Gold Sentence Coverage"),
             ("chunking.gold.gold_span_integrity.mean", "Gold Span Integrity"),
             ("chunking.gold.complete_gold_sentence_preservation.mean", "Complete Gold Preservation"),
-            ("chunking.overlap_redundancy.average_overlap_tokens.mean", "Average Overlap"),
+            ("chunking.gold.gold_boundary_break_rate.mean", "Gold Boundary Break Rate"),
+            ("chunking.gold.gold_duplicate_rate.mean", "Gold Token Duplication Rate"),
+            ("chunking.overlap_redundancy.average_overlap_tokens.mean", "Average Overlap Tokens"),
+            ("chunking.overlap_redundancy.overlap_ratio_of_chunk_tokens.mean", "Overlap Ratio"),
             ("chunking.overlap_redundancy.token_duplication_rate.mean", "Token Duplication Rate"),
+            ("chunking.overlap_redundancy.source_token_coverage.mean", "Source Token Coverage"),
+            ("chunking.overlap_redundancy.effective_corpus_size_tokens.mean", "Effective Corpus Tokens"),
+            ("chunking.dimensional.duplicate_content_rate.mean", "Duplicate Chunk Content Rate"),
+            ("chunking.dimensional.chunks_per_1000_source_tokens.mean", "Chunks / 1,000 Source Tokens"),
             ("chunking.dimensional.average_chunk_length.mean", "Average Chunk Length"),
+            ("chunking.dimensional.median_chunk_length.mean", "Median Chunk Length"),
+            ("chunking.dimensional.p90_chunk_length.mean", "P90 Chunk Length"),
+            ("chunking.dimensional.p95_chunk_length.mean", "P95 Chunk Length"),
+            ("chunking.dimensional.oversize_chunk_rate.mean", "Oversized Chunk Rate"),
+            ("chunking.dimensional.empty_chunk_rate.mean", "Empty Chunk Rate"),
         ] + common
     if phase == "embedding":
         return [
@@ -625,8 +639,14 @@ def genera_report_fase(
         "chunking.gold.gold_span_coverage.mean": "maximize",
         "chunking.gold.gold_span_integrity.mean": "maximize",
         "chunking.gold.complete_gold_sentence_preservation.mean": "maximize",
+        "chunking.gold.gold_alignment_success_rate.mean": "maximize",
+        "chunking.gold.gold_sentence_average_coverage.mean": "maximize",
+        "chunking.gold.gold_boundary_break_rate.mean": "minimize",
+        "chunking.gold.gold_duplicate_rate.mean": "minimize",
         "chunking.overlap_redundancy.average_overlap_tokens.mean": "minimize",
+        "chunking.overlap_redundancy.overlap_ratio_of_chunk_tokens.mean": "minimize",
         "chunking.overlap_redundancy.token_duplication_rate.mean": "minimize",
+        "chunking.dimensional.duplicate_content_rate.mean": "minimize",
         "embedding.invalid_vector_rate.mean": "minimize",
         "embedding.zero_vector_rate.mean": "minimize",
         "embedding.positive_negative_margin.mean": "maximize",
