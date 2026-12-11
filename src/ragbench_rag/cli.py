@@ -150,7 +150,11 @@ def cmd_report(args) -> int:
 
 def cmd_audit(args) -> int:
     import config
-    from dataset_audit import audit_huggingface_dataset, write_audit_report
+    from dataset_audit import (
+        audit_cross_split_overlap,
+        audit_huggingface_dataset,
+        write_audit_report,
+    )
 
     config.RAGBENCH_DATASET_ID = args.dataset_id or config.RAGBENCH_DATASET_ID
     config.RAGBENCH_REVISION = args.revision or config.RAGBENCH_REVISION
@@ -178,6 +182,23 @@ def cmd_audit(args) -> int:
         print(f"  {'OK' if passed else 'CHECK'} {name}")
     print(f"Audit salvato: {json_path}")
     print(f"Report Markdown: {md_path}")
+    if args.cross_split:
+        from datasets import load_dataset
+
+        split_records = {
+            split_name: load_dataset(
+                config.RAGBENCH_DATASET_ID,
+                args.dataset,
+                split=split_name,
+                revision=config.RAGBENCH_REVISION,
+            )
+            for split_name in ("train", "validation", "test")
+        }
+        overlap = audit_cross_split_overlap(split_records, dataset=args.dataset)
+        overlap_path = output / f"{args.dataset}_cross_split_overlap.json"
+        with overlap_path.open("x", encoding="utf-8") as handle:
+            json.dump(overlap, handle, ensure_ascii=False, indent=2)
+        print(f"Cross-split overlap: {overlap_path}")
     return 0
 
 
@@ -424,6 +445,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--split", default="validation", choices=["train", "validation", "test"])
     p_audit.add_argument("--dataset-id", default=None)
     p_audit.add_argument("--revision", default=None)
+    p_audit.add_argument(
+        "--cross-split",
+        action="store_true",
+        help="Confronta contenuti, task e contratti tra train/validation/test.",
+    )
     p_audit.set_defaults(func=cmd_audit)
 
     p_study = sub.add_parser("study", help="Orchestra lo studio scientifico RAG-Bench V2.")
