@@ -69,21 +69,24 @@ def carica_ragbench(
     seed: int = RANDOM_SEED,
     strategy: str = SAMPLING_STRATEGY,
     revision: Optional[str] = RAGBENCH_REVISION,
-    dedup_questions: bool = False,
+    dedup_questions: Optional[bool] = None,
 ) -> Dataset:
     dataset = load_dataset(dataset_id, config, split=split, revision=revision)
-    if dedup_questions:
-        # Dedup PRIMA del campionamento: altrimenti --samples N restituirebbe
-        # meno di N task distinti (TechQA ha ogni domanda due volte).
-        visti: set[str] = set()
-        indici_unici: List[int] = []
-        for idx, record in enumerate(dataset):
-            chiave = _chiave_dedup(record)
-            if chiave in visti:
-                continue
-            visti.add(chiave)
-            indici_unici.append(idx)
-        dataset = dataset.select(indici_unici)
+    # I due subset target vengono normalizzati prima del campionamento.
+    # Questo è essenziale per non contare le varianti GPT/Claude come task
+    # indipendenti e per mantenere separate le coppie domanda-contratto CuAD.
+    normalizza_task = (
+        config.lower() in {"techqa", "cuad"}
+        if dedup_questions is None
+        else bool(dedup_questions)
+    )
+    if normalizza_task:
+        from task_identity import canonicalize_task_records
+
+        records, _audit = canonicalize_task_records(
+            dataset, dataset=config, split=split
+        )
+        dataset = Dataset.from_list(records)
     indici = seleziona_indici(len(dataset), num_samples, seed=seed, strategy=strategy)
     if len(indici) != len(dataset):
         dataset = dataset.select(indici)
@@ -108,6 +111,9 @@ class DatasetSample:
     verified_reference_answer: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
     original_data: Dict[str, Any] = field(default_factory=dict)
+    task_id: str = ""
+    contract_id: Optional[str] = None
+    question_template_id: Optional[str] = None
 
     @property
     def response(self) -> str:
@@ -191,7 +197,12 @@ def _chiavi_rilevanti(record: Dict[str, Any], campo: str) -> List[str]:
     return out
 
 
-def normalizza_campione(record: Dict[str, Any], sample_id: Optional[str] = None) -> DatasetSample:
+def normalizza_campione(
+    record: Dict[str, Any],
+    sample_id: Optional[str] = None,
+    dataset: Optional[str] = None,
+    split: Optional[str] = None,
+) -> DatasetSample:
     """Converte un record RAGBench in ``DatasetSample`` senza perdere i dati.
 
     Campi mancanti o nulli diventano stringhe vuote / liste vuote, non
@@ -219,7 +230,26 @@ def normalizza_campione(record: Dict[str, Any], sample_id: Optional[str] = None)
     frasi = estrai_frasi_originali(record)
     for frase in frasi:
         frase["question_id"] = sid
+    from task_identity import task_identity
+
+    task_metadata = dict(_valore(record.get("_ragbench_task")) or {})
+    identity = task_identity(
+        record,
+        dataset=dataset or str(_valore(record.get("dataset_name")) or "ragbench"),
+        split=split or RAGBENCH_SPLIT,
+    )
+    task_id = str(task_metadata.get("task_id") or record.get("task_id") or identity["task_id"])
+    contract_id = task_metadata.get("contract_id") or record.get("contract_id") or identity["contract_id"]
+    question_template_id = (
+        task_metadata.get("question_template_id")
+        or record.get("question_template_id")
+        or identity["question_template_id"]
+    )
     metadata = {
+        "task_id": task_id,
+        "contract_id": contract_id,
+        "question_template_id": question_template_id,
+        "task": task_metadata,
         "dataset_name": _valore(record.get("dataset_name")),
         "generation_model_name":
             _valore(record.get("generation_model_name")),
@@ -263,6 +293,11 @@ def normalizza_campione(record: Dict[str, Any], sample_id: Optional[str] = None)
         utilized_sentence_ids=utilizzate,
         metadata=metadata,
         original_data=record,
+        task_id=task_id,
+        contract_id=str(contract_id) if contract_id is not None else None,
+        question_template_id=(
+            str(question_template_id) if question_template_id is not None else None
+        ),
     )
 
 
@@ -274,11 +309,11 @@ def _chiave_dedup(record: Dict[str, Any]) -> str:
     lo stesso task. CuAD invece ripete il template di domanda su contratti
     diversi, quindi la coppia (domanda, documenti) resta distinta.
     """
-    import hashlib
+    from task_identity import task_identity
 
-    domanda = str(record.get("question") or "")
-    documenti = "||".join(str(d) for d in (record.get("documents") or []))
-    return hashlib.md5(f"{domanda}||{documenti}".encode("utf-8")).hexdigest()
+    return str(
+        task_identity(record, dataset="ragbench", split="unspecified")["task_id"]
+    )
 
 
 def carica_campioni_normalizzati(
@@ -288,7 +323,8 @@ def carica_campioni_normalizzati(
     dataset_id: str = RAGBENCH_DATASET_ID,
     seed: int = RANDOM_SEED,
     strategy: str = SAMPLING_STRATEGY,
-    dedup_questions: bool = False,
+    dedup_questions: Optional[bool] = None,
+    revision: Optional[str] = RAGBENCH_REVISION,
 ) -> List[DatasetSample]:
     dataset = carica_ragbench(
         config=config,
@@ -297,12 +333,17 @@ def carica_campioni_normalizzati(
         dataset_id=dataset_id,
         seed=seed,
         strategy=strategy,
+        revision=revision,
         dedup_questions=dedup_questions,
     )
     campioni: List[DatasetSample] = []
     for idx, record in enumerate(dataset):
         sample_id = str(record.get("id") or f"{config}_{split}_{idx}")
-        campioni.append(normalizza_campione(record, sample_id=sample_id))
+        campioni.append(
+            normalizza_campione(
+                record, sample_id=sample_id, dataset=config, split=split
+            )
+        )
     return campioni
 
 
@@ -434,6 +475,13 @@ def costruisci_documenti(samples: Iterable[Any]) -> list[Document]:
                     "corpus_id": f"q{question_idx}",
                     "question_id": question_idx,
                     "sample_id": str(_campo(sample, "id", "") or ""),
+                    "task_id": str(
+                        getattr(sample, "task_id", "")
+                        or (getattr(sample, "metadata", {}) or {}).get("task_id", "")
+                        or _campo(sample, "id", "")
+                    ),
+                    "contract_id": getattr(sample, "contract_id", None),
+                    "question_template_id": getattr(sample, "question_template_id", None),
                     "doc_idx": doc_idx,
                     "num_source_docs": len(testi),
                 },
@@ -529,7 +577,9 @@ def assegna_chunk_ids(nodes: List[BaseNode]) -> List[BaseNode]:
     for node in nodes:
         question_id = int(node.metadata.get("question_id", -1))
         idx = contatori.get(question_id, 0)
-        node.metadata["chunk_id"] = f"q{question_id}_c{idx}"
+        task_id = str(node.metadata.get("task_id") or "")
+        prefix = f"task_{task_id[:20]}" if task_id else f"q{question_id}"
+        node.metadata["chunk_id"] = f"{prefix}_c{idx}"
         node.metadata.setdefault("corpus_id", f"q{question_id}")
         contatori[question_id] = idx + 1
     return nodes
