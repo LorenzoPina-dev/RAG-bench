@@ -316,25 +316,41 @@ def confronta_run(run_ids: Sequence[str]) -> List[Dict[str, Any]]:
 
 
 def _grafico_latenze(run_id: str, details: List[Dict[str, Any]], outdir: str) -> None:
-    latenze = [
-        r.get("total_latency_s") for r in details if r.get("total_latency_s") is not None
-    ]
-    if not latenze:
-        return
-    fig, ax = plt.subplots(figsize=(8, 4))
-    ax.hist(latenze, bins=min(30, max(5, len(latenze) // 2)))
-    ax.set_title(f"Latenza per query - {run_id}")
-    ax.set_xlabel("secondi")
-    ax.set_ylabel("query")
-    p50 = percentile(latenze, 50)
-    p95 = percentile(latenze, 95)
-    ax.axvline(p50, color="orange", linestyle="--", label=f"p50={p50:.2f}s")
-    ax.axvline(p95, color="red", linestyle="--", label=f"p95={p95:.2f}s")
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(os.path.join(outdir, "latency.png"), dpi=150)
-    plt.close(fig)
+    """Write independent histograms per latency scope; never mix cached/full runs."""
+    from collections import defaultdict
 
+    by_scope: Dict[str, List[float]] = defaultdict(list)
+    for row in details:
+        value = row.get("total_latency_s")
+        scope = row.get("latency_scope") or "legacy_unknown_scope"
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            by_scope[str(scope)].append(float(value))
+
+    if not by_scope:
+        return
+    for scope, latencies in sorted(by_scope.items()):
+        safe_scope = "".join(
+            char if char.isalnum() or char in "._-" else "_"
+            for char in scope
+        )
+        fig, ax = plt.subplots(figsize=(8, 4))
+        ax.hist(latencies, bins=min(30, max(5, len(latencies) // 2)))
+        ax.set_title(f"Latenza per query — {run_id} — {scope}")
+        ax.set_xlabel("secondi")
+        ax.set_ylabel("query")
+        p50 = percentile(latencies, 50)
+        p90 = percentile(latencies, 90)
+        p95 = percentile(latencies, 95)
+        if p50 is not None:
+            ax.axvline(p50, linestyle="--", label=f"p50={p50:.2f}s")
+        if p90 is not None:
+            ax.axvline(p90, linestyle=":", label=f"p90={p90:.2f}s")
+        if p95 is not None:
+            ax.axvline(p95, linestyle="-.", label=f"p95={p95:.2f}s")
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(os.path.join(outdir, f"latency_{safe_scope}.png"), dpi=150)
+        plt.close(fig)
 
 def _grafico_metriche(riepilogo: Dict[str, Any], outdir: str) -> None:
     coppie = []
