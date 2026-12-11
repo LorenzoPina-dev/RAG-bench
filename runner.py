@@ -245,6 +245,64 @@ def diagnostiche_evidenza(
     }
 
 
+
+def seleziona_con_budget_contesto(
+    nodi: List[Any],
+    budget_tokens: Optional[int],
+    token_counter=None,
+) -> tuple[List[Any], Optional[Dict[str, Any]]]:
+    """Apply a deterministic rank-prefix context budget without truncation.
+
+    The first chunk that would exceed the budget and every lower-ranked chunk
+    are dropped. Token count is measured on the joined context, including the
+    two-newline separators used by the context assembly. The source chunks are
+    never edited.
+    """
+    if budget_tokens is None:
+        return list(nodi), None
+    if budget_tokens < 1:
+        raise ValueError("context_budget_tokens deve essere >= 1")
+
+    if token_counter is None:
+        from chunking import conta_token
+        token_counter = conta_token
+
+    selected = []
+    dropped = []
+    selected_texts = []
+    for node_with_score in nodi:
+        node = getattr(node_with_score, "node", node_with_score)
+        chunk_text = node.get_content()
+        candidate_texts = [*selected_texts, chunk_text]
+        candidate_context = "\n\n".join(candidate_texts)
+        candidate_tokens = int(token_counter(candidate_context))
+        chunk_id = str((getattr(node, "metadata", {}) or {}).get("chunk_id") or "")
+        if candidate_tokens > budget_tokens:
+            dropped = [
+                str((getattr(getattr(item, "node", item), "metadata", {}) or {}).get("chunk_id") or "")
+                for item in nodi[len(selected):]
+            ]
+            break
+        selected.append(node_with_score)
+        selected_texts.append(chunk_text)
+
+    used_tokens = int(token_counter("\n\n".join(selected_texts))) if selected_texts else 0
+    report = {
+        "budget_tokens": int(budget_tokens),
+        "used_tokens": used_tokens,
+        "remaining_tokens": max(0, int(budget_tokens) - used_tokens),
+        "selected_chunk_ids": [
+            str((getattr(getattr(item, "node", item), "metadata", {}) or {}).get("chunk_id") or "")
+            for item in selected
+        ],
+        "dropped_chunk_ids": dropped,
+        "policy": "rank_prefix_drop_tail",
+        "truncated": False,
+        "tokenizer": "LlamaIndex get_tokenizer (tiktoken cl100k_base)",
+    }
+    return selected, report
+
+
 @dataclass
 class ConfigEsperimento:
     nome: str
@@ -260,6 +318,7 @@ class ConfigEsperimento:
     prompting: str = "zero_shot"
     retrieval_mode: str = "controlled"
     retrieval_only: bool = False
+    context_budget_tokens: Optional[int] = None
 
     @property
     def k_effettivo(self) -> int:
@@ -281,6 +340,7 @@ class EsitoPipeline:
     timings: Dict[str, Optional[float]] = field(default_factory=dict)
     subquestions: Optional[List[str]] = None
     cache_hit: bool = False
+    context_budget: Optional[Dict[str, Any]] = None
 
 
 class PipelineRAG:
@@ -397,6 +457,7 @@ class PipelineRAG:
                 "retrieval_only": self.cfg.retrieval_only,
                 "llm": config.LLM_MODEL,
                 "context_window": config.LLM_CONTEXT_WINDOW,
+                "context_budget_tokens": self.cfg.context_budget_tokens,
             },
         )
         result = {
@@ -616,6 +677,7 @@ class PipelineRAG:
                     timings=timings,
                     subquestions=riga_gen.get("subquestions"),
                     cache_hit=True,
+                    context_budget=riga_gen.get("context_budget"),
                 )
 
         # Livello retrieval: pool di candidati già calcolato per la stessa query.
@@ -708,6 +770,12 @@ class PipelineRAG:
         if qid is not None and self.cfg.retrieval_mode in ("controlled", "per_question"):
             self._verifica_isolamento_task(selezionati, qid)
 
+        selezionati, context_budget_report = seleziona_con_budget_contesto(
+            selezionati, self.cfg.context_budget_tokens
+        )
+        if qid is not None and self.cfg.retrieval_mode in ("controlled", "per_question"):
+            self._verifica_isolamento_task(selezionati, qid)
+
         if self.cfg.retrieval_only or self.synthesizer is None:
             answer = ""
             timings["generation_s"] = 0.0
@@ -725,6 +793,7 @@ class PipelineRAG:
                 "transformed_query": transformed_query,
                 "subquestions": subquestions,
                 "selected": self._righe_da_nodi(selezionati),
+                "context_budget": context_budget_report,
             },
         )
         return EsitoPipeline(
@@ -734,6 +803,7 @@ class PipelineRAG:
             timings=timings,
             subquestions=subquestions,
             cache_hit=riuso,
+            context_budget=context_budget_report,
         )
 
 
