@@ -254,7 +254,10 @@ def diagnostiche_evidenza(
                 n_contributing += 1
                 if first_rank is None:
                     first_rank = rank
-                raw_contributions += sum(max(0, end - start) for start, end in intervals)
+                # Count the union inside each chunk first. Overlapping
+                # matcher intervals within one chunk must not inflate the
+                # number of independently retrieved evidence tokens.
+                raw_contributions += covered(intervals)
                 cumulative.extend(intervals)
                 if (
                     total_tokens
