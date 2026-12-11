@@ -339,10 +339,10 @@ def calcola_metriche_embedding(
     vectors: Sequence[Any], *, n_input_texts: Optional[int] = None,
     nodes: Optional[Sequence[Any]] = None, alignment: Any = None,
 ) -> dict[str, Any]:
-    """Vector validity and gold-overlap positive/negative cosine margin.
+    """Vector validity and gold-overlap positive-versus-unlabeled cosine gap.
 
-    Gap = mean cosine for chunk pairs sharing a mapped gold sentence minus
-    mean cosine for pairs sharing none. The latter are unlabeled/non-gold pairs,
+    The gap is mean cosine for chunk pairs sharing a mapped gold sentence
+    minus mean cosine for pairs sharing none. The latter are unlabeled pairs,
     not human-verified negatives. This is a local diagnostic, not an intrinsic
     embedding benchmark or a human similarity correlation.
     """
@@ -601,12 +601,11 @@ def _spearman(x: Sequence[float], y: Sequence[float]) -> Optional[float]:
 def calcola_metriche_reranking(
     candidate_ids: Optional[Sequence[str]], selected_ids: Optional[Sequence[str]], *, k: int,
 ) -> dict[str, Any]:
-    """Compare initial and final ranking on the *same* candidate pool.
+    """Compare initial and reranked order without inventing dropped-item ranks.
 
-    Unselected candidates are appended in their original relative order, so
-    rank correlations are computed only over candidates present in both lists.
-    Dropped candidates have no observed reranker rank and are never assigned
-    an invented bottom rank. Top-k set overlap is reported separately.
+    Rank correlations and rank displacement use only candidates retained in
+    both initial and reranked lists. Top-k set overlap and retention measure
+    candidate selection separately.
     """
     if k < 1:
         raise ValueError("K deve essere >= 1")
