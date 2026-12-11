@@ -32,6 +32,14 @@ from metrics import (
     calcola_metriche_ragas,
     valuta_retrieval_campione,
 )
+from metriche_avanzate import (
+    calcola_metriche_chunking,
+    calcola_metriche_embedding,
+    calcola_metriche_query_processing,
+    calcola_metriche_reranking,
+    calcola_metriche_generazione,
+    descriptive_stats,
+)
 from retrieval import RetrievedChunk, normalizza_risultati
 from runs import RunStore
 
@@ -341,6 +349,9 @@ class EsitoPipeline:
     subquestions: Optional[List[str]] = None
     cache_hit: bool = False
     context_budget: Optional[Dict[str, Any]] = None
+    candidate_ids: Optional[List[str]] = None
+    query_processing_metrics: Optional[Dict[str, Any]] = None
+    reranking_metrics: Optional[Dict[str, Any]] = None
 
 
 class PipelineRAG:
@@ -662,6 +673,33 @@ class PipelineRAG:
             if nodi is not None:
                 if qid is not None and self.cfg.retrieval_mode in ("controlled", "per_question"):
                     self._verifica_isolamento_task(nodi, qid)
+                riga_retr_cached = self._riga("retrieval", sid)
+                candidati_cached = (
+                    self._nodi_da_righe(riga_retr_cached.get("candidates") or [])
+                    if riga_retr_cached is not None else None
+                )
+                candidate_ids_cached = (
+                    [str((getattr(x, "node", x).metadata or {}).get("chunk_id") or "")
+                     for x in candidati_cached]
+                    if candidati_cached is not None else None
+                )
+                rerank_cached = (
+                    calcola_metriche_reranking(
+                        candidate_ids_cached,
+                        [r.chunk_id for r in normalizza_risultati(nodi)],
+                        k=self.cfg.k_effettivo,
+                    )
+                    if candidate_ids_cached is not None else None
+                )
+                query_cached = (
+                    calcola_metriche_query_processing(
+                        question,
+                        riga_retr_cached.get("query_str") or question,
+                        riga_retr_cached.get("subquestions") or [],
+                        riga_retr_cached.get("subquery_result_ids") or [],
+                    )
+                    if riga_retr_cached is not None else None
+                )
                 timings.update(
                     {
                         "query_processing_s": None,
@@ -678,6 +716,9 @@ class PipelineRAG:
                     subquestions=riga_gen.get("subquestions"),
                     cache_hit=True,
                     context_budget=riga_gen.get("context_budget"),
+                    candidate_ids=candidate_ids_cached,
+                    query_processing_metrics=query_cached,
+                    reranking_metrics=rerank_cached,
                 )
 
         # Livello retrieval: pool di candidati già calcolato per la stessa query.
@@ -685,12 +726,14 @@ class PipelineRAG:
         candidati = None
         transformed_query = question
         subquestions = None
+        subquery_result_ids: List[List[str]] = []
         riuso = False
         if riga_retr is not None:
             candidati = self._nodi_da_righe(riga_retr.get("candidates") or [])
             if candidati is not None:
                 transformed_query = riga_retr.get("query_str") or question
                 subquestions = riga_retr.get("subquestions")
+                subquery_result_ids = riga_retr.get("subquery_result_ids") or []
                 timings.update({"query_processing_s": None, "retrieval_s": None})
                 riuso = True
             else:
@@ -711,8 +754,9 @@ class PipelineRAG:
             t0 = time.perf_counter()
             try:
                 if subquestions and len(subquestions) > 1:
-                    candidati = _retrieve_rrf(
-                        retriever, subquestions, self.cfg.pool_size
+                    candidati, subquery_result_ids = _retrieve_rrf(
+                        retriever, subquestions, self.cfg.pool_size,
+                        return_diagnostics=True,
                     )
                 else:
                     candidati = retriever.retrieve(retrieval_bundle)
@@ -731,6 +775,7 @@ class PipelineRAG:
             {
                 "query_str": transformed_query,
                 "subquestions": subquestions,
+                "subquery_result_ids": subquery_result_ids,
                 "candidates": self._righe_da_nodi(candidati),
             },
         )
@@ -761,7 +806,13 @@ class PipelineRAG:
                 "reranking",
                 sid,
                 qid,
-                {"selected": self._righe_da_nodi(selezionati)},
+                {
+                    "selected": self._righe_da_nodi(selezionati),
+                    "candidate_ids": [
+                        str((getattr(item, "node", item).metadata or {}).get("chunk_id") or "")
+                        for item in candidati
+                    ],
+                },
             )
         else:
             timings["rerank_s"] = None
@@ -770,6 +821,22 @@ class PipelineRAG:
         if qid is not None and self.cfg.retrieval_mode in ("controlled", "per_question"):
             self._verifica_isolamento_task(selezionati, qid)
 
+        candidate_ids = [
+            str((getattr(item, "node", item).metadata or {}).get("chunk_id") or "")
+            for item in candidati
+        ]
+        reranked_ids = [
+            str((getattr(item, "node", item).metadata or {}).get("chunk_id") or "")
+            for item in selezionati
+        ]
+        if len(set(reranked_ids) - set(candidate_ids)):
+            raise RuntimeError("Reranker ha introdotto chunk fuori dal candidate pool.")
+        reranking_metrics = calcola_metriche_reranking(
+            candidate_ids, reranked_ids, k=self.cfg.k_effettivo
+        )
+        query_processing_metrics = calcola_metriche_query_processing(
+            question, transformed_query, subquestions, subquery_result_ids
+        )
         selezionati, context_budget_report = seleziona_con_budget_contesto(
             selezionati, self.cfg.context_budget_tokens
         )
@@ -804,30 +871,54 @@ class PipelineRAG:
             subquestions=subquestions,
             cache_hit=riuso,
             context_budget=context_budget_report,
+            candidate_ids=candidate_ids,
+            query_processing_metrics=query_processing_metrics,
+            reranking_metrics=reranking_metrics,
         )
 
 
-def _retrieve_rrf(retriever, subquestions: List[str], limit: int, k_rrf: int = 60) -> List[Any]:
-    """Esegue retrieval per ogni sotto-domanda e fonde i ranking con RRF."""
+def _retrieve_rrf(
+    retriever,
+    subquestions: List[str],
+    limit: int,
+    k_rrf: int = 60,
+    *,
+    return_diagnostics: bool = False,
+):
+    """Retrieve for each subquery and fuse with RRF, preserving provenance."""
     scores: Dict[str, float] = {}
-    nodi_by_id: Dict[str, Any] = {}
-    for sq in subquestions:
-        risultati = retriever.retrieve(QueryBundle(query_str=sq))
-        for rank, node_with_score in enumerate(risultati, 1):
-            nodo = getattr(node_with_score, "node", node_with_score)
-            meta = getattr(nodo, "metadata", {}) or {}
-            key = str(meta.get("chunk_id") or getattr(nodo, "node_id", id(nodo)))
+    nodes_by_id: Dict[str, Any] = {}
+    per_subquery_ids: List[List[str]] = []
+    for subquery_index, subquery in enumerate(subquestions):
+        results = retriever.retrieve(QueryBundle(query_str=subquery))
+        ids = []
+        for rank, node_with_score in enumerate(results, 1):
+            node = getattr(node_with_score, "node", node_with_score)
+            metadata = getattr(node, "metadata", {}) or {}
+            key = str(metadata.get("chunk_id") or getattr(node, "node_id", id(node)))
+            ids.append(key)
             scores[key] = scores.get(key, 0.0) + 1.0 / (k_rrf + rank)
-            if key not in nodi_by_id:
-                nodi_by_id[key] = node_with_score
-    ordinati = sorted(scores.items(), key=lambda item: item[1], reverse=True)
-    out = []
-    for key, rrf_score in ordinati[:limit]:
-        nws = nodi_by_id[key]
-        if hasattr(nws, "score"):
-            nws.score = rrf_score
-        out.append(nws)
-    return out
+            if key not in nodes_by_id:
+                nodes_by_id[key] = node_with_score
+        per_subquery_ids.append(list(dict.fromkeys(ids)))
+
+    ordered = sorted(scores.items(), key=lambda item: item[1], reverse=True)
+    output = []
+    for key, rrf_score in ordered[:limit]:
+        node_with_score = nodes_by_id[key]
+        if hasattr(node_with_score, "score"):
+            node_with_score.score = rrf_score
+        output.append(node_with_score)
+    if return_diagnostics:
+        diagnostics = {
+            "subquery_result_ids": per_subquery_ids,
+            "unique_candidate_count": len(scores),
+            "duplicate_result_occurrences": sum(map(len, per_subquery_ids)) - len(scores),
+            "fusion": "reciprocal_rank_fusion",
+            "rrf_constant": k_rrf,
+        }
+        return output, diagnostics
+    return output
 
 
 def config_dict_run(
