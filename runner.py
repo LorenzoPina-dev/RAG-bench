@@ -1280,6 +1280,7 @@ def valuta_su_dataset(
     run_id: Optional[str] = None,
     dataset_config: Optional[str] = None,
     dataset_load_and_audit_s: Optional[float] = None,
+    dataset_load_and_normalize_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     cfg = pipeline.cfg
     k = cfg.k_effettivo
@@ -1289,6 +1290,11 @@ def valuta_su_dataset(
     profiler.imposta(
         "dataset_load_and_audit_scope",
         "HuggingFace load_dataset plus canonicalization and dataset audit",
+    )
+    profiler.imposta("dataset_load_and_normalize_s", dataset_load_and_normalize_s)
+    profiler.imposta(
+        "dataset_load_and_normalize_scope",
+        "dataset load plus in-memory normalization and sampling",
     )
     profiler.imposta("n_index_nodes", len(pipeline.indice.nodes))
     profiler.imposta(
