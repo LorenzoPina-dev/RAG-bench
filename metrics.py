@@ -90,7 +90,9 @@ class MetricheRetrieval:
 
 NOMI_METRICHE = (
     "precision", "recall", "mrr", "reciprocal_rank", "ndcg", "dcg",
-    "map", "hit_rate", "relevant_count_at_k", "first_relevant_rank",
+    "map", "hit_rate", "retrieved_count_at_k", "relevant_count_at_k",
+    "first_relevant_rank", "first_relevant_rank_min",
+    "first_relevant_rank_max", "first_relevant_rank_at_k",
 )
 
 
@@ -159,13 +161,12 @@ def calcola_metriche_ranking_con_pareggi(
     first_relevant_rank = None
     first_relevant_rank_min = None
     first_relevant_rank_max = None
-    first_relevant_group = None
+    first_relevant_rank_at_k = None
     offset_before_group = 0
     for group in groups:
         group_relevant = sum(item in relevant for item in group)
         group_size = len(group)
         if group_relevant:
-            first_relevant_group = group
             first_relevant_rank_min = float(offset_before_group + 1)
             first_relevant_rank_max = float(
                 offset_before_group + group_size - group_relevant + 1
@@ -173,6 +174,29 @@ def calcola_metriche_ranking_con_pareggi(
             first_relevant_rank = (
                 offset_before_group + (group_size + 1) / (group_relevant + 1)
             )
+
+            # The expected first-relevant rank within K must be conditional
+            # on a hit occurring in the visible prefix. Comparing the global
+            # expected rank with K is incorrect for a tie group cut by K.
+            visible_slots = min(group_size, max(0, k - offset_before_group))
+            first_hit_probabilities = []
+            for offset in range(1, min(visible_slots, group_size - group_relevant + 1) + 1):
+                p_no_relevant_before = (
+                    math.comb(group_size - group_relevant, offset - 1)
+                    / math.comb(group_size, offset - 1)
+                    if offset > 1 else 1.0
+                )
+                p_relevant_now = group_relevant / (group_size - offset + 1)
+                first_hit_probabilities.append(
+                    (offset_before_group + offset,
+                     p_no_relevant_before * p_relevant_now)
+                )
+            hit_probability = sum(probability for _, probability in first_hit_probabilities)
+            if hit_probability > 0:
+                first_relevant_rank_at_k = sum(
+                    rank * probability
+                    for rank, probability in first_hit_probabilities
+                ) / hit_probability
             break
         offset_before_group += group_size
 
@@ -242,13 +266,12 @@ def calcola_metriche_ranking_con_pareggi(
         "dcg": expected_dcg,
         "map": expected_ap_sum / min(total_relevant, k),
         "hit_rate": 1.0 - hit_probability_none,
+        "retrieved_count_at_k": min(len(retrieved), k),
         "relevant_count_at_k": expected_hits,
         "first_relevant_rank": first_relevant_rank,
         "first_relevant_rank_min": first_relevant_rank_min,
         "first_relevant_rank_max": first_relevant_rank_max,
-        "first_relevant_rank_at_k": (
-            first_relevant_rank if first_relevant_rank is not None and first_relevant_rank <= k else None
-        ),
+        "first_relevant_rank_at_k": first_relevant_rank_at_k,
     }
     return MetricheRetrieval(
         level=level, k=k, retrieved_ids=retrieved,
@@ -443,7 +466,9 @@ def aggrega_metriche(risultati: Sequence[Dict[str, Any]], level: str) -> Dict[st
     """Aggregate query-level metrics with explicit sample counts and quantiles."""
     nomi = (
         "precision", "recall", "mrr", "reciprocal_rank", "ndcg", "dcg",
-        "map", "hit_rate", "relevant_count_at_k", "first_relevant_rank",
+        "map", "hit_rate", "retrieved_count_at_k", "relevant_count_at_k",
+        "first_relevant_rank", "first_relevant_rank_min",
+        "first_relevant_rank_max", "first_relevant_rank_at_k",
     )
     values: Dict[str, List[float]] = {name: [] for name in nomi}
     n_evaluable = 0
