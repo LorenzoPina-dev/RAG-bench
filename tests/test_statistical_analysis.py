@@ -77,9 +77,9 @@ def test_paired_bootstrap_reports_cohen_dz_and_hedges_gz():
 
 
 def test_cluster_bootstrap_effect_size_uses_contract_macro_deltas():
-    a = {"a1": 0.0, "b1": 0.0, "b2": 0.0, "b3": 0.0}
-    b = {"a1": 0.0, "b1": 1.0, "b2": 2.0, "b3": 3.0}
-    clusters = {"a1": "contract-a", "b1": "contract-b", "b2": "contract-b", "b3": "contract-b"}
+    a = {"a1": 0.0, "b1": 0.0, "b2": 0.0, "b3": 0.0, "c1": 0.0}
+    b = {"a1": 0.0, "b1": 1.0, "b2": 2.0, "b3": 3.0, "c1": 4.0}
+    clusters = {"a1": "contract-a", "b1": "contract-b", "b2": "contract-b", "b3": "contract-b", "c1": "contract-c"}
     result = paired_cluster_bootstrap(a, b, clusters, n_boot=200, seed=3)
     assert result["cluster_macro_cohens_dz"] is not None
     assert result["cluster_macro_hedges_gz"] is not None
