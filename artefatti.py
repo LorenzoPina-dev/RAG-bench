@@ -30,9 +30,9 @@ LIVELLI = ("retrieval", "reranking", "generazione")
 
 # Incrementare quando cambia la semantica del livello (non per refactor).
 VERSIONI: Dict[str, int] = {
-    "retrieval": 1,
-    "reranking": 1,
-    "generazione": 1,
+    "retrieval": 2,
+    "reranking": 2,
+    "generazione": 2,
 }
 
 
@@ -119,7 +119,8 @@ class Artefatti:
                     # Ultima riga troncata da un'interruzione: la ignoriamo.
                     continue
                 chiave_riga = str(
-                    riga.get("sample_id")
+                    riga.get("task_id")
+                    or riga.get("sample_id")
                     or riga.get("question_id")
                     or ""
                 )
