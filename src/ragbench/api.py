@@ -42,10 +42,10 @@ def load_rows(
     task while preserving their annotation/response variants. CuAD remains one
     row per contract-question pair.
     """
-    from ragbench.datasets import carica_ragbench
+    from ragbench.datasets import loader as dataset_loader
 
     subset = _validate_subset(subset)
-    return carica_ragbench(
+    return dataset_loader.carica_ragbench(
         config=subset,
         split=split,
         num_samples=num_samples,
@@ -69,10 +69,10 @@ def load_samples(
     revision: Optional[str] = config.RAGBENCH_REVISION,
 ) -> list[DatasetSample]:
     """Load normalized samples; canonicalize duplicate TechQA/CuAD tasks by default."""
-    from ragbench.datasets import carica_campioni_normalizzati
+    from ragbench.datasets import loader as dataset_loader
 
     subset = _validate_subset(subset)
-    return carica_campioni_normalizzati(
+    return dataset_loader.carica_campioni_normalizzati(
         config=subset,
         split=split,
         num_samples=num_samples,

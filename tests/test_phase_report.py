@@ -170,7 +170,7 @@ def test_context_budget_fixed_k_vs_budget_figure(tmp_path):
 
 
 def test_report_never_raises_when_a_figure_fails(tmp_path, monkeypatch):
-    import ragbench.reporting as phase_report
+    import ragbench.reporting.phase_report as phase_report
     def boom(*a, **k):
         raise RuntimeError("plot failed")
     monkeypatch.setattr(phase_report, "_fig_boxplot", boom)
