@@ -23,7 +23,7 @@ from ragbench.framework import (
     costruisci_retriever,
     get_llm,
 )
-from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
+from ragbench.evaluation.validation import GroundTruthAlignmentEngine
 from ragbench.evaluation.metrics import (
     calcola_metriche_query_processing,
     calcola_metriche_reranking,

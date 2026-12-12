@@ -8,7 +8,7 @@ import time
 
 def cmd_run(args) -> int:
     import ragbench.config as config
-    from ragbench.data import carica_campioni_normalizzati
+    from ragbench.datasets import carica_campioni_normalizzati
     from ragbench.experiments import (
         RECOMMENDED_BENCHMARK_SUBSETS,
         configurazioni_esperimento,

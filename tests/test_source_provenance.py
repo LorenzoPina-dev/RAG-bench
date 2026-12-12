@@ -1,4 +1,4 @@
-from ragbench.datasets.loadersets.loader import assegna_chunk_ids, costruisci_documenti, normalizza_campione
+from ragbench.datasets.loader import assegna_chunk_ids, costruisci_documenti, normalizza_campione
 from ragbench.chunking import crea_splitter
 from ragbench.framework import _annota_provenienza
 

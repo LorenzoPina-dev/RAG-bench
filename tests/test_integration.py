@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from llama_index.core.schema import NodeWithScore
 
 import ragbench.config as config
-from ragbench.datasets.loadersets.loader import (
+from ragbench.datasets.loader import (
     assegna_chunk_ids,
     costruisci_documenti,
     normalizza_campione,
@@ -160,7 +160,7 @@ def test_end_to_end_run_and_report(tmp_path, monkeypatch):
     assert all("retrieval" in r for r in righe)
 
     # Report di una run reale.
-    from ragbench.reporting.generatoring.generator import genera_report_run, riepilogo_run
+    from ragbench.reporting import genera_report_run, riepilogo_run
 
     riepilogo = riepilogo_run(run_id)
     assert riepilogo["run_id"] == run_id

@@ -1,6 +1,6 @@
 """Test di chunking: provenienza, sentence ID, confini tra domande."""
 
-from ragbench.datasets.loadersets.loader import (
+from ragbench.datasets.loader import (
     assegna_chunk_ids,
     costruisci_documenti,
     normalizza_campione,

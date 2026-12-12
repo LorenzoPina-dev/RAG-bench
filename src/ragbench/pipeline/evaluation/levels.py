@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 import ragbench.config as config
-from ragbench.metrics import (
+from ragbench.evaluation.metrics import (
     calcola_metriche_chunking,
     calcola_metriche_embedding,
     calcola_metriche_generazione,

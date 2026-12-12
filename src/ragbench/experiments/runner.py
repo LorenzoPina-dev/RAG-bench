@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import ragbench.config as runtime
-from ragbench.benchmark_config import (
+from ragbench.core import (
     BenchmarkConfig,
     generate_phase_configs,
     load_benchmark_config,

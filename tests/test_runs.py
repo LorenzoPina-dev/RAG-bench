@@ -98,7 +98,7 @@ def test_cli_run_config_non_valida_fallisce_prima_del_download():
 
 
 def test_confronto_paired_stesse_query():
-    from ragbench.reporting.generatoring.generator import confronto_paired
+    from ragbench.reporting.generator import confronto_paired
 
     manifest = {
         "dataset": "galileo-ai/ragbench",

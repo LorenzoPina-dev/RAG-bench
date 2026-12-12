@@ -1,6 +1,6 @@
 from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
 from ragbench.retrieval import RetrievedChunk
-from ragbench.datasets.loadersets.loader import normalizza_campione
+from ragbench.datasets.loader import normalizza_campione
 from ragbench.pipeline.evidence import diagnostiche_evidenza
 
 

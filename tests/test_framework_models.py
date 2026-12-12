@@ -1,5 +1,5 @@
 def test_get_llm_uses_configured_context_window(monkeypatch):
-    from ragbench_rag.framework import models
+    from ragbench.framework import models
 
     captured = {}
 

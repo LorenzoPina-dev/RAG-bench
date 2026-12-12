@@ -145,7 +145,7 @@ def normalizza_campione(
     frasi = estrai_frasi_originali(record)
     for frase in frasi:
         frase["question_id"] = sid
-    from ragbench.task_identity import task_identity
+    from .normalization import task_identity
 
     task_metadata = dict(_valore(record.get("_ragbench_task")) or {})
     identity = task_identity(
@@ -224,7 +224,7 @@ def _chiave_dedup(record: dict[str, Any]) -> str:
     lo stesso task. CuAD invece ripete il template di domanda su contratti
     diversi, quindi la coppia (domanda, documenti) resta distinta.
     """
-    from ragbench.task_identity import task_identity
+    from ragbench.datasets.normalization import task_identity
 
     return str(
         task_identity(record, dataset="ragbench", split="unspecified")["task_id"]

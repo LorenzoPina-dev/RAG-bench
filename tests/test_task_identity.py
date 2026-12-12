@@ -1,4 +1,4 @@
-from ragbench.datasets.loadersets.normalization import canonicalize_task_records, task_identity
+from ragbench.datasets.normalization import canonicalize_task_records, task_identity
 
 
 def techqa_record(record_id, response, gold=("0a",), question="Q?", docs=None):

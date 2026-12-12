@@ -25,7 +25,7 @@ def _cached_embeddings(
 ) -> dict[str, list[float]]:
     if samples is None:
         return {}
-    from ragbench import chunk_cache
+    from ragbench.storage import chunk_cache
     from ragbench.config import EMBED_MODEL
 
     vectors = {}
@@ -141,8 +141,7 @@ def costruisci_indice_da_chunk_records(
 
     nodes_by_text = {node.get_content(): node for node in nodes}
     embeddings_by_text = _cached_embeddings(nodes, samples, chunker_type, params)
-    missing_texts = set(nodes_by_text) - set(embeddings_by_text)
-    if missing_texts:
+    if missing_texts := set(nodes_by_text) - set(embeddings_by_text):
         unique_nodes = [TextNode(text=text) for text in sorted(missing_texts)]
         embeddings = embed_nodes(unique_nodes, embedding_model, show_progress=False)
         for node in unique_nodes:

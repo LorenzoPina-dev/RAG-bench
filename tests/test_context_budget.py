@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 import pytest
-from ragbench_rag.pipeline.context import seleziona_con_budget_contesto
+from ragbench.pipeline import seleziona_con_budget_contesto
 
 class FakeNode:
     def __init__(self, chunk_id, text):

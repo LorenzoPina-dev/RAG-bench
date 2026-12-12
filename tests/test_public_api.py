@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import ragbench.datasets.loadersets.loader as data
+import ragbench.datasets.loader as data
 import ragbench.framework as framework
 import ragbench
 from ragbench import api

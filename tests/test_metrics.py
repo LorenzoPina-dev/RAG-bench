@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from ragbench.datasets.loadersets.loader import normalizza_campione
+from ragbench.datasets.loader import normalizza_campione
 from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
 from ragbench.evaluation.metrics import (
     aggrega_metriche,

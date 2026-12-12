@@ -5,7 +5,7 @@ from ragbench.evaluation.validation.ground_truth import (
     abbina_frase_a_chunk,
     ranking_frasi_da_chunk,
 )
-from ragbench.datasets.loadersets.loader import normalizza_campione
+from ragbench.datasets.loader import normalizza_campione
 
 
 def _campione():

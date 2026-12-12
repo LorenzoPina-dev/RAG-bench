@@ -1,4 +1,4 @@
-from ragbench_rag.cli import main
+from ragbench.cli import main
 
 
 def test_study_plan_lists_all_primary_configurations_without_network(capsys):

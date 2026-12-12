@@ -1,4 +1,4 @@
-from ragbench.datasets.loadersets.loaderset_audit import audit_cross_split_overlap, audit_records
+from ragbench.datasets.validation import audit_cross_split_overlap, audit_records
 
 
 def techqa_pair(index, generator):
@@ -6,7 +6,7 @@ def techqa_pair(index, generator):
         "id": f"{index}-{generator}",
         "question": f"What is issue {index}?",
         "documents": [f"Tech document {index}."],
-        "documents_sentences": [[[f"0a", f"Tech document {index}."]]],
+        "documents_sentences": [[["0a", f"Tech document {index}."]]],
         "all_relevant_sentence_keys": ["0a"],
         "all_utilized_sentence_keys": ["0a"],
         "generation_model_name": generator,
@@ -19,7 +19,7 @@ def cuad_row(index, contract_index, template_index):
         "id": f"cuad-{index}",
         "question": f"Question template {template_index}?",
         "documents": [f"Contract text {contract_index}."],
-        "documents_sentences": [[[f"0a", f"Contract clause {contract_index}."]]],
+        "documents_sentences": [[["0a", f"Contract clause {contract_index}."]]],
         "all_relevant_sentence_keys": ["0a"],
         "all_utilized_sentence_keys": ["0a"],
         "response": "A generated answer",

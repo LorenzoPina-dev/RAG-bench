@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ragbench_rag.metrics import (
+from ragbench.evaluation.metrics import (
     calcola_metriche_chunking,
     calcola_metriche_embedding,
     calcola_metriche_generazione,

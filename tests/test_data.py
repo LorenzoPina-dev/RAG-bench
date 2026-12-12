@@ -1,6 +1,6 @@
 """Test dello schema normalizzato e del campionamento deterministico."""
 
-from ragbench.datasets.loadersets.loader import (
+from ragbench.datasets.loader import (
     _chiave_dedup,
     carica_campioni_normalizzati,
     estrai_frasi_originali,
@@ -112,7 +112,7 @@ def test_loader_without_network_uses_normalization(monkeypatch):
     def fake_load_dataset(*args, **kwargs):
         return FakeDataset([_record()])
 
-    import ragbench.datasets.loadersets.huggingface as huggingface
+    import ragbench.datasets.huggingface as huggingface
 
     monkeypatch.setattr(huggingface, "load_dataset", fake_load_dataset)
     campioni = carica_campioni_normalizzati(num_samples=None)

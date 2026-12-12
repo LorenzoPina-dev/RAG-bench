@@ -7,7 +7,7 @@ import random
 import pandas as pd
 import pytest
 
-from ragbench.reporting.generatoring.phase_report import genera_relazione_fase
+from ragbench.reporting.phase_report import genera_relazione_fase
 
 
 def _frames(configs, n_tasks=40, *, cuad=False, seed=0, extra=None):
@@ -170,7 +170,7 @@ def test_context_budget_fixed_k_vs_budget_figure(tmp_path):
 
 
 def test_report_never_raises_when_a_figure_fails(tmp_path, monkeypatch):
-    import ragbench.reporting.generatoring.phase_report as phase_report
+    import ragbench.reporting as phase_report
     def boom(*a, **k):
         raise RuntimeError("plot failed")
     monkeypatch.setattr(phase_report, "_fig_boxplot", boom)
@@ -191,7 +191,7 @@ def test_missing_primary_metric_returns_warning_instead_of_crashing(tmp_path):
 
 def test_final_report_summarizes_latest_phase_reports_without_mixing_datasets(tmp_path):
     import json
-    from ragbench.reporting.generatoring.phase_report import genera_report_finale
+    from ragbench.reporting import genera_report_finale
 
     def phase(name, stamp, best, ties):
         d = tmp_path / "techqa" / "phase_reports" / name / stamp

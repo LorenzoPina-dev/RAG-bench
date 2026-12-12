@@ -136,8 +136,8 @@ def costruisci_nodi(
     Gli embedding sono salvati sui nodi: l'indice globale e gli indici
     temporanei per domanda non ricalcolano nulla.
     """
-    from ragbench.data import assegna_chunk_ids
-    import ragbench.chunk_cache as chunk_cache
+    from ragbench.datasets import assegna_chunk_ids
+    import ragbench.storage.chunk_cache as chunk_cache
 
     Settings.embed_model = get_embed_model()
     embed_model = get_embed_model()
@@ -515,7 +515,7 @@ def _annota_provenienza(
     samples: Optional[List[Any]],
 ) -> tuple[Any, Dict[int, Any]]:
     """Aggiunge ai nodi chunker, parametri e sentence_ids tramite l'engine."""
-    from ragbench.ground_truth import GroundTruthAlignmentEngine
+    from ragbench.evaluation.validation import GroundTruthAlignmentEngine
 
     for node in nodes:
         node.metadata["chunker"] = chunker_type
