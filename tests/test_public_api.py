@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import ragbench_rag.data as data
-import ragbench_rag.framework as framework
+import ragbench.datasets.loader as data
+import ragbench.framework as framework
 import ragbench_rag
 from ragbench_rag import api
 import ragbench.integrations.llamaindex.chunk_artifacts as chunk_artifacts
