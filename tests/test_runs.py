@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from ragbench_rag.runs import RunStore
+from ragbench.storage.runs import RunStore
 
 
 def _crea(store, run_id="r1", config_dict=None):
@@ -83,7 +83,7 @@ def test_manifest_contiene_metadati_di_riproducibilita(tmp_path):
 
 
 def test_cli_datasets_non_richiede_rete(capsys):
-    from ragbench_rag.cli import main
+    from ragbench.cli import main
 
     assert main(["datasets"]) == 0
     out = capsys.readouterr().out
@@ -92,13 +92,13 @@ def test_cli_datasets_non_richiede_rete(capsys):
 
 
 def test_cli_run_config_non_valida_fallisce_prima_del_download():
-    from ragbench_rag.cli import main
+    from ragbench.cli import main
 
     assert main(["run", "--experiment", "chunking", "--config", "inesistente"]) == 2
 
 
 def test_confronto_paired_stesse_query():
-    from ragbench_rag.report import confronto_paired
+    from ragbench.reporting.generatoring.generator import confronto_paired
 
     manifest = {
         "dataset": "galileo-ai/ragbench",

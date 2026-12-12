@@ -6,8 +6,8 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from ragbench.task_identity import canonicalize_task_records, normalize_documents, normalize_text, task_identity, stable_hash
-from ragbench.metrics import descriptive_stats
+from ragbench.datasets.normalization import canonicalize_task_records, normalize_documents, normalize_text, task_identity, stable_hash
+from ragbench.evaluation.metrics import descriptive_stats
 
 
 def _sentence_keys(record: Mapping[str, Any]) -> set[str]:

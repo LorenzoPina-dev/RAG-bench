@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-import ragbench.datasets.loader as data
+import ragbench.datasets.loadersets.loader as data
 import ragbench.framework as framework
-import ragbench_rag
-from ragbench_rag import api
+import ragbench
+from ragbench import api
 import ragbench.integrations.llamaindex.chunk_artifacts as chunk_artifacts
 
 
@@ -21,7 +21,7 @@ def test_load_samples_canonicalizes_by_default(monkeypatch):
 
     monkeypatch.setattr(data, "carica_campioni_normalizzati", fake_load)
 
-    assert ragbench_rag.load_samples("TechQA", split="test", num_samples=3) == [marker]
+    assert ragbench.load_samples("TechQA", split="test", num_samples=3) == [marker]
     assert observed["config"] == "techqa"
     assert observed["dedup_questions"] is True
     assert observed["split"] == "test"
@@ -91,7 +91,7 @@ def test_build_index_from_chunks_uses_saved_chunk_configuration(monkeypatch):
     ]
 
     assert api.build_index_from_chunks(chunks, [sample]) is marker
-    assert ragbench_rag.build_index_from_chunks is api.build_index_from_chunks
+    assert ragbench.build_index_from_chunks is api.build_index_from_chunks
     assert observed["chunker_type"] == "recursive"
     assert observed["chunker_kwargs"] == {"chunk_size": 128, "chunk_overlap": 16}
     assert observed["samples"] == [sample]

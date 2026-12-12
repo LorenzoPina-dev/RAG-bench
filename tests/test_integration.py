@@ -10,19 +10,19 @@ from types import SimpleNamespace
 
 from llama_index.core.schema import NodeWithScore
 
-import ragbench_rag.config as config
-from ragbench_rag.data import (
+import ragbench.config as config
+from ragbench.datasets.loadersets.loader import (
     assegna_chunk_ids,
     costruisci_documenti,
     normalizza_campione,
 )
-from ragbench_rag.chunking import crea_splitter
-from ragbench_rag.framework import _annota_provenienza
-from ragbench_rag.ground_truth import GroundTruthAlignmentEngine
-from ragbench_rag.retrieval import normalizza_risultati
-from ragbench_rag.pipeline.types import ConfigEsperimento, EsitoPipeline
-from ragbench_rag.pipeline.evaluation import valuta_su_dataset
-from ragbench_rag.runs import RunStore
+from ragbench.chunking import crea_splitter
+from ragbench.framework import _annota_provenienza
+from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
+from ragbench.retrieval import normalizza_risultati
+from ragbench.pipeline.types import ConfigEsperimento, EsitoPipeline
+from ragbench.pipeline.evaluation import valuta_su_dataset
+from ragbench.storage.runs import RunStore
 
 
 def _samples():
@@ -160,7 +160,7 @@ def test_end_to_end_run_and_report(tmp_path, monkeypatch):
     assert all("retrieval" in r for r in righe)
 
     # Report di una run reale.
-    from ragbench_rag.report import genera_report_run, riepilogo_run
+    from ragbench.reporting.generatoring.generator import genera_report_run, riepilogo_run
 
     riepilogo = riepilogo_run(run_id)
     assert riepilogo["run_id"] == run_id
@@ -176,7 +176,7 @@ def test_resume_trova_la_run_completata(tmp_path, monkeypatch):
 
     samples = _samples()
     nodes = _chunk(samples)
-    from ragbench_rag.runner import config_dict_run
+    from ragbench.runner import config_dict_run
 
     cfg = ConfigEsperimento(nome="integration_resume", top_k=3, candidate_k=3)
     config_dict = config_dict_run(cfg, num_samples=len(samples))

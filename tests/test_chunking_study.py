@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from esperimenti.chunking_study import (
+from ragbench.experiments.chunking_study import (
     _aggregate_gold,
     _aggregate_long,
     _gold_conflict,

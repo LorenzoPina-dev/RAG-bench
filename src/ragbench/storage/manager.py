@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from ragbench.benchmark_config import PHASES
+from ragbench.core.configuration import PHASES
 from .json import read_json, write_json_mapping
 from .parquet import read_records, write_records
 from .serializers import json_dumps

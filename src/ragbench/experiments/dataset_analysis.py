@@ -42,7 +42,7 @@ from datasets import get_dataset_config_names, get_dataset_split_names, load_dat
 
 from ragbench.chunking import split_frasi
 from ragbench.config import ALL_RAGBENCH_CONFIGS, RAGBENCH_DATASET_ID, RANDOM_SEED
-from ragbench.data import normalizza_campione, seleziona_indici
+from ragbench.datasets.loader import normalizza_campione, seleziona_indici
 
 PROFILE_VERSION = 1
 DEFAULT_CHUNK_SIZES = (64, 128, 256, 512, 1024)

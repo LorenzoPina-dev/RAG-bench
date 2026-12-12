@@ -37,15 +37,15 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from ragbench.chunking import conta_token, crea_splitter
 from ragbench.config import CHUNK_GRID_OVERLAP_RATIO, MIN_CHUNKS_PER_TASK, RESULTS_DIR
-from ragbench.data import (
+from ragbench.datasets.loader import (
     assegna_chunk_ids,
     carica_ragbench,
     normalizza_campione,
 )
-from ragbench.ground_truth import GroundTruthAlignmentEngine
+from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
 from llama_index.core import Document
 from llama_index.core.schema import TextNode
-from ragbench.metrics import calcola_metriche_chunking, descriptive_stats
+from ragbench.evaluation.metrics import calcola_metriche_chunking, descriptive_stats
 
 STUDY_SCHEMA_VERSION = "chunking-study-v1"
 DEFAULT_METHODS = ("recursive",)
@@ -841,7 +841,7 @@ def run_chunking_study(
         revision=revision,
         dedup_questions=False,
     )
-    from ragbench.dataset_audit import audit_records
+    from ragbench.datasets.validation import audit_records
 
     source_audit, canonical_records = audit_records(
         raw_dataset, dataset=dataset, split=split
@@ -1213,7 +1213,7 @@ def run_chunking_study(
             chunks_handle.close()
 
     # Coorte comune: la soglia è un criterio di ammissibilità, non qualità.
-    from ragbench.cohort import select_common_cohort, select_individual_cohorts
+    from ragbench.datasets.splitting import select_common_cohort, select_individual_cohorts
 
     evaluable_for_cohort = sorted(gold_evaluable_ids)
     common_cohort = {}

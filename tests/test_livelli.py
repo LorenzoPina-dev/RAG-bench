@@ -2,14 +2,14 @@
 
 import pytest
 
-import ragbench_rag.config as config
-from esperimenti import (
+import ragbench.config as config
+from ragbench.experiments import (
     SUBSET_PROFILES,
     configurazioni_esperimento,
     modulo_livello,
     profilo_subset,
 )
-from esperimenti.base import chunking_scelto
+from ragbench.experiments.base import chunking_scelto
 
 
 def _nomi(nome, subset="techqa"):

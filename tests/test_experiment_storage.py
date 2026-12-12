@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from ragbench_rag.storage import ExperimentStore, make_result_record
+from ragbench.storage import ExperimentStore, make_result_record
 
 
 def test_experiment_store_writes_atomic_parquet_and_versioned_metadata(tmp_path):

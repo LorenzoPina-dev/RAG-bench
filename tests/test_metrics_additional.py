@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from ragbench_rag.metrics import PerformanceProfiler, _converti_risultato_ragas, costruisci_campioni_ragas, percentile
+from ragbench.evaluation.metrics import PerformanceProfiler, _converti_risultato_ragas, costruisci_campioni_ragas, percentile
 
 
 def test_percentile_filters_nonfinite_and_validates_range():

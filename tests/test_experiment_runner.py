@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ragbench.benchmark_config import generate_phase_configs, load_benchmark_config
+from ragbench.core.configuration import generate_phase_configs, load_benchmark_config
 import ragbench.api as api
 import ragbench.experiments.runner as runner
 from ragbench.experiments.runner import (

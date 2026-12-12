@@ -22,7 +22,8 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-from ragbench.data import DatasetSample, _campo, normalizza_testo
+from ragbench.datasets.schemas import DatasetSample
+from ragbench.datasets.loader import _campo, normalizza_testo
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 

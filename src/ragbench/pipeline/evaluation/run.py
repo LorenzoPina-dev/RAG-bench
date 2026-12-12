@@ -10,7 +10,7 @@ from dataclasses import asdict
 from typing import Any, Dict, List, Optional
 
 import ragbench.config as config
-from ragbench.metrics import (
+from ragbench.evaluation.metrics import (
     PerformanceProfiler,
     aggrega_metriche,
     calcola_metriche_ragas,
@@ -29,7 +29,7 @@ from ragbench.pipeline.evaluation.levels import (
 )
 from ragbench.pipeline.executor import PipelineRAG
 from ragbench.pipeline.types import ConfigEsperimento, EsitoPipeline
-from ragbench.runs import RunStore
+from ragbench.storage.runs import RunStore
 
 
 def config_dict_run(

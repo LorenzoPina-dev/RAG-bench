@@ -1,4 +1,4 @@
-from esperimenti import configurazioni_esperimento
+from ragbench.experiments import configurazioni_esperimento
 
 
 def test_context_budget_level_builds_fixed_k_configurations(monkeypatch):

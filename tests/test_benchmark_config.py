@@ -2,7 +2,7 @@ import shutil
 
 import pytest
 
-from ragbench_rag.benchmark_config import (
+from ragbench.core.configuration import (
     generate_phase_configs,
     load_benchmark_config,
     preflight,

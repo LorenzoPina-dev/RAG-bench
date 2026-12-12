@@ -1,11 +1,11 @@
 """Test del GroundTruthAlignmentEngine."""
 
-from ragbench_rag.ground_truth import (
+from ragbench.evaluation.validation.ground_truth import (
     GroundTruthAlignmentEngine,
     abbina_frase_a_chunk,
     ranking_frasi_da_chunk,
 )
-from ragbench_rag.data import normalizza_campione
+from ragbench.datasets.loadersets.loader import normalizza_campione
 
 
 def _campione():

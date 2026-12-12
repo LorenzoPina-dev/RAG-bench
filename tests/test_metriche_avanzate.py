@@ -14,7 +14,7 @@ from ragbench_rag.metrics import (
 
 
 def test_legacy_module_reexports_canonical_metric_functions():
-    from ragbench_rag.metriche_avanzate import (
+    from ragbench.evaluation.metrics import (
         calcola_metriche_chunking as legacy_chunking_metrics,
     )
 

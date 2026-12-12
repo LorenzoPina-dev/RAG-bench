@@ -1,4 +1,4 @@
-from ragbench_rag.dataset_audit import audit_cross_split_overlap, audit_records
+from ragbench.datasets.loadersets.loaderset_audit import audit_cross_split_overlap, audit_records
 
 
 def techqa_pair(index, generator):

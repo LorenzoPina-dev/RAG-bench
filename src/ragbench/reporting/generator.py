@@ -19,11 +19,11 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 import ragbench.config as config
-from ragbench.statistical_analysis import (
+from ragbench.analysis.statistical_tests import (
     paired_bootstrap, paired_cluster_bootstrap, paired_crossed_cluster_bootstrap,
 )
-from ragbench.metrics import percentile
-from ragbench.runs import RunStore
+from ragbench.evaluation.metrics import percentile
+from ragbench.storage.runs import RunStore
 
 
 def carica_run(run_id: str, store: Optional[RunStore] = None) -> Dict[str, Any]:
@@ -993,7 +993,7 @@ def genera_report_fase(
     # Relazione scientifica, ranking con IC, tabelle e grafici dedicati (phase_report.py).
     # Un errore qui non deve mai interrompere uno studio lungo: viene registrato nel payload.
     try:
-        from ragbench.phase_report import genera_relazione_fase
+        from ragbench.reporting.phase_report import genera_relazione_fase
 
         relazione_summary = genera_relazione_fase(
             fase=fase, dataset=dataset, split=split,

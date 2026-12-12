@@ -24,7 +24,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import pandas as pd
 
-from ragbench.metrics import descriptive_stats
+from ragbench.evaluation.metrics import descriptive_stats
 
 GOLD_METRICS = (
     "gold_span_coverage",

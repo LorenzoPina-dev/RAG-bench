@@ -1,8 +1,8 @@
 """Test della cache persistente di chunk ed embedding."""
 
-import ragbench_rag.chunk_cache as chunk_cache
-import ragbench_rag.framework.indexing as indexing
-from ragbench_rag.chunk_cache import carica, chiave, salva
+import ragbench.storage.chunk_cache as chunk_cache
+import ragbench.integrations.llamaindex.indexing as indexing
+from ragbench.storage.chunk_cache import carica, chiave, salva
 
 
 def test_chiave_dipende_da_testo_chunker_parametri_e_modello():
@@ -35,7 +35,7 @@ def test_salva_e_carica_roundtrip(monkeypatch, tmp_path):
 
 
 def test_default_cache_root_stays_under_results_dir(monkeypatch, tmp_path):
-    import ragbench_rag.config as config
+    import ragbench.config as config
 
     monkeypatch.delenv("RAGBENCH_CHUNK_CACHE_DIR", raising=False)
     monkeypatch.setattr(config, "RESULTS_DIR", str(tmp_path))

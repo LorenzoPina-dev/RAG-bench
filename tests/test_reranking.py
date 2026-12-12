@@ -3,8 +3,8 @@
 from llama_index.core import QueryBundle
 from llama_index.core.schema import NodeWithScore, TextNode
 
-from ragbench_rag.pipeline.types import ConfigEsperimento
-from ragbench_rag.pipeline.executor import PipelineRAG
+from ragbench.pipeline.types import ConfigEsperimento
+from ragbench.pipeline.executor import PipelineRAG
 
 
 class FakeRetriever:

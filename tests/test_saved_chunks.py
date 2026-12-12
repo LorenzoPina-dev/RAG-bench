@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 from llama_index.core.indices import utils as index_utils
 
-import ragbench.chunk_cache as chunk_cache
+import ragbench.storage.chunk_cache as chunk_cache
 from ragbench.integrations.llamaindex import chunk_artifacts
 
 

@@ -4,9 +4,9 @@ import math
 
 import pytest
 
-from ragbench_rag.data import normalizza_campione
-from ragbench_rag.ground_truth import GroundTruthAlignmentEngine
-from ragbench_rag.metrics import (
+from ragbench.datasets.loadersets.loader import normalizza_campione
+from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
+from ragbench.evaluation.metrics import (
     aggrega_metriche,
     calcola_metriche_livello,
     calcola_metriche_ranking_con_pareggi,

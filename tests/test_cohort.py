@@ -1,4 +1,4 @@
-from ragbench_rag.cohort import select_common_cohort, select_individual_cohorts
+from ragbench.datasets.loadersets.splitting import select_common_cohort, select_individual_cohorts
 
 
 def test_common_cohort_is_intersection_of_all_chunk_grids_and_gold():

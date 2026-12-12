@@ -40,7 +40,7 @@ def estrai_retrieved_ids(
 def estrai_relevant_ids(
     sample: dict[str, Any], question_idx: int, nodes: list | None = None
 ) -> list[str]:
-    from ragbench.data import estrai_relevant_ids as extract_ids
+    from ragbench.datasets.loader import estrai_relevant_ids as extract_ids
 
     return extract_ids(sample, question_idx, nodes=nodes)
 

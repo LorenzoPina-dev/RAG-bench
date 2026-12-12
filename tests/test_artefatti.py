@@ -2,9 +2,9 @@
 
 from llama_index.core.schema import NodeWithScore, TextNode
 
-from ragbench_rag.artefatti import VERSIONI, Artefatti, chiave, firma_corpus
-from ragbench_rag.pipeline.types import ConfigEsperimento
-from ragbench_rag.pipeline.executor import PipelineRAG
+from ragbench.storage.artifacts import VERSIONI, Artefatti, chiave, firma_corpus
+from ragbench.pipeline.types import ConfigEsperimento
+from ragbench.pipeline.executor import PipelineRAG
 
 
 def _firma(**extra):

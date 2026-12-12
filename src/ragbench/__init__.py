@@ -24,10 +24,10 @@ _API_EXPORTS = {
     "run_benchmark_phase",
 }
 _DIRECT_EXPORTS = {
-    "BenchmarkConfig": (".benchmark_config", "BenchmarkConfig"),
+    "BenchmarkConfig": (".core.configuration", "BenchmarkConfig"),
     "ConfigEsperimento": (".pipeline.types", "ConfigEsperimento"),
-    "DatasetSample": (".data", "DatasetSample"),
-    "ExperimentSettings": (".benchmark_config", "ExperimentSettings"),
+    "DatasetSample": (".datasets.schemas", "DatasetSample"),
+    "ExperimentSettings": (".core.configuration", "ExperimentSettings"),
     "ExperimentStore": (".storage", "ExperimentStore"),
     "IndiceRAG": (".framework", "IndiceRAG"),
     "PipelineRAG": (".pipeline.executor", "PipelineRAG"),

@@ -32,7 +32,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
-from ragbench.statistical_analysis import (
+from ragbench.analysis.statistical_tests import (
     paired_bootstrap,
     paired_cluster_bootstrap,
     summarize,

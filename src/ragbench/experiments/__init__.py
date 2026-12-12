@@ -89,12 +89,12 @@ def esegui_esperimento(
     chunker. ``index_factory`` permette di riutilizzare nodi da un artifact
     persistito invece di eseguire di nuovo il chunker.
     """
-    from ragbench.data import costruisci_documenti
+    from ragbench.datasets.loader import costruisci_documenti
     from ragbench.framework import IndiceRAG, costruisci_indice
     from ragbench.pipeline.evaluation import valuta_su_dataset
     from ragbench.pipeline.executor import PipelineRAG
     from ragbench.runner import config_dict_run
-    from ragbench.runs import RunStore
+    from ragbench.storage.runs import RunStore
 
     documents = costruisci_documenti(samples)
     store = RunStore()

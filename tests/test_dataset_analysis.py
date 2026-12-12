@@ -2,7 +2,7 @@
 
 import pytest
 
-from esperimenti.dataset_analysis import (
+from ragbench.experiments.dataset_analysis import (
     PartitionAccumulator,
     profilo_domanda,
     raccomanda,

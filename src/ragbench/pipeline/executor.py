@@ -12,8 +12,8 @@ from llama_index.core.vector_stores import ExactMatchFilter, MetadataFilters
 from llama_index.retrievers.bm25 import BM25Retriever
 
 import ragbench.config as config
-from ragbench.artefatti import Artefatti, chiave, firma_corpus
-from ragbench.cache import BM25Cache
+from ragbench.storage.artifacts import Artefatti, chiave, firma_corpus
+from ragbench.storage.cache import BM25Cache
 from ragbench.framework import (
     IndiceRAG,
     Settings,
@@ -23,8 +23,8 @@ from ragbench.framework import (
     costruisci_retriever,
     get_llm,
 )
-from ragbench.ground_truth import GroundTruthAlignmentEngine
-from ragbench.metrics import (
+from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
+from ragbench.evaluation.metrics import (
     calcola_metriche_query_processing,
     calcola_metriche_reranking,
 )

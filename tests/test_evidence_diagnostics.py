@@ -1,7 +1,7 @@
-from ragbench_rag.ground_truth import GroundTruthAlignmentEngine
-from ragbench_rag.retrieval import RetrievedChunk
-from ragbench_rag.data import normalizza_campione
-from ragbench_rag.pipeline.evidence import diagnostiche_evidenza
+from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
+from ragbench.retrieval import RetrievedChunk
+from ragbench.datasets.loadersets.loader import normalizza_campione
+from ragbench.pipeline.evidence import diagnostiche_evidenza
 
 
 def test_partial_gold_sentence_reconstructs_across_two_retrieved_chunks():

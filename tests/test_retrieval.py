@@ -2,8 +2,8 @@
 
 from llama_index.core.schema import NodeWithScore, TextNode
 
-from ragbench_rag.cache import BM25Cache, chiave_indice
-from ragbench_rag.retrieval import normalizza_risultati
+from ragbench.storage.cache import BM25Cache, chiave_indice
+from ragbench.retrieval import normalizza_risultati
 
 
 def _nodo(chunk_id="c1", question_id=0, doc_idx=0, sentence_ids=None, score=0.5):
@@ -90,7 +90,7 @@ def test_chiave_indice_sensibile_al_contenuto():
 def test_qdrant_point_id_e_uuid_deterministico():
     import uuid
 
-    from ragbench_rag.framework import qdrant_point_id
+    from ragbench.framework import qdrant_point_id
 
     a = qdrant_point_id("q0_c0")
     b = qdrant_point_id("q0_c0")

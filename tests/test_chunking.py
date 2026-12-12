@@ -1,13 +1,13 @@
 """Test di chunking: provenienza, sentence ID, confini tra domande."""
 
-from ragbench_rag.data import (
+from ragbench.datasets.loadersets.loader import (
     assegna_chunk_ids,
     costruisci_documenti,
     normalizza_campione,
 )
-from ragbench_rag.chunking import crea_splitter
-from ragbench_rag.framework import _annota_provenienza
-from ragbench_rag.ground_truth import GroundTruthAlignmentEngine
+from ragbench.chunking import crea_splitter
+from ragbench.framework import _annota_provenienza
+from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
 
 
 def _samples():
@@ -103,7 +103,7 @@ def test_overlap_non_duplica_la_frase_nel_ranking_sentence_level():
     assert ranking.count("0b") == 1
 
 def test_analisi_chunking_usa_alignment_engine():
-    from ragbench_rag.metrics import calcola_metriche_chunking
+    from ragbench.evaluation.metrics import calcola_metriche_chunking
 
     samples = _samples()
     documents = costruisci_documenti(samples)
