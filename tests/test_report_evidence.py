@@ -1,4 +1,4 @@
-from report import _valori_per_query
+from ragbench_rag.report import _valori_per_query
 
 
 def test_paired_metric_extraction_supports_strict_and_inclusive_evidence():

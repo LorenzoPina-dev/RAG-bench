@@ -1,0 +1,12 @@
+dataset:
+  id: galileo-ai/ragbench
+  revision: 97808f3e5fd16ede40bbff6c2949af8139b2eb7b
+  subsets: [techqa, cuad]
+  split_roles:
+    exploration: train
+    comparison: validation
+    confirmation: test
+  minimum_chunks_per_question: 20
+  expected_sentence_gold_counts:
+    cuad: {evaluable: 418, total: 510}
+    techqa: {evaluable: 272, total: 304}

@@ -1,15 +1,19 @@
 """Test dell'isolamento del reranking: stesso candidate pool, solo ranking."""
 
+from llama_index.core import QueryBundle
 from llama_index.core.schema import NodeWithScore, TextNode
 
-from runner import ConfigEsperimento, PipelineRAG
+from ragbench_rag.pipeline.types import ConfigEsperimento
+from ragbench_rag.pipeline.executor import PipelineRAG
 
 
 class FakeRetriever:
     def __init__(self, n=10):
         self.n = n
+        self.queries = []
 
     def retrieve(self, query_bundle):
+        self.queries.append(query_bundle.query_str)
         return [
             NodeWithScore(
                 node=TextNode(
@@ -89,3 +93,44 @@ def test_latenze_separate():
     assert "rerank_s" in esito.timings
     assert "generation_s" in esito.timings
     assert "query_processing_s" in esito.timings
+
+
+def test_query_processing_artifact_is_used_as_retrieval_query():
+    cfg = ConfigEsperimento(
+        nome="retrieval", retrieval_mode="global", retrieval_only=True
+    )
+    retriever = FakeRetriever(2)
+    pipeline = _pipeline(cfg, [])
+    pipeline._stage_inputs = {0: {"transformed_query": "rewritten query"}}
+    pipeline._retriever = lambda question_id: retriever
+
+    outcome = pipeline.esegui("original query", question_id=0)
+
+    assert retriever.queries == ["rewritten query"]
+    assert outcome.transformed_query == "rewritten query"
+
+
+def test_ranking_artifacts_bypass_retrieval_and_reranking():
+    cfg = ConfigEsperimento(
+        nome="prompting", retrieval_mode="global", retrieval_only=True
+    )
+    pipeline = _pipeline(cfg, [])
+    nodes = FakeRetriever(2).retrieve(QueryBundle(query_str="query"))
+    pipeline._nodi_per_chunk = {
+        node.node.metadata["chunk_id"]: node.node for node in nodes
+    }
+    pipeline._stage_inputs = {
+        0: {
+            "transformed_query": "rewritten query",
+            "candidate_ids": [{"chunk_id": "c0"}, {"chunk_id": "c1"}],
+            "selected_ids": [{"chunk_id": "c1"}],
+        }
+    }
+    retriever = FakeRetriever(2)
+    pipeline._retriever = lambda question_id: retriever
+
+    outcome = pipeline.esegui("original query", question_id=0)
+
+    assert retriever.queries == []
+    assert outcome.transformed_query == "rewritten query"
+    assert [chunk.chunk_id for chunk in outcome.retrieved] == ["c1"]

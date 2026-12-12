@@ -1,0 +1,14 @@
+prompting:
+  zero_shot:
+    templates: [basic, context_aware]
+  few_shot:
+    examples_count: [1, 2, 3, 5]
+  structured:
+    templates:
+      - role_based
+      - context_question_instructions
+      - citation_required
+      - json_output
+  query_decomposition:
+    max_subqueries: [2, 3, 5]
+    aggregation: [merge_context, independent_answers, synthesize_answers]

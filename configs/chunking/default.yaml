@@ -1,0 +1,14 @@
+chunking:
+  fixed:
+    chunk_sizes: [64, 128, 256]
+    overlaps: [0, 16, 32]
+  recursive:
+    chunk_sizes: [64, 128, 256]
+    overlaps: [0, 16, 32]
+    separators: ["\n\n", "\n", ".", " "]
+  sentence:
+    sentences_per_chunk: [2, 4, 6, 8]
+    overlap_sentences: [0, 1, 2]
+  semantic:
+    similarity_thresholds: [0.65, 0.75, 0.85]
+    buffer_sizes: [0, 1, 2]

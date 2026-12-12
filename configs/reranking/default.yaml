@@ -1,0 +1,11 @@
+reranking:
+  cross_encoder:
+    models:
+      - BAAI/bge-reranker-base
+      - BAAI/bge-reranker-v2-m3
+    candidate_k: [5, 10, 20]
+    final_k: [3, 5, 10]
+  llm:
+    models: [LOCAL_LLM]
+    candidate_k: [5, 10, 20]
+    final_k: [3, 5, 10]

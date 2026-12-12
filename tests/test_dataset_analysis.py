@@ -2,7 +2,7 @@
 
 import pytest
 
-from analizza_dataset import (
+from esperimenti.dataset_analysis import (
     PartitionAccumulator,
     profilo_domanda,
     raccomanda,

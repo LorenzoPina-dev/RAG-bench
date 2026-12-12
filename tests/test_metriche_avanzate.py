@@ -2,14 +2,23 @@ from types import SimpleNamespace
 
 import pytest
 
-from metriche_avanzate import (
+from ragbench_rag.metrics import (
     calcola_metriche_chunking,
     calcola_metriche_embedding,
     calcola_metriche_generazione,
     calcola_metriche_query_processing,
     calcola_metriche_reranking,
     descriptive_stats,
+    percentile,
 )
+
+
+def test_legacy_module_reexports_canonical_metric_functions():
+    from ragbench_rag.metriche_avanzate import (
+        calcola_metriche_chunking as legacy_chunking_metrics,
+    )
+
+    assert legacy_chunking_metrics is calcola_metriche_chunking
 
 
 def _chunk(chunk_id, text, start, end):
@@ -26,6 +35,7 @@ def test_descriptive_stats_interpolates_and_filters_nonfinite():
     assert stats["mean"] == pytest.approx(2.5)
     assert stats["p25"] == pytest.approx(1.75)
     assert stats["p95"] == pytest.approx(3.85)
+    assert stats["p95"] == pytest.approx(percentile([1, 2, 3, 4], 95))
     assert descriptive_stats([])["p95"] is None
 
 

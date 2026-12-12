@@ -1,0 +1,3 @@
+single_factor:
+  mode: staged
+  phases: [chunking, query_processing, retrieval, reranking, prompting]

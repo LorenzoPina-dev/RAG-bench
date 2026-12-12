@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from runs import RunStore
+from ragbench_rag.runs import RunStore
 
 
 def _crea(store, run_id="r1", config_dict=None):
@@ -98,7 +98,7 @@ def test_cli_run_config_non_valida_fallisce_prima_del_download():
 
 
 def test_confronto_paired_stesse_query():
-    from report import confronto_paired
+    from ragbench_rag.report import confronto_paired
 
     manifest = {
         "dataset": "galileo-ai/ragbench",

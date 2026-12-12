@@ -1,4 +1,4 @@
-from dataset_audit import audit_cross_split_overlap, audit_records
+from ragbench_rag.dataset_audit import audit_cross_split_overlap, audit_records
 
 
 def techqa_pair(index, generator):
@@ -106,6 +106,12 @@ def test_conflicting_gold_is_not_double_counted_as_missing_gold():
     assert summary["missing_gold_tasks"] == 0
     assert summary["missing_gold_rate"] == 0.0
     assert summary["gold_non_evaluable_tasks"] == 1
+    assert summary["gold_evaluable_rows"] == 2
+    assert summary["gold_non_evaluable_rows"] == 0
+    assert summary["evaluable_row_rate"] == 1.0
+    assert summary["non_evaluable_row_rate"] == 0.0
+    assert audit["task_records"][0]["gold_evaluable_variants"] == 2
+    assert audit["task_records"][0]["gold_non_evaluable_variants"] == 0
 
 
 def test_dataset_audit_reports_annotation_rates_and_token_distributions():
@@ -118,3 +124,16 @@ def test_dataset_audit_reports_annotation_rates_and_token_distributions():
     assert summary["invalid_reference_rate"] == 0.0
     assert summary["gold_token_count"] > 0
     assert summary["distributions"]["corpus_length_tokens"]["n"] == 2
+
+
+def test_annotated_rows_are_distinct_from_source_aligned_gold():
+    row = techqa_pair(3, "GPT")
+    row["all_relevant_sentence_keys"] = ["missing"]
+    audit, _ = audit_records([row], dataset="techqa", split="validation")
+
+    summary = audit["summary"]
+    assert summary["gold_evaluable_rows"] == 1
+    assert summary["gold_non_evaluable_rows"] == 0
+    assert summary["gold_source_aligned_rows"] == 0
+    assert summary["gold_source_unaligned_rows"] == 1
+    assert summary["gold_non_evaluable_tasks"] == 1

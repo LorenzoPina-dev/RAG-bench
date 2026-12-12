@@ -1,6 +1,6 @@
 import pytest
 
-from statistical_analysis import paired_bootstrap, paired_cluster_bootstrap, paired_crossed_cluster_bootstrap, summarize
+from ragbench_rag.statistical_analysis import paired_bootstrap, paired_cluster_bootstrap, paired_crossed_cluster_bootstrap, summarize
 
 
 def test_paired_bootstrap_requires_same_task_ids():

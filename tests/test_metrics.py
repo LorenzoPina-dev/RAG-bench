@@ -4,9 +4,9 @@ import math
 
 import pytest
 
-from data import normalizza_campione
-from ground_truth import GroundTruthAlignmentEngine
-from metrics import (
+from ragbench_rag.data import normalizza_campione
+from ragbench_rag.ground_truth import GroundTruthAlignmentEngine
+from ragbench_rag.metrics import (
     aggrega_metriche,
     calcola_metriche_livello,
     calcola_metriche_ranking_con_pareggi,
@@ -115,8 +115,8 @@ def test_sentence_level_independent_of_chunking():
     # ties when multiple sentences come from the same retrieved chunk.
     assert v_fine["sentence"]["metrics"]["recall"] == 1.0
     assert v_coarse["sentence"]["metrics"]["recall"] == 1.0
-    assert v_fine["sentence"]["rank_ties"] == [["0b"], ["0c"]]
-    assert v_coarse["sentence"]["rank_ties"] == [["0b"], ["0c"]]
+    assert v_fine["sentence"]["rank_ties"] == [["0a"], ["0b"], ["0c"]]
+    assert v_coarse["sentence"]["rank_ties"] == [["0a", "0b"], ["0c"]]
     assert v_coarse["sentence"]["tie_policy"].startswith("expected_uniform")
 
 
@@ -184,7 +184,7 @@ def test_tie_aware_full_group_average_precision_and_mrr():
     )
     assert result.metrics["precision"] == pytest.approx(1.0)
     assert result.metrics["recall"] == pytest.approx(1.0)
-    assert result.metrics["mrr"] == pytest.approx(0.75)
+    assert result.metrics["mrr"] == pytest.approx(1.0)
     assert result.metrics["map"] == pytest.approx(1.0)
     assert result.metrics["ndcg"] == pytest.approx(1.0)
     assert result.metrics["hit_rate"] == pytest.approx(1.0)

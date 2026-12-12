@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from runner import PipelineRAG
+from ragbench_rag.pipeline.executor import PipelineRAG
 
 
 def test_pipeline_rejects_candidate_from_another_task():

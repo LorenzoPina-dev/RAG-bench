@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from chunking_report import _best, genera_report_chunking
+from esperimenti.chunking_report import _best, genera_report_chunking
 
 
 def _row(

@@ -1,0 +1,254 @@
+"""Validated experiment configuration and deterministic phase-grid expansion."""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+import yaml
+
+PHASES = (
+    "chunking",
+    "query_processing",
+    "retrieval",
+    "reranking",
+    "prompting",
+)
+
+_REQUIRED_CONFIGS = {
+    "experiment": "default.yaml",
+    "dataset": "datasets/ragbench.yaml",
+    "single_factor": "experiments/single_factor.yaml",
+    "full_pipeline": "experiments/full_pipeline.yaml",
+    "chunking": "chunking/default.yaml",
+    "retrieval": "retrieval/default.yaml",
+    "reranking": "reranking/default.yaml",
+    "query_processing": "query_processing/default.yaml",
+    "prompting": "prompting/default.yaml",
+}
+
+
+@dataclass(frozen=True)
+class ExperimentSettings:
+    name: str
+    output_dir: str
+    seed: int
+    mode: str
+    dataset_id: str
+    revision: str
+    subsets: tuple[str, ...]
+    split_roles: Mapping[str, str]
+    minimum_chunks_per_question: int
+    expected_sentence_gold_counts: Mapping[str, Mapping[str, int]]
+    embedding_model: str
+    llm: str
+
+
+@dataclass(frozen=True)
+class BenchmarkConfig:
+    settings: ExperimentSettings
+    grids: Mapping[str, Mapping[str, Any]]
+    config_dir: Path
+    default_phases: tuple[str, ...]
+
+
+def _default_config_dir() -> Path:
+    checkout = Path(__file__).resolve().parents[3] / "configs"
+    if checkout.is_dir():
+        return checkout
+    installed = Path(sys.prefix) / "share" / "ragbench-rag" / "configs"
+    if installed.is_dir():
+        return installed
+    raise FileNotFoundError(
+        "Directory configs/ not found. Pass config_dir or install package data."
+    )
+
+
+def _load_yaml(path: Path, section: str) -> Mapping[str, Any]:
+    with path.open(encoding="utf-8") as handle:
+        content = yaml.safe_load(handle)
+    if not isinstance(content, dict) or not isinstance(content.get(section), dict):
+        raise ValueError(f"{path} must contain a mapping named '{section}'.")
+    return content[section]
+
+
+def load_benchmark_config(
+    config_dir: os.PathLike[str] | str | None = None,
+) -> BenchmarkConfig:
+    """Load all experiment YAML files and validate stable run settings."""
+    root = Path(config_dir) if config_dir is not None else _default_config_dir()
+    values = {
+        section: _load_yaml(root / filename, section)
+        for section, filename in _REQUIRED_CONFIGS.items()
+    }
+    experiment = values.pop("experiment")
+    dataset = values.pop("dataset")
+    models = experiment.get("models")
+    if not isinstance(dataset, dict) or not isinstance(models, dict):
+        raise ValueError("default.yaml and datasets/ragbench.yaml are invalid.")
+    single_factor = values.pop("single_factor")
+    full_pipeline = values.pop("full_pipeline")
+    split_roles = dataset.get("split_roles")
+    if not isinstance(split_roles, dict) or set(split_roles) != {
+        "exploration",
+        "comparison",
+        "confirmation",
+    }:
+        raise ValueError(
+            "split_roles must define exploration, comparison, and confirmation."
+        )
+    if len(set(split_roles.values())) != 3:
+        raise ValueError("Exploration, comparison, and confirmation splits must differ.")
+    mode = str(single_factor.get("mode", "staged"))
+    if mode not in {"staged", "full_factorial"}:
+        raise ValueError("mode must be 'staged' or 'full_factorial'.")
+    settings = ExperimentSettings(
+        name=str(experiment["name"]),
+        output_dir=str(experiment["output_dir"]),
+        seed=int(experiment["seed"]),
+        mode=mode,
+        dataset_id=str(dataset["id"]),
+        revision=str(dataset["revision"]),
+        subsets=tuple(str(value).lower() for value in dataset["subsets"]),
+        split_roles=dict(split_roles),
+        minimum_chunks_per_question=int(dataset["minimum_chunks_per_question"]),
+        expected_sentence_gold_counts=dict(
+            dataset.get("expected_sentence_gold_counts", {})
+        ),
+        embedding_model=str(models["embedding"]),
+        llm=str(models["llm"]),
+    )
+    phases = full_pipeline.get("phases")
+    if (
+        not isinstance(phases, list)
+        or not phases
+        or any(phase not in PHASES for phase in phases)
+        or len(set(phases)) != len(phases)
+    ):
+        raise ValueError("full_pipeline.phases must contain unique known phases.")
+    grids = {phase: values[phase] for phase in PHASES}
+    return BenchmarkConfig(
+        settings=settings,
+        grids=grids,
+        config_dir=root,
+        default_phases=tuple(phases),
+    )
+
+
+def _config_id(phase: str, values: Mapping[str, Any]) -> str:
+    canonical = json.dumps(values, sort_keys=True, separators=(",", ":"), default=str)
+    digest = hashlib.sha256(f"{phase}:{canonical}".encode("utf-8")).hexdigest()[:12]
+    return f"{phase}-{digest}"
+
+
+def _products(params: Mapping[str, Any]):
+    keys = [
+        key
+        for key, value in params.items()
+        if isinstance(value, list) and key != "separators"
+    ]
+    fixed = {key: value for key, value in params.items() if key not in keys}
+    choices = [params[key] for key in keys]
+    for combination in itertools.product(*choices) if choices else [()]:
+        yield {**fixed, **dict(zip(keys, combination))}
+
+
+def generate_phase_configs(
+    config: BenchmarkConfig,
+    phase: str,
+) -> list[dict[str, Any]]:
+    """Expand one phase grid to stable, auditable configuration records.
+
+    Invalid chunk overlaps are retained with ``runnable=False`` so preflight
+    output explains why they were not executed.
+    """
+    if phase not in PHASES:
+        raise ValueError(f"Unknown phase {phase!r}; expected one of {PHASES}.")
+    grid = config.grids[phase]
+    rows: list[dict[str, Any]] = []
+    for strategy, params in grid.items():
+        if not isinstance(params, dict):
+            raise ValueError(f"{phase}.{strategy} must be a mapping.")
+        products = list(_products(params))
+        if phase == "retrieval" and strategy == "hybrid":
+            products = [
+                values
+                for values in products
+                if values.get("fusion") != "RRF"
+                or values.get("dense_weight") == 0.3
+            ]
+        if phase == "reranking" and strategy != "llm":
+            products = [
+                {key: value for key, value in values.items() if key != "scoring_methods"}
+                for values in products
+            ]
+            products = list({json.dumps(x, sort_keys=True): x for x in products}.values())
+        for values in products:
+            row: dict[str, Any] = {
+                "phase": phase,
+                "strategy": strategy,
+                "configuration": values,
+                "runnable": True,
+                "reason": None,
+            }
+            if phase == "chunking":
+                if strategy in {"fixed", "recursive"}:
+                    size = values["chunk_sizes"]
+                    overlap = values["overlaps"]
+                    row["configuration"] = {
+                        "chunk_size": size,
+                        "chunk_overlap": overlap,
+                        **({"separators": values["separators"]} if strategy == "recursive" else {}),
+                    }
+                    if overlap >= size:
+                        row["runnable"] = False
+                        row["reason"] = "chunk_overlap_must_be_less_than_chunk_size"
+                elif strategy == "sentence":
+                    size = values["sentences_per_chunk"]
+                    overlap = values["overlap_sentences"]
+                    row["configuration"] = {
+                        "sentences_per_chunk": size,
+                        "overlap_sentences": overlap,
+                    }
+                    if overlap >= size:
+                        row["runnable"] = False
+                        row["reason"] = "overlap_sentences_must_be_less_than_chunk_size"
+                elif strategy == "semantic":
+                    threshold = float(values["similarity_thresholds"])
+                    row["configuration"] = {
+                        "similarity_threshold": threshold,
+                        "buffer_size": values["buffer_sizes"],
+                    }
+                    if not -1.0 <= threshold <= 1.0:
+                        row["runnable"] = False
+                        row["reason"] = "cosine_threshold_out_of_range"
+            row["configuration_id"] = _config_id(
+                phase, {"strategy": strategy, **row["configuration"]}
+            )
+            rows.append(row)
+    return rows
+
+
+def preflight(config: BenchmarkConfig) -> dict[str, Any]:
+    """Summarize runnable/invalid configuration counts without loading models."""
+    counts = {}
+    for phase in PHASES:
+        rows = generate_phase_configs(config, phase)
+        counts[phase] = {
+            "total": len(rows),
+            "runnable": sum(row["runnable"] for row in rows),
+            "invalid": sum(not row["runnable"] for row in rows),
+        }
+    return {
+        "experiment": config.settings.name,
+        "mode": config.settings.mode,
+        "phases": counts,
+        "total_configurations": sum(v["total"] for v in counts.values()),
+        "total_runnable": sum(v["runnable"] for v in counts.values()),
+    }

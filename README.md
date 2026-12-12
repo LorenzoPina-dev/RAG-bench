@@ -16,21 +16,22 @@ dataset, campioni, corpus, modello di embedding, LLM e infrastruttura.
 
 | Modulo | Responsabilità |
 | --- | --- |
-| `config.py` | Configurazione via variabili d'ambiente, default e costanti |
-| `data.py` | Loader normalizzato (`DatasetSample`), campionamento deterministico, documenti e frasi originali |
-| `ground_truth.py` | `GroundTruthAlignmentEngine`: mapping stabile frase ↔ chunk, copertura e provenienza |
-| `chunking.py` | Factory degli splitter e conteggio token tiktoken |
-| `retrieval.py` | Schema comune `RetrievedChunk` per dense, sparse, hybrid e reranked |
-| `cache.py` | Chiavi deterministiche per indici e cache BM25 |
-| `framework_base.py` | Indice Qdrant, retriever, reranker, query transform, prompt, modelli lazy |
-| `runner.py` | `PipelineRAG`, esecuzione per domanda e orchestrazione della valutazione |
-| `metrics.py` | Metriche chunk/sentence, RAGAS lazy, profiler CPU/GPU opzionale |
-| `experiments.py` | Configurazioni degli esperimenti e resume |
-| `runs.py` | Run ID, manifest, persistenza senza overwrite, ricerca run completate |
-| `report.py` | Riepiloghi, confronti paired con bootstrap, grafici |
-| `chunking_study.py` | Studio dedicato alla qualità del chunking: griglia metodo × dimensione, metriche per task, aggregati e coorte |
-| `chunking_report.py` | Report dello studio di chunking: ranking, tabelle, grafici e relazione in italiano |
-| `src/ragbench_rag/cli.py` | Entry point `ragbench-rag` |
+| `src/ragbench/core/` | Configurazione, tipi condivisi e contratti della libreria |
+| `src/ragbench/datasets/` | Loader Hugging Face, normalizzazione, identità, split e cache |
+| `src/ragbench/chunking/` | Factory LlamaIndex e strategie fixed, recursive, sentence e semantic |
+| `src/ragbench/retrieval/`, `reranking/`, `query_processing/`, `prompting/` | Schemi e logica specifica per ogni fase RAG |
+| `src/ragbench/integrations/llamaindex/` | Adapter per indici, retriever, modelli, query transforms e prompt LlamaIndex |
+| `src/ragbench/pipeline/` | Executor, checkpoint, metriche per task, contesto e diagnostica |
+| `src/ragbench/evaluation/` | Metriche di retrieval, chunking, reranking, generazione e performance |
+| `src/ragbench/experiments/` | Runner e moduli indipendenti per le fasi del benchmark |
+| `src/ragbench/storage/` | Manifest versionati e risultati Parquet atomici/riprendibili |
+| `src/ragbench/analysis/`, `reporting/` | Analisi statistica ed esportazione dei risultati |
+| `configs/` | Configurazione base, dataset, esperimenti e griglie separate per fase |
+| `esperimenti/`, `ragbench_rag/` | Facade di compatibilità per gli import e gli script esistenti |
+
+Per diagnosticare un risultato inatteso, partire da [docs/AI_DEBUG_INDEX.md](docs/AI_DEBUG_INDEX.md):
+collega il sintomo alla fase, al modulo, all'artefatto e ai test mirati.
+L'indice di tutta la documentazione è [docs/index.md](docs/index.md).
 
 ## Requisiti
 
@@ -59,7 +60,8 @@ e il cross-encoder girano su CPU salvo diversa configurazione di PyTorch.
 
 ## Configurazione
 
-Le impostazioni si controllano tramite variabili d'ambiente (vedi `config.py`):
+Le impostazioni si controllano tramite variabili d'ambiente (vedi
+`src/ragbench/config.py`):
 
 | Variabile | Default | Descrizione |
 | --- | --- | --- |
@@ -106,6 +108,10 @@ fallback che rende rilevanti tutti i documenti o tutte le frasi.
 - Se un campione non espone `all_relevant_sentence_keys`, non è valutabile a
   livello di gold: viene registrato con un motivo esplicito e non produce zeri
   fittizi.
+- `ragbench.load_rows()` mantiene le righe originali per l'audit; con
+  `unique=True` (default) canonicalizza i task. `load_samples()` offre gli
+  stessi dati nello schema normalizzato. Le metriche riportano separatamente
+  varianti/righe e task canonici: non sono denominatori intercambiabili.
 
 ## GroundTruthAlignmentEngine
 
@@ -169,26 +175,60 @@ adapter NVIDIA (NVML) e AMD Linux (sysfs), con fallback CPU-safe e valori
 
 ## Esperimenti
 
-Gli esperimenti sono divisi per livello in `livelli/` (un modulo per fase) e
-`experiments.py` resta come facade per CLI, test e script. Ogni livello espone
-`LIVELLO`, `NOMI` e `configurazioni(prof, subset, nome)`.
+L'implementazione attiva e il runner sono in `src/ragbench/experiments/`;
+`esperimenti/` resta una facade per gli script storici. Le griglie sono nei
+file `configs/`. Il benchmark primario usa TechQA e CuAD, confronta le
+dimensioni 64/128/256 e registra solo le configurazioni di chunking che
+producono almeno 20 chunk per ciascuna domanda. Ogni fase scrive risultati
+Parquet e il manifest in `results/experiments/<experiment-id>/`.
+
+Per eseguire o riprendere fasi da script/notebook:
+
+```python
+from ragbench import run_benchmark
+
+result = run_benchmark(
+    subset="techqa",
+    split_role="comparison",
+    phases=("chunking", "retrieval"),
+    num_samples=0,
+)
+
+run_benchmark(
+    subset="techqa",
+    split_role="comparison",
+    phases=("retrieval",),
+    experiment_id=result["experiment_id"],
+    resume=True,
+)
+```
+
+Il riepilogo di ogni fase riporta configurazioni eseguite/escluse,
+valutabili/non valutabili, K richiesti e copertura del corpus.
+`mode: full_factorial` è riservato ma non ancora implementato; il runner lo
+rifiuta esplicitamente invece di eseguire una strategia diversa in silenzio.
+Il resume riusa gli artifact della stessa fase solo se input e configurazione
+corrispondono. Le fasi successive eseguono ancora la pipeline LlamaIndex per
+produrre i propri risultati, ma quando esiste un artifact di chunking usano
+quella configurazione salvata per creare l'indice senza rechunking. Ranking,
+prompt e altri output di fase non sono ancora input nativi delle fasi seguenti.
 
 | Nome CLI | Modulo | Componente variata |
 | --- | --- | --- |
-| `baseline` | `livelli/chunking.py` | Recursive + hybrid + zero-shot |
-| `chunking`, `chunking_grid` | `livelli/chunking.py` | Fixed, recursive e semantic su 64/128/256 (override con `CHUNK_GRID_SIZES` e `CHUNK_GRID_METHODS`) |
-| `retrieval` | `livelli/retrieval.py` | Dense, sparse (BM25), hybrid × Top-K per sotto-dataset |
-| `reranking` | `livelli/reranking.py` | Baseline, cross-encoder e LLM, **stesso candidate pool** |
-| `query_processing` | `livelli/query_processing.py` | Rewriting, expansion, HyDE, decomposition |
-| `prompting` | `livelli/prompting.py` | Zero-shot, few-shot, structured, context formatting |
-| `composizione`, `best_generation` | `livelli/composizione.py` | Tecniche cumulative e configurazione finale |
+| `baseline` | `esperimenti/chunking.py` | Recursive + hybrid + zero-shot |
+| `chunking`, `chunking_grid` | `esperimenti/chunking.py` | Fixed, recursive e semantic su 64/128/256 (override con `CHUNK_GRID_SIZES` e `CHUNK_GRID_METHODS`) |
+| `retrieval` | `esperimenti/retrieval.py` | Dense, sparse (BM25), hybrid × Top-K per sotto-dataset |
+| `reranking` | `esperimenti/reranking.py` | Baseline, cross-encoder e LLM, **stesso candidate pool** |
+| `query_processing` | `esperimenti/query_processing.py` | Rewriting, expansion, HyDE, decomposition |
+| `prompting` | `esperimenti/prompting.py` | Zero-shot, few-shot, structured, context formatting |
+| `composizione`, `best_generation` | `esperimenti/composizione.py` | Tecniche cumulative e configurazione finale |
 
 Il reranking è confrontato a parità di pool: baseline e reranker ricevono gli
 stessi `candidate_k` chunk; la baseline prende i primi `top_k`, il reranker
 riordina lo stesso pool. La decomposizione è trattata come **query processing**,
 non come prompting.
 
-I profili di riferimento sono in `livelli/base.py`: TechQA usa recursive 128/26,
+I profili di riferimento sono in `esperimenti/base.py`: TechQA usa recursive 128/26,
 Top-10 e pool 20; CuAD recursive 256/51, Top-20 e pool 30. Nello studio long
 context il chunker vincente viene forzato con `-Chunker fixed -ChunkSize 256
 -ChunkOverlap 51`. Il sweep retrieval usa K=5/10/20 per TechQA e K=5/10/20/30
@@ -207,7 +247,7 @@ uv run ragbench-rag datasets
 uv run ragbench-rag run --experiment chunking --dataset techqa --split validation --samples 20 --seed 42
 
 # Una singola configurazione, senza RAGAS
-uv run ragbench-rag run --experiment reranking --config cross_encoder_pool8_top3 --no-ragas
+uv run ragbench-rag run --experiment reranking --dataset techqa --config cross_encoder_pool20_top10 --no-ragas
 
 # Riprende le configurazioni già completate senza sovrascrivere
 uv run ragbench-rag run --experiment retrieval --resume
@@ -228,11 +268,14 @@ per task e produce aggregati di dataset, coorte e (per CuAD) aggregati per
 contratto e template.
 
 ```bash
-# Entrambi i dataset, grant principale 64/128/256, tutte le tecniche
+# Benchmark primario: recursive, 64/128/256, almeno 20 chunk per task
 uv run ragbench-rag chunking-study --dataset both --split validation \
-  --sizes 64,128,256 \
-  --methods fixed,recursive,semantic,sentence,sentence_window,hierarchical \
+  --sizes 64,128,256 --methods recursive \
   --samples 0 --min-chunks 20
+
+# Tecniche alternative, come analisi secondaria
+uv run ragbench-rag chunking-study --dataset techqa \
+  --sizes 64,128,256 --methods fixed,semantic,sentence
 
 # Prima un campione rapido
 uv run ragbench-rag chunking-study --dataset techqa --samples 3 \
@@ -258,6 +301,18 @@ Output in `results/<dataset>/chunking_study/<timestamp>/`:
 Il report finisce in `<studio>/report/`: `relazione.md` (narrativa in italiano),
 `rankings.csv`/`.md`, `tables/*`, `figures/*` e `summary.json`.
 
+Per lo split di riferimento sono attese annotazioni gold a livello di frase in
+272/304 righe TechQA e 418/510 righe CuAD. Sono conteggi delle annotazioni
+originali, non dei task canonici; l'audit distingue inoltre righe con
+riferimenti non allineati, conflitti, task canonici e coorte. Ogni confronto
+primario usa solo la coorte comune con gold non conflittuale e almeno 20 chunk
+in tutte le configurazioni.
+
+Le metriche di retrieval riportano anche il K richiesto, il numero effettivo
+di chunk recuperati, la copertura dei chunk e la copertura dei token del corpus.
+In questo modo un risultato con pochi candidati disponibili non viene
+confuso con un ranking che ha saturato il corpus.
+
 Protocollo TechQA: le due righe per domanda (annotazioni GPT e Claude) sono
 trattate come **varianti**, senza unione né voto di maggioranza. Le metriche
 gold sono calcolate separatamente per variante; il valore di primo livello è la
@@ -266,12 +321,8 @@ la sensibilità. Gold Span Coverage misura l'unione dei chunk; Gold Span
 Integrity misura la presenza integrale in un singolo chunk: sono riportate
 entrambe.
 
-Gli script storici sono stati spostati in `old/` (`esperimento_0_baseline.py`,
-..., `esperimento_6_chunking_metrics.py`, `run_all.py`) e in
-`scripts/old/` (vecchi orchestratori e report degli studi precedenti).
-Restano attivi solo `scripts/run_longcontext_study.ps1`,
-`scripts/report_chunk_grid.py`, `scripts/report_livelli.py` e
-`scripts/aggregate_runs.py`.
+Gli script storici restano in `old/` e `scripts/old/`; gli esperimenti esistenti
+continuano a funzionare tramite le facade in `esperimenti/`.
 
 ## Riproducibilità e run store
 
@@ -307,20 +358,15 @@ prompt o reranker riusa il pool di retrieval, mentre se un `chunk_id` non
 esiste più l'artefatto viene ignorato e ricalcolato. Le righe sono in JSONL e
 l'ultima riga per `sample_id` vince, così un rilancio interrotto si corregge.
 
-`results/reports/livelli_summary.md` e `.csv` raccolgono per subset e livello
-configurazioni, metriche di retrieval, RAGAS, performance e conteggi degli
-artefatti:
-
-```bash
-python scripts/report_livelli.py --study-dir results/study_longcontext_20261210
-```
+I report delle run si generano con `ragbench-rag report --run <run_id>`; i
+report dello studio chunking vengono salvati nella directory dello studio.
 
 ### Cache dei chunk (CuAD)
 
-CuAD riusa ogni contratto per cinque domande. `chunk_cache.py` salva su disco
+CuAD riusa ogni contratto per cinque domande. `src/ragbench/storage/chunk_cache.py` salva su disco
 i chunk e i loro embedding con chiave `(testo del documento, chunker,
 parametri, modello di embedding)`, in `results/.chunk-cache/`. In
-`framework_base.costruisci_nodi` i documenti con lo stesso testo vengono
+`src/ragbench/integrations/llamaindex/indexing.py` i documenti con lo stesso testo vengono
 chunkati una sola volta e i nodi vengono clonati per ogni occorrenza, usando
 la provenienza della domanda corrente. Il corpus caricato in Qdrant resta
 comunque solo quello della domanda (modalità `per_question`).
@@ -328,6 +374,21 @@ comunque solo quello della domanda (modalità `per_question`).
 L'allineamento frase↔chunk usa tokenizzazione memorizzata e un prefiltro a
 n-grammi prima di `SequenceMatcher`: su CuAD riduce il costo di circa 7 volte
 senza cambiare la semantica dei match.
+
+### API per script e notebook
+
+L'API pubblica evita di ricostruire a mano loader, documenti, profili e cache.
+`build_index()` applica il profilo del subset e riusa automaticamente chunk ed
+embedding dei contratti CuAD ripetuti. L'esempio end-to-end usa una domanda
+(richiede Qdrant e Ollama attivi):
+
+```bash
+uv run python examples/quickstart.py --dataset cuad
+```
+
+Le funzioni di componente (`build_retriever`, `build_postprocessors`,
+`build_query_transform`, `build_prompt`) e `run_phase()` sono esportate da
+`ragbench`; `ragbench_rag` resta disponibile per gli import precedenti.
 
 ## Report
 
@@ -398,17 +459,18 @@ end-to-end con chunking reale, valutazione e report su dataset sintetico.
   in caso di errore il benchmark continua e registra `ragas_reason`.
 - Il monitoraggio GPU è opzionale: senza `pynvml` o sysfs AMD i campi GPU sono
   `None`.
-- Il pacchetto installato come wheel include solo `ragbench_rag`; i moduli
-  storici vivono nella root del repository. L'entry point funziona quindi in
-  modalità editable/uv dal repository.
+- Il package include la facciata `ragbench`, i moduli runtime e i livelli;
+  la suite verifica gli import pubblici e la costruzione dell'indice in modo
+  isolato dai servizi esterni.
 - I risultati prodotti con versioni precedenti del codice non sono
   confrontabili con le run attuali: usare solo run con lo stesso manifest e la
   stessa versione.
 
 
-## Protocollo RAG-Bench V2 (TechQA / CuAD)
+## Audit e studio RAG-Bench
 
-La branch refactor/benchmark-v2 aggiunge audit e studio separati per i due subset. I conteggi 304/152 per TechQA e 510/102/41 per CuAD sono **controlli attesi**, non risultati reali finché l'audit non viene eseguito sulla revisione fissata.
+Audit e studio si eseguono separatamente per subset; i conteggi sintetici
+seguenti sono attesi e vanno verificati sulla revisione fissata:
 
     uv run ragbench-rag audit --dataset techqa --split validation
     uv run ragbench-rag audit --dataset cuad --split validation

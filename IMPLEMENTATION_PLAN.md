@@ -3,6 +3,9 @@
 **Branch:** refactor/benchmark-v2  
 **Primary datasets:** TechQA and CuAD; validation split; revision pinned in config.py.
 
+> Historical implementation snapshot. Current module paths and diagnostics are
+> in [docs/AI_DEBUG_INDEX.md](docs/AI_DEBUG_INDEX.md).
+
 ## Initial audit
 
 The repository already had a modular LlamaIndex pipeline, per-task document construction, GroundTruthAlignmentEngine, strict/inclusive chunk and sentence metrics, dense/sparse/hybrid retrieval, reranking, query processing, prompting, optional RAGAS, Qdrant/Ollama, artifact caching, RunStore, reporting and level-based experiments.

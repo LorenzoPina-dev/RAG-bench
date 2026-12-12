@@ -1,4 +1,4 @@
-from livelli import configurazioni_esperimento
+from esperimenti import configurazioni_esperimento
 
 
 def test_context_budget_level_builds_fixed_k_configurations(monkeypatch):

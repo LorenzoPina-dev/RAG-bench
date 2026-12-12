@@ -7,7 +7,7 @@ import random
 import pandas as pd
 import pytest
 
-from phase_report import genera_relazione_fase
+from ragbench_rag.phase_report import genera_relazione_fase
 
 
 def _frames(configs, n_tasks=40, *, cuad=False, seed=0, extra=None):
@@ -25,6 +25,10 @@ def _frames(configs, n_tasks=40, *, cuad=False, seed=0, extra=None):
                 "retrieval.sentence_strict.metrics.ndcg": value,
                 "retrieval.sentence_strict.metrics.recall": min(1.0, value + 0.1),
                 "evidence_diagnostics.evidence_coverage_at_k": min(1.0, value + 0.05),
+                "evidence_diagnostics.requested_k": cfg.get("top_k", 1),
+                "evidence_diagnostics.retrieved_chunk_count": min(
+                    cfg.get("top_k", 1), 5
+                ),
                 "evidence_diagnostics.token_coverage_at_k": min(1.0, 0.2 + 0.05 * cfg.get("top_k", 1)),
                 "total_latency_s": 0.1 * (cfg.get("top_k", 1) or 1),
                 "latency_scope": "retrieval_only",
@@ -71,6 +75,8 @@ def test_retrieval_phase_ranks_known_best_and_writes_report(tmp_path):
         assert (tmp_path / figure).exists(), figure
     for table in ("ranking_primary", "metrics_ci", "paired_vs_baseline", "evaluability", "per_question_primary"):
         assert (tmp_path / "tables" / f"{table}.csv").exists(), table
+    metric_labels = set(pd.read_csv(tmp_path / "tables" / "metrics_ci.csv")["metrica"])
+    assert {"Requested K", "Retrieved Chunks@K"} <= metric_labels
     for figure in summary["figures"]:
         assert "Dataset: techqa" in figure["caption"] and "Split: validation" in figure["caption"]
         if figure["file"] == "fig_latency.png":
@@ -164,7 +170,7 @@ def test_context_budget_fixed_k_vs_budget_figure(tmp_path):
 
 
 def test_report_never_raises_when_a_figure_fails(tmp_path, monkeypatch):
-    import phase_report
+    import ragbench_rag.phase_report as phase_report
     def boom(*a, **k):
         raise RuntimeError("plot failed")
     monkeypatch.setattr(phase_report, "_fig_boxplot", boom)
@@ -185,7 +191,7 @@ def test_missing_primary_metric_returns_warning_instead_of_crashing(tmp_path):
 
 def test_final_report_summarizes_latest_phase_reports_without_mixing_datasets(tmp_path):
     import json
-    from phase_report import genera_report_finale
+    from ragbench_rag.phase_report import genera_report_finale
 
     def phase(name, stamp, best, ties):
         d = tmp_path / "techqa" / "phase_reports" / name / stamp

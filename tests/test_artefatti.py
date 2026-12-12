@@ -2,8 +2,9 @@
 
 from llama_index.core.schema import NodeWithScore, TextNode
 
-from artefatti import VERSIONI, Artefatti, chiave, firma_corpus
-from runner import ConfigEsperimento, PipelineRAG
+from ragbench_rag.artefatti import VERSIONI, Artefatti, chiave, firma_corpus
+from ragbench_rag.pipeline.types import ConfigEsperimento
+from ragbench_rag.pipeline.executor import PipelineRAG
 
 
 def _firma(**extra):
@@ -129,6 +130,7 @@ def _pipeline(tmp_path, cfg, retriever, synthesizer):
     pipeline.synthesizer = synthesizer
     pipeline._retriever = lambda question_id: retriever
     pipeline._sample_ids = {0: "s0"}
+    pipeline._artifact_ids = {0: "s0"}
     pipeline._nodi_per_chunk = {
         nodo.node.metadata["chunk_id"]: nodo.node for nodo in _nodi()
     }

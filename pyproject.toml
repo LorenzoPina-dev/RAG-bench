@@ -20,6 +20,8 @@ dependencies = [
     "ragas>=0.2.0",
     "scikit-learn>=1.5.0",
     "sentence-transformers>=3.0.0",
+    "pyarrow>=15.0.0",
+    "PyYAML>=6.0.0",
 ]
 
 [project.optional-dependencies]
@@ -32,40 +34,61 @@ rerank-flashrank = ["llama-index-postprocessor-flashrank-rerank>=0.2.1"]
 plotly = ["plotly>=5.20.0"]
 
 [project.scripts]
-ragbench-rag = "ragbench_rag:run"
+ragbench = "ragbench:run"
+ragbench-rag = "ragbench:run"
 
 [build-system]
 requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["ragbench_rag", "livelli"]
-py-modules = [
-    "config",
-    "data",
-    "chunking",
-    "cache",
-    "framework_base",
-    "ground_truth",
-    "metrics",
-    "retrieval",
-    "runner",
-    "runs",
-    "experiments",
-    "report",
-    "analizza_dataset",
-    "task_identity",
-    "dataset_audit",
-    "cohort",
-    "statistical_analysis",
-    "phase_report",
-    "metriche_avanzate",
-    "chunking_study",
-    "chunking_report",
+packages = [
+    "ragbench",
+    "ragbench.core",
+    "ragbench.datasets",
+    "ragbench.chunking",
+    "ragbench.retrieval",
+    "ragbench.query_processing",
+    "ragbench.prompting",
+    "ragbench.reranking",
+    "ragbench.evaluation",
+    "ragbench.evaluation.validation",
+    "ragbench.evaluation.metrics",
+    "ragbench.evaluation.metrics.chunking",
+    "ragbench.evaluation.metrics.retrieval",
+    "ragbench.framework",
+    "ragbench.pipeline",
+    "ragbench.pipeline.evaluation",
+    "ragbench.experiments",
+    "ragbench.integrations",
+    "ragbench.integrations.llamaindex",
+    "ragbench.integrations.llms",
+    "ragbench.integrations.embeddings",
+    "ragbench.integrations.vector_stores",
+    "ragbench.integrations.rerankers",
+    "ragbench.storage",
+    "ragbench.analysis",
+    "ragbench.reporting",
+    "ragbench.utils",
+    "ragbench.cli",
+    "esperimenti",
+    "ragbench_rag",
 ]
 
 [tool.setuptools.package-dir]
-ragbench_rag = "src/ragbench_rag"
+ragbench = "src/ragbench"
+"esperimenti" = "esperimenti"
+"ragbench_rag" = "src/ragbench_rag"
+
+[tool.setuptools.data-files]
+"share/ragbench-rag/configs" = ["configs/default.yaml"]
+"share/ragbench-rag/configs/datasets" = ["configs/datasets/ragbench.yaml"]
+"share/ragbench-rag/configs/chunking" = ["configs/chunking/default.yaml"]
+"share/ragbench-rag/configs/query_processing" = ["configs/query_processing/default.yaml"]
+"share/ragbench-rag/configs/retrieval" = ["configs/retrieval/default.yaml"]
+"share/ragbench-rag/configs/reranking" = ["configs/reranking/default.yaml"]
+"share/ragbench-rag/configs/prompting" = ["configs/prompting/default.yaml"]
+"share/ragbench-rag/configs/experiments" = ["configs/experiments/single_factor.yaml", "configs/experiments/full_pipeline.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

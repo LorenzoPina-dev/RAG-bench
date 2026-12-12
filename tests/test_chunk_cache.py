@@ -1,8 +1,8 @@
 """Test della cache persistente di chunk ed embedding."""
 
-import chunk_cache
-import framework_base
-from chunk_cache import carica, chiave, salva
+import ragbench_rag.chunk_cache as chunk_cache
+import ragbench_rag.framework.indexing as indexing
+from ragbench_rag.chunk_cache import carica, chiave, salva
 
 
 def test_chiave_dipende_da_testo_chunker_parametri_e_modello():
@@ -34,6 +34,15 @@ def test_salva_e_carica_roundtrip(monkeypatch, tmp_path):
     assert carica("testo", "fixed", {"chunk_size": 128}, "emb") is None
 
 
+def test_default_cache_root_stays_under_results_dir(monkeypatch, tmp_path):
+    import ragbench_rag.config as config
+
+    monkeypatch.delenv("RAGBENCH_CHUNK_CACHE_DIR", raising=False)
+    monkeypatch.setattr(config, "RESULTS_DIR", str(tmp_path))
+
+    assert chunk_cache.cache_root() == tmp_path / ".chunk-cache"
+
+
 def test_costruisci_nodi_chunk_a_una_sola_volta(monkeypatch, tmp_path):
     """Lo stesso contratto usato da due domande viene chunkato ed embeddato una volta."""
     from llama_index.core import Document
@@ -56,7 +65,7 @@ def test_costruisci_nodi_chunk_a_una_sola_volta(monkeypatch, tmp_path):
     from llama_index.core.embeddings.mock_embed_model import MockEmbedding
 
     monkeypatch.setattr(
-        framework_base, "get_embed_model", lambda: MockEmbedding(embed_dim=2)
+        indexing, "get_embed_model", lambda: MockEmbedding(embed_dim=2)
     )
 
     contratto = (
@@ -81,7 +90,7 @@ def test_costruisci_nodi_chunk_a_una_sola_volta(monkeypatch, tmp_path):
         ),
     ]
 
-    nodi, engine, alignments = framework_base.costruisci_nodi(
+    nodi, engine, alignments = indexing.costruisci_nodi(
         documents, chunker_type="fixed", chunk_size=256, chunk_overlap=51
     )
 
@@ -97,7 +106,7 @@ def test_costruisci_nodi_chunk_a_una_sola_volta(monkeypatch, tmp_path):
 
     # Seconda passata sugli stessi documenti: tutto arriva dalla cache.
     embeddati.clear()
-    nodi_bis, _, _ = framework_base.costruisci_nodi(
+    nodi_bis, _, _ = indexing.costruisci_nodi(
         documents, chunker_type="fixed", chunk_size=256, chunk_overlap=51
     )
     assert embeddati == []

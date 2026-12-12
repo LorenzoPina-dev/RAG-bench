@@ -1,7 +1,7 @@
-from ground_truth import GroundTruthAlignmentEngine
-from retrieval import RetrievedChunk
-from data import normalizza_campione
-from runner import diagnostiche_evidenza
+from ragbench_rag.ground_truth import GroundTruthAlignmentEngine
+from ragbench_rag.retrieval import RetrievedChunk
+from ragbench_rag.data import normalizza_campione
+from ragbench_rag.pipeline.evidence import diagnostiche_evidenza
 
 
 def test_partial_gold_sentence_reconstructs_across_two_retrieved_chunks():
@@ -40,7 +40,7 @@ def test_partial_gold_sentence_reconstructs_across_two_retrieved_chunks():
         ),
     ]
 
-    metrics = diagnostiche_evidenza(alignment, retrieved, [source])
+    metrics = diagnostiche_evidenza(alignment, retrieved, [source], requested_k=5)
     assert metrics["evidence_coverage_at_k"] == 1.0
     assert metrics["evidence_complete_recall_at_k"] == 1.0
     assert metrics["gold_sentence_recovery_rate_at_k"] == 1.0
@@ -48,6 +48,9 @@ def test_partial_gold_sentence_reconstructs_across_two_retrieved_chunks():
     assert metrics["gold_evidence_inclusive"]["evidence_complete_recall_at_k"] == 1.0
     assert metrics["duplicate_evidence_rate"] > 0.0
     assert metrics["chunk_coverage_at_k"] == 1.0
+    assert metrics["requested_k"] == 5
+    assert metrics["retrieved_chunk_count"] == 2
+    assert metrics["source_chunk_count"] == 2
     assert metrics["token_coverage_at_k"] == 1.0
     assert metrics["offset_aligned_chunk_fraction"] == 1.0
 

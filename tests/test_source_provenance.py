@@ -1,6 +1,6 @@
-from data import assegna_chunk_ids, costruisci_documenti, normalizza_campione
-from chunking import crea_splitter
-from framework_base import _annota_provenienza
+from ragbench_rag.data import assegna_chunk_ids, costruisci_documenti, normalizza_campione
+from ragbench_rag.chunking import crea_splitter
+from ragbench_rag.framework import _annota_provenienza
 
 
 def test_chunk_metadata_preserves_source_document_offsets_and_sentence_ids():

@@ -1,0 +1,122 @@
+"""Cosine-boundary semantic chunking."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from llama_index.core.schema import BaseNode, Document, TextNode
+
+from ragbench.config import EMBED_MODEL
+
+from .base import ContentSentenceSplitter, split_with_token_limit
+from .tokenizer import count_tokens, split_sentences
+
+_EMBED_MODEL = None
+
+
+def get_default_embed_model():
+    global _EMBED_MODEL
+    if _EMBED_MODEL is None:
+        from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+
+        _EMBED_MODEL = HuggingFaceEmbedding(model_name=EMBED_MODEL)
+    return _EMBED_MODEL
+
+
+class SemanticChunker:
+    def __init__(
+        self,
+        *,
+        embed_model: Any,
+        similarity_threshold: float,
+        buffer_size: int = 0,
+        max_chunk_size: int | None = None,
+    ):
+        if not -1.0 <= similarity_threshold <= 1.0:
+            raise ValueError("similarity_threshold must be between -1 and 1.")
+        if buffer_size < 0:
+            raise ValueError("buffer_size cannot be negative.")
+        self.embed_model = embed_model
+        self.similarity_threshold = float(similarity_threshold)
+        self.buffer_size = int(buffer_size)
+        self.max_chunk_size = max_chunk_size
+
+    @staticmethod
+    def _similarity(left: Sequence[float], right: Sequence[float]) -> float:
+        dot = sum(float(a) * float(b) for a, b in zip(left, right))
+        left_norm = sum(float(value) ** 2 for value in left) ** 0.5
+        right_norm = sum(float(value) ** 2 for value in right) ** 0.5
+        return dot / (left_norm * right_norm) if left_norm and right_norm else 0.0
+
+    def _sentence_groups(self, sentences: list[str]) -> list[list[int]]:
+        if len(sentences) < 2:
+            return [list(range(len(sentences)))]
+        contexts = [
+            " ".join(
+                sentences[
+                    max(0, index - self.buffer_size) : min(
+                        len(sentences), index + self.buffer_size + 1
+                    )
+                ]
+            )
+            for index in range(len(sentences))
+        ]
+        embeddings = self.embed_model.get_text_embedding_batch(contexts)
+        if len(embeddings) != len(sentences):
+            raise ValueError(
+                "Embedding model returned an unexpected number of vectors."
+            )
+        groups: list[list[int]] = [[0]]
+        for index in range(len(sentences) - 1):
+            if (
+                self._similarity(embeddings[index], embeddings[index + 1])
+                < self.similarity_threshold
+            ):
+                groups.append([])
+            groups[-1].append(index + 1)
+        return groups
+
+    def get_nodes_from_documents(
+        self, documents: list[Document], show_progress: bool = False, **kwargs: Any
+    ) -> list[BaseNode]:
+        nodes: list[BaseNode] = []
+        for document in documents:
+            text = document.get_content()
+            sentences = [
+                sentence.strip()
+                for sentence in split_sentences(text)
+                if sentence.strip()
+            ]
+            if not sentences:
+                continue
+            for group in self._sentence_groups(sentences):
+                chunk_text = " ".join(sentences[index] for index in group)
+                start = text.find(sentences[group[0]])
+                pieces = [chunk_text]
+                if (
+                    self.max_chunk_size
+                    and count_tokens(chunk_text) > self.max_chunk_size
+                ):
+                    splitter = ContentSentenceSplitter(
+                        chunk_size=self.max_chunk_size,
+                        chunk_overlap=0,
+                        chunking_tokenizer_fn=split_sentences,
+                    )
+                    pieces = split_with_token_limit(splitter, chunk_text)
+                cursor = start
+                for piece in pieces:
+                    piece_start = text.find(piece, cursor)
+                    if piece_start < 0:
+                        piece_start = cursor
+                    piece_end = min(len(text), piece_start + len(piece))
+                    nodes.append(
+                        TextNode(
+                            text=piece,
+                            metadata=dict(document.metadata or {}),
+                            start_char_idx=piece_start,
+                            end_char_idx=piece_end,
+                        )
+                    )
+                    cursor = piece_end
+        return nodes

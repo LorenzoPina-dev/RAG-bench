@@ -1,0 +1,2 @@
+full_pipeline:
+  phases: [chunking, query_processing, retrieval, reranking, prompting]

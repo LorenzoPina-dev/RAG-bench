@@ -1,6 +1,10 @@
 ﻿# RAG-bench refactor/fix plan (working memory)
 
 ## Regole di lavoro
+
+> Nota: documento storico del layout precedente. Per i percorsi correnti usare
+> [docs/AI_DEBUG_INDEX.md](docs/AI_DEBUG_INDEX.md).
+
 - Branch: refactor/benchmark-v2 (no push/main)
 - Non riscrivere da zero. Correggere in modo mirato.
 - Dopo ogni punto: test mirati, aggiornare questo file, poi passare al successivo.

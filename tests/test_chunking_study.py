@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from chunking_study import (
+from esperimenti.chunking_study import (
     _aggregate_gold,
+    _aggregate_long,
     _gold_conflict,
     _map_nodes_to_source,
     _normalize_with_map,
@@ -132,3 +133,41 @@ def test_aggregate_gold_returns_none_without_evaluable_variants():
     assert fields["gold_evaluable"] is False
     assert fields["gold_span_coverage"] is None
     assert fields["gold_span_coverage_range"] is None
+
+
+def test_aggregates_measure_only_the_common_cohort_and_keep_both_counts():
+    rows = [
+        {
+            "config": "recursive_64_o13",
+            "task_id": "eligible",
+            "method": "recursive",
+            "n_chunks": 24,
+            "gold_evaluable": True,
+            "gold_evaluable_variants": 2,
+            "gold_non_evaluable_variants": 0,
+            "common_cohort_eligible": True,
+            "gold_span_coverage": 1.0,
+        },
+        {
+            "config": "recursive_64_o13",
+            "task_id": "below-threshold",
+            "method": "recursive",
+            "n_chunks": 12,
+            "gold_evaluable": True,
+            "gold_evaluable_variants": 1,
+            "gold_non_evaluable_variants": 1,
+            "common_cohort_eligible": False,
+            "gold_span_coverage": 0.0,
+        },
+    ]
+
+    aggregate = _aggregate_long(rows, dataset="techqa", split="validation")
+    coverage = next(
+        row for row in aggregate if row["metric"] == "gold_span_coverage"
+    )
+    assert coverage["mean"] == 1.0
+    assert coverage["n"] == 1
+    assert coverage["n_tasks"] == 2
+    assert coverage["n_common_cohort_tasks"] == 1
+    assert coverage["n_gold_evaluable_variants"] == 3
+    assert coverage["n_gold_non_evaluable_variants"] == 1
