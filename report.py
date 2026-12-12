@@ -920,7 +920,8 @@ def genera_report_fase(
                 labels.append(str(config_name))
         if grouped:
             fig, ax = plt.subplots(figsize=(max(8, len(labels) * 1.4), 5))
-            ax.boxplot(grouped, labels=labels, showmeans=True)
+            ax.boxplot(grouped, showmeans=True)
+            ax.set_xticks(range(1, len(labels) + 1), labels)
             ax.set_title(f"Distribuzione per task — {box_column}")
             ax.set_ylabel(box_column)
             ax.tick_params(axis="x", rotation=35)
@@ -988,6 +989,21 @@ def genera_report_fase(
     )
     plot_paths.extend(tradeoff_paths)
 
+    # Relazione scientifica, ranking con IC, tabelle e grafici dedicati (phase_report.py).
+    # Un errore qui non deve mai interrompere uno studio lungo: viene registrato nel payload.
+    try:
+        from phase_report import genera_relazione_fase
+
+        relazione_summary = genera_relazione_fase(
+            fase=fase, dataset=dataset, split=split,
+            comparison=comparison, task_frame=task_frame, results=results,
+            report_dir=report_dir, latency_column=latency_column,
+            latency_label=latency_label,
+        )
+    except Exception as exc:  # noqa: BLE001
+        plt.close("all")
+        relazione_summary = {"error": f"{type(exc).__name__}: {exc}"}
+
     payload = {
         "phase": fase,
         "dataset": dataset,
@@ -1011,6 +1027,7 @@ def genera_report_fase(
             "but do not generate a misleading best-configuration label. No composite winner."
         ),
         "plots": plot_paths,
+        "relazione_summary": relazione_summary,
         "files": {
             "configuration_comparison": str(csv_path),
             "per_task_metrics": str(task_csv_path),

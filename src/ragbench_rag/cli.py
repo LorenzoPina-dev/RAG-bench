@@ -534,8 +534,106 @@ def cmd_study(args) -> int:
                     f"{phase_report['files']['configuration_comparison']}"
                 )
 
+    for dataset_name in datasets:
+        try:
+            from phase_report import genera_report_finale
+
+            final = genera_report_finale(
+                dataset=dataset_name, split=args.split, output_root=config.RESULTS_DIR
+            )
+        except Exception as exc:  # noqa: BLE001 - il report finale non deve far fallire lo study
+            print(f"Report finale {dataset_name} non generato: {type(exc).__name__}: {exc}")
+            continue
+        if final:
+            print(f"Report finale {dataset_name}: {final['report']}")
+
     print("\nStudy completato per tutte le fasi richieste.")
     return 0
+
+def cmd_final_report(args) -> int:
+    import config
+    from phase_report import genera_report_finale
+
+    final = genera_report_finale(
+        dataset=args.dataset, split=args.split, output_root=config.RESULTS_DIR
+    )
+    if not final:
+        print(f"Nessun report di fase trovato per {args.dataset}/{args.split}.", file=sys.stderr)
+        return 1
+    print(f"Report finale: {final['report']}")
+    return 0
+
+
+def cmd_chunking_study(args) -> int:
+    from chunking_study import run_chunking_study
+
+    datasets = (
+        ["techqa", "cuad"] if args.dataset == "both" else [args.dataset]
+    )
+    sizes: List[int] = []
+    for piece in str(args.sizes or "").split(","):
+        piece = piece.strip()
+        if piece:
+            try:
+                sizes.append(int(piece))
+            except ValueError:
+                print(f"Dimensione non valida: {piece}", file=sys.stderr)
+                return 2
+    methods = [
+        method.strip()
+        for method in str(args.methods or "").split(",")
+        if method.strip()
+    ] or None
+
+    manifests = []
+    for ds in datasets:
+        print(
+            f"\n=== Studio chunking {ds.upper()} split={args.split} "
+            f"sizes={sizes or 'default'} methods={methods or 'default'} ==="
+        )
+        manifest = run_chunking_study(
+            ds,
+            split=args.split,
+            methods=methods,
+            sizes=sizes or None,
+            samples=args.samples,
+            seed=args.seed,
+            min_chunks=args.min_chunks,
+            outdir=args.outdir,
+            overlap_ratio=args.overlap_ratio,
+            dedup_questions=args.dedup_questions,
+            dataset_id=args.dataset_id,
+            revision=args.revision,
+            include_chunk_text=not args.no_chunk_text,
+            resume=args.resume,
+            generate_report=not args.no_report,
+            log=print,
+        )
+        manifests.append(manifest)
+        report = manifest.get("report") or {}
+        print(
+            f"[{ds}] task-config={manifest.get('n_task_config_rows')} "
+            f"task gold valutabili={manifest.get('n_gold_evaluable_tasks')} "
+            f"studio={manifest.get('study_dir')}"
+        )
+        if report.get("report_dir"):
+            print(
+                f"[{ds}] report={report.get('report_dir')} "
+                f"figure={report.get('n_figures')} tabelle={report.get('n_tables')}"
+            )
+        if manifest.get("errors"):
+            print(f"[{ds}] errori: {manifest['errors']}", file=sys.stderr)
+
+    if len(manifests) > 1:
+        print("\nRiepilogo:")
+        for manifest in manifests:
+            print(
+                f"  {manifest['dataset']}: {manifest.get('n_task_config_rows')} righe, "
+                f"{manifest.get('n_gold_evaluable_tasks')} task gold, "
+                f"{manifest.get('study_dir')}"
+            )
+    return 0
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -582,6 +680,52 @@ def build_parser() -> argparse.ArgumentParser:
     p_study.add_argument("--no-generation", action="store_true")
     p_study.add_argument("--no-ragas", action="store_true")
     p_study.set_defaults(func=cmd_study)
+
+    p_chunking = sub.add_parser(
+        "chunking-study",
+        help="Studio dedicato alla qualità del chunking (senza retrieval o LLM).",
+    )
+    p_chunking.add_argument(
+        "--dataset", default="both", choices=["techqa", "cuad", "both"]
+    )
+    p_chunking.add_argument(
+        "--split", default="validation", choices=["train", "validation", "test"]
+    )
+    p_chunking.add_argument(
+        "--sizes", default="64,128,256", help="Dimensioni separate da virgola."
+    )
+    p_chunking.add_argument(
+        "--methods",
+        default="fixed,recursive,semantic",
+        help=(
+            "Metodi separati da virgola: fixed, recursive, semantic, "
+            "sentence, sentence_window, hierarchical."
+        ),
+    )
+    p_chunking.add_argument(
+        "--samples", type=int, default=0, help="0 = tutti i task."
+    )
+    p_chunking.add_argument("--seed", type=int, default=42)
+    p_chunking.add_argument("--min-chunks", type=int, default=20)
+    p_chunking.add_argument(
+        "--overlap-ratio", type=float, default=0.20,
+        help="Frazione di overlap per fixed/recursive (default 0.20).",
+    )
+    p_chunking.add_argument("--outdir", default=None)
+    p_chunking.add_argument("--dataset-id", default=None)
+    p_chunking.add_argument("--revision", default=None)
+    p_chunking.add_argument(
+        "--dedup-questions",
+        action="store_true",
+        help=(
+            "Canonicalizza i task prima dello studio. Disattivato per default: "
+            "lo studio per variante TechQA richiede le righe originali."
+        ),
+    )
+    p_chunking.add_argument("--no-report", action="store_true")
+    p_chunking.add_argument("--no-chunk-text", action="store_true")
+    p_chunking.add_argument("--resume", action="store_true")
+    p_chunking.set_defaults(func=cmd_chunking_study)
 
     p_run = sub.add_parser("run", help="Esegue un esperimento.")
     p_run.add_argument(
@@ -638,6 +782,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("--run", required=True)
     p_report.add_argument("--outdir", default=None)
     p_report.set_defaults(func=cmd_report)
+
+    p_final = sub.add_parser("final-report", help="Riassume i report di fase di un dataset.")
+    p_final.add_argument("--dataset", required=True, choices=["techqa", "cuad"])
+    p_final.add_argument("--split", default="validation", choices=["train", "validation", "test"])
+    p_final.set_defaults(func=cmd_final_report)
     p_run.add_argument(
         "--retrieval-mode",
         choices=["controlled", "per_question", "global"],

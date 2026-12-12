@@ -60,6 +60,14 @@ The repository already had a modular LlamaIndex pipeline, per-task document cons
 7. Crossed CuAD bootstrap uses the product of contract and template resampling weights; it requires independent statistical review.
 8. No real dataset audit or full benchmark has been run as part of this coding increment.
 
+## Phase reports (relazione di fase)
+
+- `phase_report.py`: at the end of each study phase writes `relazione.md` (data-driven Italian report: objective, design, statistics, ranking with 95% CI and Bonferroni-adjusted paired comparisons, discussion, threats to validity), `tables/*.csv|md` and `fig_*.png` with full captions (dataset, split, cohort, N, configurations, aggregation, CI).
+- Primary metric is declared a priori per phase (`PHASE_SPEC`); the winner is decided only on it. Mean rank over other metrics is descriptive. CuAD: contract-cluster bootstrap (primary), template views as sensitivity.
+- `genera_report_finale` / `ragbench-rag final-report`: per-dataset summary of the latest phase reports; the composed pipeline is explicitly flagged as not yet measured.
+- Tests: `tests/test_phase_report.py` (synthetic data only). Status: 11 passed in an isolated sandbox with synthetic frames; NOT yet executed inside this repository.
+- Known gaps: column names of evidence/chunking task-level metrics are resolved by candidate lists and suffix fallback; verify on a real run that no figure/table appears in `warnings` of `phase_report.json`. Micro-per-evidence aggregation needs a gold-token-count column that may not exist.
+
 ## Required next steps
 
 - Run uv sync --extra dev and uv run pytest -q; correct all failures.

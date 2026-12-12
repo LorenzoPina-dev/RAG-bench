@@ -28,6 +28,8 @@ dataset, campioni, corpus, modello di embedding, LLM e infrastruttura.
 | `experiments.py` | Configurazioni degli esperimenti e resume |
 | `runs.py` | Run ID, manifest, persistenza senza overwrite, ricerca run completate |
 | `report.py` | Riepiloghi, confronti paired con bootstrap, grafici |
+| `chunking_study.py` | Studio dedicato alla qualità del chunking: griglia metodo × dimensione, metriche per task, aggregati e coorte |
+| `chunking_report.py` | Report dello studio di chunking: ranking, tabelle, grafici e relazione in italiano |
 | `src/ragbench_rag/cli.py` | Entry point `ragbench-rag` |
 
 ## Requisiti
@@ -218,6 +220,52 @@ uv run ragbench-rag compare --runs <run_id_a> <run_id_b>
 uv run ragbench-rag report --run <run_id>
 ```
 
+### Studio dedicato alla qualità del chunking
+
+`chunking-study` misura **solo** il chunking: nessun indice vettoriale, nessun
+retriever, nessun LLM. Esegue ogni tecnica su più dimensioni, salva le metriche
+per task e produce aggregati di dataset, coorte e (per CuAD) aggregati per
+contratto e template.
+
+```bash
+# Entrambi i dataset, grant principale 64/128/256, tutte le tecniche
+uv run ragbench-rag chunking-study --dataset both --split validation \
+  --sizes 64,128,256 \
+  --methods fixed,recursive,semantic,sentence,sentence_window,hierarchical \
+  --samples 0 --min-chunks 20
+
+# Prima un campione rapido
+uv run ragbench-rag chunking-study --dataset techqa --samples 3 \
+  --sizes 64,128 --methods fixed,recursive
+
+# Solo dati, senza report o senza testo dei chunk (per risparmiare spazio)
+uv run ragbench-rag chunking-study --dataset cuad --no-report
+uv run ragbench-rag chunking-study --dataset cuad --no-chunk-text
+```
+
+Output in `results/<dataset>/chunking_study/<timestamp>/`:
+
+- `manifest.json`: griglia, seed, note metodologiche, runtime, errori;
+- `task_metrics.csv` / `.jsonl` / `.json`: una riga per (configurazione, task);
+- `dataset_aggregates_long.csv` / `.json`: media, mediana, dev. standard,
+  P25/P75/P90/P95 e conteggi di task valutabili/non valutabili per metrica;
+- `config_summary.csv` / `.json`: riepilogo per configurazione;
+- `cohort.json`: soglia dei 20 chunk (ammissibilità, **non** qualità) e coorte comune;
+- `chunks.jsonl.gz`: chunk con offset, provenienza e token;
+- `runtime.json`: latenza, throughput e picco RAM per configurazione;
+- per CuAD: `per_contract.csv` e `per_template.csv`.
+
+Il report finisce in `<studio>/report/`: `relazione.md` (narrativa in italiano),
+`rankings.csv`/`.md`, `tables/*`, `figures/*` e `summary.json`.
+
+Protocollo TechQA: le due righe per domanda (annotazioni GPT e Claude) sono
+trattate come **varianti**, senza unione né voto di maggioranza. Le metriche
+gold sono calcolate separatamente per variante; il valore di primo livello è la
+media sulle varianti valutabili, mentre `_min`, `_max` e `_range` quantificano
+la sensibilità. Gold Span Coverage misura l'unione dei chunk; Gold Span
+Integrity misura la presenza integrale in un singolo chunk: sono riportate
+entrambe.
+
 Gli script storici sono stati spostati in `old/` (`esperimento_0_baseline.py`,
 ..., `esperimento_6_chunking_metrics.py`, `run_all.py`) e in
 `scripts/old/` (vecchi orchestratori e report degli studi precedenti).
@@ -378,4 +426,9 @@ Le nuove identità SHA-256 canonicalizzano TechQA prima del campionamento e cons
 
 La grid chunking primaria usa recursive 64/128/256 con overlap 20%. La coorte comune applica il limite di 20 chunk per task in tutte le dimensioni. Il livello context_budget confronta contesti a budget token fisso, conservando i chunk completi e scartando il primo chunk che supera il limite e quelli successivi.
 
-**Stato:** implementazione incrementale sopra i livelli esistenti, non ancora pienamente validata come protocollo completo. Restano da completare/validare lo sweep multi-modello degli embedding, l'esecuzione delle coorti secondarie, il set completo di metriche dimensionali/statistiche cluster aggregate, la suite grafica e le prestazioni dettagliate. I test sintetici sono stati aggiunti ma non eseguiti durante questa modifica. Nessun risultato sui dataset reali viene dichiarato.
+**Stato:** implementazione incrementale sopra i livelli esistenti. Lo studio
+dedicato alla sola qualità del chunking (`chunking-study` + `chunking_report`)
+è implementato e copre griglia multi-tecnica, metriche per task, aggregati,
+coorte, sensibilità TechQA, aggregati CuAD per contratto/template, figure e
+relazione. Restano da completare/validare lo sweep multi-modello degli
+embedding e l'esecuzione delle coorti secondarie del protocollo completo.

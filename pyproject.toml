@@ -58,7 +58,10 @@ py-modules = [
     "dataset_audit",
     "cohort",
     "statistical_analysis",
+    "phase_report",
     "metriche_avanzate",
+    "chunking_study",
+    "chunking_report",
 ]
 
 [tool.setuptools.package-dir]

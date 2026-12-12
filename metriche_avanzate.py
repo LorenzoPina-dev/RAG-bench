@@ -152,6 +152,54 @@ def _exact_chunk_source_ranges(
     return ranges
 
 
+def _paragraph_ranges(text: str) -> list[tuple[int, int]]:
+    """Character spans of non-empty paragraphs, separators excluded."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for match in re.finditer(r"\n\s*\n+", str(text or "")):
+        if str(text)[start:match.start()].strip():
+            spans.append((start, match.start()))
+        start = match.end()
+    if str(text)[start:].strip():
+        spans.append((start, len(str(text))))
+    return spans
+
+
+def _crosses_boundary(
+    ranges: Iterable[tuple[int, int, int]],
+    doc_idx: int,
+    start: int,
+    end: int,
+) -> bool:
+    """True if a chunk start/end falls strictly inside the span."""
+    return any(
+        chunk_doc == doc_idx
+        and (start < chunk_start < end or start < chunk_end < end)
+        for chunk_doc, chunk_start, chunk_end in ranges
+    )
+
+
+def _provenance_integrity(chunks: Sequence[Any], n_documents: int) -> tuple[int, int]:
+    """Count chunks with complete, in-range provenance metadata."""
+    valid = 0
+    total = 0
+    for chunk in chunks:
+        total += 1
+        metadata = _metadata(chunk)
+        try:
+            doc_idx = int(metadata["doc_idx"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (0 <= doc_idx < n_documents):
+            continue
+        has_id = bool(metadata.get("chunk_id") or metadata.get("node_id"))
+        has_document = bool(metadata.get("document_id"))
+        has_question = metadata.get("question_id") is not None
+        if has_id and has_document and has_question:
+            valid += 1
+    return valid, total
+
+
 def calcola_metriche_chunking(
     source_documents: Sequence[str], chunks: Sequence[Any], *,
     target_chunk_size: Optional[int] = None,
@@ -173,9 +221,13 @@ def calcola_metriche_chunking(
     n = len(chunks)
     empty = sum(not t.strip() for t in texts)
     oversize = sum(s > int(target_chunk_size) for s in sizes) if target_chunk_size and target_chunk_size > 0 else None
+    source_word_total = sum(len(_WORD.findall(d)) for d in docs)
+    within_rate = 1 - oversize / n if oversize is not None and n else None
     dimensional = {
+        "chunk_count": n,
         "n_chunks": n, "average_chunk_length": mean(sizes) if sizes else None,
         "median_chunk_length": median(sizes) if sizes else None,
+        "p50_chunk_length": median(sizes) if sizes else None,
         "std_chunk_length": stdev(sizes) if len(sizes) > 1 else (0.0 if sizes else None),
         "min_chunk_length": min(sizes) if sizes else None,
         "max_chunk_length": max(sizes) if sizes else None,
@@ -187,32 +239,38 @@ def calcola_metriche_chunking(
         "target_chunk_size": target_chunk_size,
         "oversize_chunk_count": oversize,
         "oversize_chunk_rate": oversize / n if oversize is not None and n else None,
-        "within_target_size_rate": 1 - oversize / n if oversize is not None and n else None,
+        "within_target_size_rate": within_rate,
+        "size_compliance_rate": within_rate,
         "empty_chunk_count": empty, "empty_chunk_rate": empty / n if n else None,
         "unique_chunk_text_rate": len(set(texts)) / n if n else None,
         "duplicate_content_rate": (
             1.0 - len(set(texts)) / n if n else None
         ),
         "chunks_per_1000_source_tokens": (
-            n * 1000.0 / sum(len(_WORD.findall(d)) for d in docs)
-            if sum(len(_WORD.findall(d)) for d in docs) else None
+            n * 1000.0 / source_word_total if source_word_total else None
         ),
         "tokenizer": tokenizer,
         "source_word_tokenizer": "unicode_word_regex",
     }
 
     aligned, occurrences, source_ids, _ = _exact_chunk_offsets(docs, chunks)
-    source_total = sum(len(_WORD.findall(d)) for d in docs)
+    source_total = source_word_total
     offsets_complete = bool(n) and aligned == n
     duplicate_count = max(0, occurrences - len(source_ids))
+    unique_covered = len(source_ids) if offsets_complete else None
     overlap = {
         "average_overlap_tokens": duplicate_count / n if offsets_complete else None,
         "token_duplication_rate": duplicate_count / occurrences if offsets_complete and occurrences else (0.0 if offsets_complete else None),
         "duplicate_source_token_occurrences": duplicate_count if offsets_complete else None,
         "chunk_source_token_occurrences": occurrences if offsets_complete else None,
-        "unique_source_tokens_covered": len(source_ids) if offsets_complete else None,
+        "unique_source_tokens_covered": unique_covered,
+        "token_duplication_factor": (
+            occurrences / unique_covered
+            if offsets_complete and unique_covered
+            else None
+        ),
         "effective_corpus_size_tokens": (
-            len(source_ids) if offsets_complete
+            unique_covered if offsets_complete
             else (0 if not n and source_total else None)
         ),
         "overlap_ratio_of_chunk_tokens": (
@@ -222,13 +280,92 @@ def calcola_metriche_chunking(
         ),
         "offset_aligned_chunk_count": aligned,
         "offset_aligned_chunk_fraction": aligned / n if n else None,
+        "invalid_offset_rate": (1 - aligned / n) if n else None,
         "source_token_coverage": (
             len(source_ids) / source_total
             if offsets_complete and source_total
             else (0.0 if not n and source_total else None)
         ),
+        "unique_token_coverage": (
+            len(source_ids) / source_total
+            if offsets_complete and source_total
+            else (0.0 if not n and source_total else None)
+        ),
+        "missing_source_tokens": (
+            max(0, source_total - len(source_ids)) if offsets_complete else None
+        ),
+        "total_source_tokens": source_total,
         "overlap_measurement_scope": "exact_source_character_offsets_only",
         "source_word_tokenizer": "unicode_word_regex",
+    }
+
+    exact_ranges = _exact_chunk_source_ranges(docs, chunks)
+    provenance_valid, provenance_total = _provenance_integrity(chunks, len(docs))
+    sentence_boundary_preservation = None
+    sentence_split_rate = None
+    paragraph_boundary_preservation = None
+    sentence_boundary_evaluable = 0
+    paragraph_boundary_evaluable = 0
+    if alignment is not None:
+        sentence_records = list(getattr(alignment, "sentence_records", []) or [])
+        exact_sentence_records = [
+            sentence for sentence in sentence_records
+            if getattr(sentence, "source_start", None) is not None
+            and getattr(sentence, "source_end", None) is not None
+            and 0 <= int(sentence.source_start) < int(sentence.source_end)
+            and int(sentence.doc_idx) < len(docs)
+            and docs[int(sentence.doc_idx)][int(sentence.source_start):int(sentence.source_end)]
+            == sentence.sentence_text
+        ]
+        sentence_boundary_evaluable = len(exact_sentence_records)
+        if exact_sentence_records and exact_ranges:
+            cut = sum(
+                _crosses_boundary(
+                    exact_ranges,
+                    int(sentence.doc_idx),
+                    int(sentence.source_start),
+                    int(sentence.source_end),
+                )
+                for sentence in exact_sentence_records
+            )
+            sentence_boundary_preservation = 1 - cut / len(exact_sentence_records)
+        split_map = getattr(alignment, "sentence_to_chunks", {}) or {}
+        if sentence_records:
+            split = sum(
+                len(split_map.get(sentence.sentence_id, []) or []) >= 2
+                for sentence in sentence_records
+            )
+            sentence_split_rate = split / len(sentence_records)
+    paragraph_spans = [
+        (doc_idx, start, end)
+        for doc_idx, document in enumerate(docs)
+        for start, end in _paragraph_ranges(document)
+    ]
+    paragraph_boundary_evaluable = len(paragraph_spans)
+    if paragraph_spans and exact_ranges:
+        cut = sum(
+            _crosses_boundary(exact_ranges, doc_idx, start, end)
+            for doc_idx, start, end in paragraph_spans
+        )
+        paragraph_boundary_preservation = 1 - cut / len(paragraph_spans)
+    integrity = {
+        "source_coverage": overlap["source_token_coverage"],
+        "missing_source_tokens": overlap["missing_source_tokens"],
+        "sentence_boundary_preservation_rate": sentence_boundary_preservation,
+        "sentence_split_rate": sentence_split_rate,
+        "sentence_boundary_evaluable_sentences": sentence_boundary_evaluable,
+        "paragraph_boundary_preservation_rate": paragraph_boundary_preservation,
+        "paragraph_boundary_evaluable_paragraphs": paragraph_boundary_evaluable,
+        "document_boundary_integrity_rate": (
+            provenance_valid / provenance_total if provenance_total else None
+        ),
+        "invalid_offset_rate": overlap["invalid_offset_rate"],
+        "chunk_provenance_integrity_rate": (
+            provenance_valid / provenance_total if provenance_total else None
+        ),
+        "provenance_valid_chunks": provenance_valid,
+        "provenance_total_chunks": provenance_total,
+        "scope": "all_source_sentences_and_paragraphs_with_exact_offsets",
     }
 
     gold = {
@@ -259,7 +396,7 @@ def calcola_metriche_chunking(
         gold_token_occurrences = 0
         fragmented = []
         sentence_details = []
-        exact_chunk_ranges = _exact_chunk_source_ranges(docs, chunks)
+        exact_chunk_ranges = exact_ranges
         boundary_cut_sentence_ids = []
         boundary_offset_sentence_ids = []
         for sid in valid_ids:
@@ -282,6 +419,7 @@ def calcola_metriche_chunking(
             recovered_total += recovered
             recovered_sentences += int(is_recovered)
             complete_union += int(union_complete)
+            complete_one += int(one_chunk_full)
             if union_complete and not one_chunk_full and contributors >= 2:
                 # A sentence reconstructed only by combining multiple chunks
                 # is genuinely fragmented; partially lost evidence is not
@@ -372,8 +510,17 @@ def calcola_metriche_chunking(
             "gold_span_coverage": recovered_total / total_gold_tokens if evaluable and total_gold_tokens else None,
             "gold_evidence_preservation_rate": recovered_total / total_gold_tokens if evaluable and total_gold_tokens else None,
             "gold_span_integrity": complete_union / len(valid_ids) if evaluable else None,
+            "gold_span_integrity_single_chunk": (
+                complete_one / len(valid_ids) if evaluable and valid_ids else None
+            ),
+            "gold_single_chunk_integrity": (
+                complete_one / len(valid_ids) if evaluable and valid_ids else None
+            ),
             "complete_gold_sentence_preservation": complete_one / len(valid_ids) if evaluable else None,
             "gold_sentence_recovery_rate": recovered_sentences / len(valid_ids) if evaluable else None,
+            "gold_partial_or_full_preservation_rate": (
+                recovered_sentences / len(valid_ids) if evaluable and valid_ids else None
+            ),
             "gold_sentence_average_coverage": (
                 mean([item["coverage"] for item in sentence_details if item["coverage"] is not None])
                 if evaluable and any(item["coverage"] is not None for item in sentence_details)
@@ -382,7 +529,18 @@ def calcola_metriche_chunking(
             "gold_sentence_fragmentation_rate": (
                 len(fragmented) / len(valid_ids) if evaluable and valid_ids else None
             ),
+            "gold_fragmentation_rate": (
+                len(fragmented) / len(valid_ids) if evaluable and valid_ids else None
+            ),
+            "gold_fragmentation_mean_intersecting_chunks": (
+                mean([item["n_contributing_chunks"] for item in sentence_details])
+                if evaluable and sentence_details else None
+            ),
             "gold_boundary_break_rate": boundary_break_rate,
+            "gold_boundary_break_rate_single_chunk": (
+                1 - complete_one / len(valid_ids)
+                if evaluable and valid_ids else None
+            ),
             "gold_boundary_cut_count": (
                 len(boundary_cut_sentence_ids) if boundary_offsets_complete else None
             ),
@@ -403,6 +561,9 @@ def calcola_metriche_chunking(
                 if evaluable and gold_token_occurrences else (0.0 if evaluable else None)
             ),
             "unmapped_gold_sentence_count": len(unmapped_ids),
+            "unmapped_gold_sentence_rate": (
+                len(unmapped_ids) / requested_count if requested_count else None
+            ),
             "per_sentence": sentence_details,
             "scope": "all_chunks_for_task_not_retrieval_top_k",
             "fragmentation_definition": (
@@ -418,7 +579,8 @@ def calcola_metriche_chunking(
 
     return {
         "n_documents": len(docs), "n_chunks": n, "chunking_tokenizer": tokenizer,
-        "dimensional": dimensional, "overlap_redundancy": overlap, "gold": gold,
+        "dimensional": dimensional, "overlap_redundancy": overlap,
+        "integrity": integrity, "gold": gold,
         "expected_task_id": expected_task_id or None,
     }
 

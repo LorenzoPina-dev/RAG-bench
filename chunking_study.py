@@ -1,0 +1,1319 @@
+"""Studio dedicato alla qualità del chunking (senza retrieval, Qdrant o LLM).
+
+Il modulo esegue ogni tecnica di chunking su più dimensioni, salva tutti i
+risultati per task e produce gli aggregati di dataset (media, mediana, dev.
+standard, P25/P75/P90/P95, task valutabili/non valutabili). Per CuAD aggiunge
+aggregazioni per contratto e per template.
+
+Protocollo TechQA
+-----------------
+TechQA contiene due righe per la stessa domanda (annotazioni GPT e Claude) che
+disagree su ``all_relevant_sentence_keys``. Lo studio *non* unisce le
+annotazioni: calcola le metriche gold separatamente per ogni variante e salva
+la sensibilità a livello di task (media, minimo, massimo, range). Il valore
+``gold_*`` di primo livello è la media sulle varianti valutabili; i campi
+``gold_*_min/max/range`` rendono esplicita la discrepanza.
+
+La soglia dei 20 chunk non è una metrica di qualità: è un criterio di
+ammissibilità del task nel benchmark. Viene riportata a parte in ``cohort.json``.
+"""
+
+from __future__ import annotations
+
+import copy
+import gzip
+import hashlib
+import json
+import os
+import random
+import re
+import threading
+import time
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from statistics import mean
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from chunking import conta_token, crea_splitter
+from config import CHUNK_GRID_OVERLAP_RATIO, MIN_CHUNKS_PER_TASK, RESULTS_DIR
+from data import (
+    assegna_chunk_ids,
+    carica_ragbench,
+    normalizza_campione,
+)
+from ground_truth import GroundTruthAlignmentEngine
+from llama_index.core import Document
+from llama_index.core.schema import TextNode
+from metriche_avanzate import calcola_metriche_chunking, descriptive_stats
+
+STUDY_SCHEMA_VERSION = "chunking-study-v1"
+DEFAULT_METHODS = ("fixed", "recursive", "semantic")
+DEFAULT_SIZES = (64, 128, 256)
+_MAIN_METHODS = {"fixed", "recursive", "semantic"}
+_ONE_SHOT_METHODS = {"sentence", "sentence_window"}
+
+GOLD_METRICS = (
+    "gold_span_coverage",
+    "gold_span_integrity",
+    "gold_span_integrity_single_chunk",
+    "gold_single_chunk_integrity",
+    "complete_gold_sentence_preservation",
+    "gold_sentence_recovery_rate",
+    "gold_partial_or_full_preservation_rate",
+    "gold_sentence_fragmentation_rate",
+    "gold_fragmentation_rate",
+    "gold_fragmentation_mean_intersecting_chunks",
+    "gold_sentence_fragmentation_mean_chunks",
+    "gold_boundary_break_rate",
+    "gold_boundary_break_rate_single_chunk",
+    "gold_duplicate_rate",
+    "gold_evidence_preservation_rate",
+    "gold_alignment_success_rate",
+    "gold_sentence_average_coverage",
+    "unmapped_gold_sentence_count",
+    "unmapped_gold_sentence_rate",
+)
+
+# Colonne che descrivono la configurazione o il task, non una metrica.
+_ID_COLUMNS = {
+    "dataset", "split", "config", "method", "chunk_size", "chunk_overlap",
+    "task_id", "sample_id", "contract_id", "question_template_id", "primary_sample_id",
+    "n_documents", "n_variants", "gold_evaluable", "gold_conflict",
+    "gold_evaluable_variants", "gold_evaluable_variant_ids",
+    "gold_non_evaluable_variant_ids", "chunking_method_family",
+    "offset_alignment_coverage", "chunk_length_tokenizer",
+}
+
+_HTML_OR_WS = re.compile(r"\s+")
+
+
+# ---------------------------------------------------------------------------
+# Configurazioni
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ChunkingConfig:
+    """Una configurazione di chunking riproducibile."""
+
+    method: str
+    chunk_size: Optional[int]
+    chunk_overlap: int = 0
+    params: Tuple[Tuple[str, Any], ...] = ()
+    name: str = ""
+
+    def splitter_kwargs(self) -> Dict[str, Any]:
+        kwargs = dict(self.params)
+        if self.chunk_size is not None and self.method in _MAIN_METHODS:
+            kwargs["chunk_size"] = int(self.chunk_size)
+            kwargs["chunk_overlap"] = int(self.chunk_overlap)
+        return kwargs
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "config": self.name,
+            "method": self.method,
+            "chunk_size": self.chunk_size,
+            "chunk_overlap": self.chunk_overlap,
+            "params": dict(self.params),
+        }
+
+
+def _normalizza_metodi(methods: Optional[Sequence[str]]) -> List[str]:
+    out: List[str] = []
+    for method in methods or DEFAULT_METHODS:
+        metodo = str(method).strip().lower()
+        if not metodo:
+            continue
+        if metodo not in _MAIN_METHODS | _ONE_SHOT_METHODS | {"hierarchical"}:
+            raise ValueError(
+                f"Metodo di chunking sconosciuto: {metodo}. "
+                "Validi: fixed, recursive, semantic, sentence, sentence_window, hierarchical."
+            )
+        if metodo not in out:
+            out.append(metodo)
+    if not out:
+        raise ValueError("Serve almeno un metodo di chunking.")
+    return out
+
+
+def build_chunking_configs(
+    methods: Optional[Sequence[str]] = None,
+    sizes: Optional[Sequence[int]] = None,
+    *,
+    overlap_ratio: float = CHUNK_GRID_OVERLAP_RATIO,
+    sentence_windows: Sequence[int] = (1, 2, 3),
+    hierarchical_sizes: Optional[Sequence[int]] = None,
+) -> List[ChunkingConfig]:
+    """Costruisce la griglia metodo × dimensione.
+
+    ``fixed``/``recursive`` usano ``chunk_size``; ``semantic`` usa la stessa
+    dimensione come limite massimo dei chunk prodotti dal rilevamento semantico;
+    ``sentence_window`` espande la griglia sulle finestre richieste;
+    ``hierarchical`` richiede una lista esplicita di dimensioni.
+    """
+    metodi = _normalizza_metodi(methods)
+    dimensioni = [int(size) for size in (sizes or DEFAULT_SIZES) if int(size) > 0]
+    if not dimensioni and any(m in _MAIN_METHODS for m in metodi):
+        raise ValueError("Le dimensioni devono essere interi positivi.")
+    ratio = float(overlap_ratio)
+    if not 0 <= ratio < 1:
+        raise ValueError("overlap_ratio deve essere in [0, 1).")
+
+    configs: List[ChunkingConfig] = []
+    for method in metodi:
+        if method in _MAIN_METHODS:
+            for size in dimensioni:
+                overlap = int(round(size * ratio))
+                params: Tuple[Tuple[str, Any], ...] = ()
+                if method == "semantic":
+                    params = (("max_chunk_size", int(size)),)
+                configs.append(
+                    ChunkingConfig(
+                        method=method,
+                        chunk_size=int(size),
+                        chunk_overlap=overlap,
+                        params=params,
+                        name=f"{method}_{size}_o{overlap}",
+                    )
+                )
+        elif method == "sentence":
+            configs.append(
+                ChunkingConfig(method="sentence", chunk_size=None, name="sentence")
+            )
+        elif method == "sentence_window":
+            for window in sentence_windows:
+                window = int(window)
+                if window < 1:
+                    continue
+                configs.append(
+                    ChunkingConfig(
+                        method="sentence_window",
+                        chunk_size=None,
+                        params=(("sentence_window", window),),
+                        name=f"sentence_window_{window}",
+                    )
+                )
+        elif method == "hierarchical":
+            basi = (
+                [int(x) for x in hierarchical_sizes]
+                if hierarchical_sizes
+                else sorted({int(size) for size in dimensioni}, reverse=True)
+            )
+            if len(basi) < 2:
+                raise ValueError(
+                    "hierarchical richiede almeno due dimensioni (es. --sizes 64,128,256)."
+                )
+            # LlamaIndex richiede chunk_sizes decrescenti, foglia = più piccola.
+            foglia = min(basi)
+            livelli = sorted(
+                {int(round(foglia * 2 ** (i + 1))) for i in range(len(basi) - 1)}
+                | {foglia},
+                reverse=True,
+            )
+            overlap = int(round(foglia * ratio))
+            configs.append(
+                ChunkingConfig(
+                    method="hierarchical",
+                    chunk_size=foglia,
+                    chunk_overlap=overlap,
+                    params=(("chunk_sizes", tuple(livelli)), ("chunk_overlap", overlap)),
+                    name=f"hierarchical_{'-'.join(map(str, livelli))}",
+                )
+            )
+    return configs
+
+
+# ---------------------------------------------------------------------------
+# Mappatura testo normalizzato -> span esatti nel documento originale
+# ---------------------------------------------------------------------------
+
+
+def _collapse_ws(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _normalize_with_map(text: str) -> Tuple[str, List[int]]:
+    """Collassa ogni sequenza di whitespace e mappa ogni carattere all'originale."""
+    source = str(text or "")
+    out: List[str] = []
+    index_map: List[int] = []
+    i = 0
+    length = len(source)
+    while i < length:
+        char = source[i]
+        if char.isspace():
+            j = i
+            while j < length and source[j].isspace():
+                j += 1
+            out.append(" ")
+            index_map.append(i)
+            i = j
+        else:
+            out.append(char)
+            index_map.append(i)
+            i += 1
+    return "".join(out), index_map
+
+
+def _locate_span(
+    norm_source: str, norm_chunk: str, cursor: int
+) -> Tuple[Optional[int], Optional[int], str]:
+    """Trova lo span del chunk nel testo normalizzato.
+
+    Ritorna ``(start, end, modalità)``. Prima si cerca la sottostringa esatta;
+    se manca (es. l'overlap del chunker perde uno spazio alla giunzione) si
+    ancorano testa e coda del chunk nel sorgente. Lo span risultante copre
+    comunque il contenuto contiguo del chunk.
+    """
+    position = norm_source.find(norm_chunk, cursor)
+    if position < 0:
+        position = norm_source.find(norm_chunk)
+    if position >= 0:
+        return position, position + len(norm_chunk), "contiguous"
+
+    anchor = min(40, max(8, len(norm_chunk) // 2))
+    head_pos: Optional[int] = None
+    head_len = 0
+    for length in range(min(anchor * 2, len(norm_chunk)), 7, -1):
+        candidate = norm_chunk[:length]
+        position = norm_source.find(candidate, cursor)
+        if position < 0:
+            position = norm_source.find(candidate)
+        if position >= 0:
+            head_pos, head_len = position, length
+            break
+    if head_pos is None:
+        return None, None, "not_found"
+
+    tail_pos: Optional[int] = None
+    tail_len = 0
+    for length in range(min(anchor * 2, len(norm_chunk)), 7, -1):
+        candidate = norm_chunk[-length:]
+        position = norm_source.find(candidate, head_pos + head_len)
+        if position < 0:
+            position = norm_source.find(candidate, head_pos)
+        if position >= 0:
+            tail_pos, tail_len = position, length
+            break
+    if tail_pos is None:
+        return None, None, "not_found"
+    return head_pos, tail_pos + tail_len, "anchored"
+
+
+def _map_nodes_to_source(
+    source_text: str, nodes: Sequence[Any]
+) -> List[Dict[str, Any]]:
+    """Mappa i nodi (testo eventualmente normalizzato) a slice esatte del sorgente.
+
+    Se un nodo non è localizzabile, lo si conserva con offset ``None``: le
+    metriche di overlap/confine lo escludono ma il chunk resta contato nelle
+    metriche dimensionali.
+    """
+    norm_source, index_map = _normalize_with_map(source_text)
+    spans: List[Dict[str, Any]] = []
+    cursor = 0
+    for node in nodes:
+        raw_text = ""
+        if hasattr(node, "get_content"):
+            raw_text = node.get_content()
+        elif hasattr(node, "text"):
+            raw_text = str(getattr(node, "text") or "")
+        norm_chunk = _collapse_ws(raw_text)
+        if not norm_chunk:
+            spans.append(
+                {
+                    "text": str(raw_text),
+                    "start": None,
+                    "end": None,
+                    "alignment": "empty",
+                }
+            )
+            continue
+        position, end_position, mode = _locate_span(norm_source, norm_chunk, cursor)
+        if position is None or end_position is None:
+            spans.append(
+                {
+                    "text": str(raw_text),
+                    "start": None,
+                    "end": None,
+                    "alignment": "not_found",
+                }
+            )
+            continue
+        start = index_map[position]
+        end = index_map[end_position - 1] + 1
+        spans.append(
+            {
+                "text": source_text[start:end],
+                "start": start,
+                "end": end,
+                "alignment": mode,
+            }
+        )
+        cursor = position + 1
+    return spans
+
+
+# ---------------------------------------------------------------------------
+# Campionamento risorse
+# ---------------------------------------------------------------------------
+
+
+class _PeakSampler:
+    """Campiona RSS e CPU del processo in un thread separato (best-effort)."""
+
+    def __init__(self, interval_s: float = 0.05):
+        self.interval_s = max(0.01, float(interval_s))
+        self.peak_ram_mb: Optional[float] = None
+        self.peak_cpu_percent: Optional[float] = None
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._process = None
+
+    def _sample(self) -> None:
+        try:
+            import psutil  # type: ignore
+        except Exception:
+            return
+        try:
+            process = psutil.Process(os.getpid())
+            process.cpu_percent(None)
+        except Exception:
+            return
+        while not self._stop.wait(self.interval_s):
+            try:
+                rss = process.memory_info().rss / (1024 * 1024)
+                cpu = process.cpu_percent(None)
+            except Exception:
+                break
+            self.peak_ram_mb = rss if self.peak_ram_mb is None else max(self.peak_ram_mb, rss)
+            self.peak_cpu_percent = (
+                cpu if self.peak_cpu_percent is None else max(self.peak_cpu_percent, cpu)
+            )
+
+    def __enter__(self) -> "_PeakSampler":
+        self._thread = threading.Thread(target=self._sample, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {
+            "peak_ram_mb": self.peak_ram_mb,
+            "peak_cpu_percent": self.peak_cpu_percent,
+            "sampling_interval_s": self.interval_s,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Preparazione task e varianti
+# ---------------------------------------------------------------------------
+
+
+def _hash_text(text: str) -> str:
+    return hashlib.sha1(str(text).encode("utf-8")).hexdigest()
+
+
+def _sentences_signature(sample: Any) -> str:
+    sentences = (getattr(sample, "metadata", {}) or {}).get("sentences") or []
+    payload = [
+        (
+            int(item.get("doc_idx", 0) or 0),
+            str(item.get("sentence_id") or ""),
+            str(item.get("sentence_text") or ""),
+        )
+        for item in sentences
+    ]
+    return hashlib.sha1(repr(payload).encode("utf-8")).hexdigest()
+
+
+def _task_gold_keys(sample: Any) -> Tuple[str, ...]:
+    return tuple(sorted(str(k) for k in (sample.relevant_sentence_ids or [])))
+
+
+def _group_tasks(samples: Sequence[Any]) -> Dict[str, List[Any]]:
+    grouped: Dict[str, List[Any]] = {}
+    for sample in samples:
+        grouped.setdefault(str(sample.task_id), []).append(sample)
+    return grouped
+
+
+def _variant_sort_key(sample: Any) -> Tuple[str, str, str]:
+    metadata = getattr(sample, "metadata", {}) or {}
+    return (
+        str(metadata.get("annotating_model_name") or ""),
+        str(metadata.get("generation_model_name") or ""),
+        str(sample.sample_id or ""),
+    )
+
+
+def _variant_with_documents(sample: Any, documents: Sequence[str]) -> Any:
+    """Copia la variante forzando gli stessi documenti del task."""
+    clone = copy.copy(sample)
+    clone.documents = [str(document) for document in documents]
+    return clone
+
+
+# ---------------------------------------------------------------------------
+# Metriche per task
+# ---------------------------------------------------------------------------
+
+
+def _numeric_flat(value: Any, prefix: str = "") -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            name = f"{prefix}.{key}" if prefix else str(key)
+            out.update(_numeric_flat(child, name))
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        out[prefix] = value
+    return out
+
+
+def _flatten_metrics(metrics: Mapping[str, Any]) -> Dict[str, Any]:
+    flat: Dict[str, Any] = {}
+    for section in ("dimensional", "overlap_redundancy", "integrity"):
+        flat.update(_numeric_flat(metrics.get(section) or {}))
+    flat["n_documents"] = metrics.get("n_documents")
+    flat["n_chunks"] = metrics.get("n_chunks")
+    # Alias espliciti richiesti dalla lista metriche.
+    overlap = metrics.get("overlap_redundancy") or {}
+    dimensional = metrics.get("dimensional") or {}
+    flat["average_overlap"] = overlap.get("average_overlap_tokens")
+    flat["overlap_ratio"] = overlap.get("overlap_ratio_of_chunk_tokens")
+    flat["token_duplication_rate"] = overlap.get("token_duplication_rate")
+    flat["unique_token_coverage"] = overlap.get("unique_token_coverage")
+    flat["effective_corpus_size"] = overlap.get("effective_corpus_size_tokens")
+    flat["chunk_length_tokenizer"] = dimensional.get("tokenizer")
+    return flat
+
+
+def _aggregate_gold(
+    gold_results: Sequence[Mapping[str, Any]],
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Aggrega le metriche gold delle varianti (nessuna unione).
+
+    Ritorna ``(campi_task, dettaglio_varianti)``. I campi di primo livello sono
+    la media sulle varianti valutabili; ``_min/_max/_range`` misurano la
+    sensibilità. Se nessuna variante è valutabile, tutti i valori sono ``None``.
+    """
+    evaluable = [
+        gold for gold in gold_results if bool(gold.get("evaluable", False))
+    ]
+    task_fields: Dict[str, Any] = {
+        "gold_evaluable": bool(evaluable),
+        "gold_evaluable_variants": len(evaluable),
+        "n_variants": len(gold_results),
+    }
+    variants: List[Dict[str, Any]] = []
+    for gold in gold_results:
+        item = {
+            "evaluable": bool(gold.get("evaluable", False)),
+            "reason": gold.get("reason"),
+        }
+        for metric in GOLD_METRICS:
+            value = gold.get(metric)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                item[metric] = float(value)
+            else:
+                item[metric] = None
+        if gold.get("n_gold_sentences") is not None:
+            item["n_gold_sentences"] = gold.get("n_gold_sentences")
+        variants.append(item)
+
+    for metric in GOLD_METRICS:
+        values = [
+            float(gold[metric])
+            for gold in evaluable
+            if isinstance(gold.get(metric), (int, float))
+            and not isinstance(gold.get(metric), bool)
+        ]
+        if values:
+            task_fields[metric] = mean(values)
+            task_fields[f"{metric}_min"] = min(values)
+            task_fields[f"{metric}_max"] = max(values)
+            task_fields[f"{metric}_range"] = max(values) - min(values)
+        else:
+            task_fields[metric] = None
+            task_fields[f"{metric}_min"] = None
+            task_fields[f"{metric}_max"] = None
+            task_fields[f"{metric}_range"] = None
+    return task_fields, {"variants": variants}
+
+
+def _gold_conflict(variants: Sequence[Any]) -> bool:
+    signatures = {_task_gold_keys(sample) for sample in variants}
+    return len(signatures) > 1
+
+
+def _alignment_for_variant(base_alignment: Any, variant: Any) -> Any:
+    """Deriva l'allineamento della variante da quello calcolato sui documenti.
+
+    Il matching chunk↔frase non dipende dal gold: si riusa quello del task e si
+    sostituiscono solo gli identificativi gold, evitando di ricalcolare
+    SequenceMatcher per ogni variante.
+    """
+    from collections import Counter
+
+    gold = [str(k) for k in (variant.relevant_sentence_ids or [])]
+    sentence_records = list(getattr(base_alignment, "sentence_records", []) or [])
+    counts = Counter(sentence.sentence_id for sentence in sentence_records)
+    ambiguous = sorted({sid for sid in gold if counts.get(sid, 0) > 1})
+    missing = sorted({sid for sid in gold if counts.get(sid, 0) == 0})
+    coverage = getattr(base_alignment, "sentence_coverage_by_id", {}) or {}
+    unmapped = [sid for sid in gold if coverage.get(sid, 0.0) == 0.0]
+    evaluable = bool(gold) and bool(sentence_records) and not ambiguous and not missing
+    reason = None
+    if not sentence_records:
+        reason = "no_original_sentences"
+    elif not gold:
+        reason = "no_relevant_sentence_annotations"
+    elif ambiguous:
+        reason = "ambiguous_duplicate_gold_sentence_ids"
+    elif missing:
+        reason = "gold_sentence_ids_not_present_in_source_annotations"
+    elif not evaluable:
+        reason = getattr(base_alignment, "reason", None) or "gold_alignment_not_evaluable"
+    return replace(
+        base_alignment,
+        gold_sentence_ids=gold,
+        utilized_sentence_ids=[str(k) for k in (variant.utilized_sentence_ids or [])],
+        unmapped_gold_sentence_ids=unmapped,
+        ambiguous_gold_sentence_ids=ambiguous,
+        evaluable=evaluable,
+        reason=reason,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Studio
+# ---------------------------------------------------------------------------
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+        encoding="utf-8",
+    )
+
+
+def _write_csv(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
+    import pandas as pd
+
+    pd.DataFrame(list(rows)).to_csv(path, index=False)
+
+
+def _aggregate_long(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    dataset: str,
+    split: str,
+) -> List[Dict[str, Any]]:
+    """Aggregati lunghi: una riga per (config, metrica)."""
+    numeric_columns: List[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        for key, value in row.items():
+            if key in _ID_COLUMNS or key in seen:
+                continue
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                seen.add(key)
+                numeric_columns.append(key)
+    out: List[Dict[str, Any]] = []
+    by_config: Dict[str, List[Mapping[str, Any]]] = {}
+    for row in rows:
+        by_config.setdefault(str(row.get("config")), []).append(row)
+    for config, group in by_config.items():
+        evaluable = [row for row in group if bool(row.get("gold_evaluable"))]
+        first = group[0]
+        for metric in numeric_columns:
+            values = [
+                float(row[metric])
+                for row in group
+                if isinstance(row.get(metric), (int, float))
+                and not isinstance(row.get(metric), bool)
+            ]
+            evaluable_values = [
+                float(row[metric])
+                for row in evaluable
+                if isinstance(row.get(metric), (int, float))
+                and not isinstance(row.get(metric), bool)
+            ]
+            stats = descriptive_stats(values)
+            stats_eval = descriptive_stats(evaluable_values)
+            out.append(
+                {
+                    "dataset": dataset,
+                    "split": split,
+                    "config": config,
+                    "method": first.get("method"),
+                    "chunk_size": first.get("chunk_size"),
+                    "chunk_overlap": first.get("chunk_overlap"),
+                    "metric": metric,
+                    "n": len(values),
+                    "mean": stats.get("mean"),
+                    "median": stats.get("median"),
+                    "std": stats.get("std"),
+                    "min": stats.get("min"),
+                    "max": stats.get("max"),
+                    "p25": stats.get("p25"),
+                    "p75": stats.get("p75"),
+                    "p90": stats.get("p90"),
+                    "p95": stats.get("p95"),
+                    "n_tasks": len(group),
+                    "n_evaluable_tasks": len(evaluable),
+                    "n_non_evaluable_tasks": len(group) - len(evaluable),
+                    "n_gold_values": len(evaluable_values),
+                    "mean_gold_evaluable": stats_eval.get("mean"),
+                    "median_gold_evaluable": stats_eval.get("median"),
+                }
+            )
+    return out
+
+
+def _group_aggregate(
+    rows: Sequence[Mapping[str, Any]],
+    group_key: str,
+    *,
+    dataset: str,
+    split: str,
+) -> List[Dict[str, Any]]:
+    """Media per gruppo (contratto/template) mantenendo le righe per task."""
+    import pandas as pd
+
+    if not rows:
+        return []
+    frame = pd.DataFrame(list(rows))
+    if group_key not in frame.columns or frame[group_key].isna().all():
+        return []
+    numeric_columns = [
+        column
+        for column in frame.columns
+        if column not in _ID_COLUMNS
+        and pd.api.types.is_numeric_dtype(frame[column])
+    ]
+    records: List[Dict[str, Any]] = []
+    for (config, group_value), group in frame.groupby(["config", group_key], dropna=True):
+        record: Dict[str, Any] = {
+            "dataset": dataset,
+            "split": split,
+            "config": config,
+            group_key: group_value,
+            "n_tasks": int(len(group)),
+        }
+        for metric in numeric_columns:
+            value = group[metric].mean()
+            record[metric] = None if pd.isna(value) else float(value)
+        records.append(record)
+    return records
+
+
+def _chunk_records_for_task(
+    *,
+    dataset: str,
+    split: str,
+    task_id: str,
+    config: ChunkingConfig,
+    nodes: Sequence[Any],
+    include_text: bool,
+) -> Iterable[Dict[str, Any]]:
+    for node in nodes:
+        metadata = getattr(node, "metadata", {}) or {}
+        text = node.get_content() if hasattr(node, "get_content") else str(getattr(node, "text", ""))
+        record = {
+            "dataset": dataset,
+            "split": split,
+            "task_id": task_id,
+            "config": config.name,
+            "method": config.method,
+            "chunk_size": config.chunk_size,
+            "chunk_overlap": config.chunk_overlap,
+            "chunk_id": metadata.get("chunk_id"),
+            "document_id": metadata.get("document_id"),
+            "doc_idx": metadata.get("doc_idx"),
+            "start_offset": metadata.get("start_offset"),
+            "end_offset": metadata.get("end_offset"),
+            "offset_alignment": metadata.get("offset_alignment"),
+            "offset_mapping": metadata.get("offset_mapping"),
+            "n_tokens": conta_token(text),
+        }
+        if include_text:
+            record["text"] = text
+        yield record
+
+
+def run_chunking_study(
+    dataset: str,
+    *,
+    split: str = "validation",
+    methods: Optional[Sequence[str]] = None,
+    sizes: Optional[Sequence[int]] = None,
+    samples: int = 0,
+    seed: int = 42,
+    min_chunks: int = MIN_CHUNKS_PER_TASK,
+    outdir: Optional[str] = None,
+    overlap_ratio: float = CHUNK_GRID_OVERLAP_RATIO,
+    dedup_questions: bool = False,
+    dataset_id: Optional[str] = None,
+    revision: Optional[str] = None,
+    include_chunk_text: bool = True,
+    resume: bool = False,
+    generate_report: bool = True,
+    log: Optional[callable] = None,
+) -> Dict[str, Any]:
+    """Esegue lo studio di chunking per un dataset e salva tutti i risultati.
+
+    Ritorna il manifest dello studio, inclusi i percorsi dei file prodotti.
+    """
+    if dataset not in {"techqa", "cuad"}:
+        raise ValueError("dataset deve essere 'techqa' oppure 'cuad'.")
+    if samples < 0:
+        raise ValueError("samples deve essere >= 0 (0 = tutti i task).")
+    if min_chunks < 1:
+        raise ValueError("min_chunks deve essere >= 1.")
+
+    def _log(message: str) -> None:
+        if log:
+            log(message)
+
+    configs = build_chunking_configs(
+        methods,
+        sizes,
+        overlap_ratio=overlap_ratio,
+    )
+    started = time.perf_counter()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    root = (
+        Path(outdir)
+        if outdir
+        else Path(RESULTS_DIR) / dataset / "chunking_study"
+    )
+    study_dir = root if outdir else root / stamp
+    study_dir.mkdir(parents=True, exist_ok=True)
+
+    _log(f"[{dataset}] caricamento dataset {dataset_id or 'default'} split={split}")
+    hf_dataset = carica_ragbench(
+        config=dataset,
+        split=split,
+        num_samples=0,
+        dataset_id=dataset_id or "galileo-ai/ragbench",
+        seed=seed,
+        strategy="all",
+        revision=revision,
+        dedup_questions=bool(dedup_questions),
+    )
+    samples_raw = [
+        normalizza_campione(dict(row), dataset=dataset, split=split)
+        for row in hf_dataset
+    ]
+    grouped = _group_tasks(samples_raw)
+    all_task_ids = sorted(grouped)
+    selected_ids = list(all_task_ids)
+    if samples and samples < len(all_task_ids):
+        rng = random.Random(seed)
+        selected_ids = sorted(rng.sample(all_task_ids, samples))
+    _log(
+        f"[{dataset}] righe={len(samples_raw)} task={len(all_task_ids)} "
+        f"selezionati={len(selected_ids)} varianti_medie="
+        f"{mean(len(grouped[t]) for t in selected_ids) if selected_ids else 0:.2f}"
+    )
+
+    manifest: Dict[str, Any] = {
+        "schema_version": STUDY_SCHEMA_VERSION,
+        "dataset": dataset,
+        "split": split,
+        "dataset_id": dataset_id or "galileo-ai/ragbench",
+        "revision": revision,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "seed": seed,
+        "requested_samples": samples,
+        "n_raw_rows": len(samples_raw),
+        "n_tasks_available": len(all_task_ids),
+        "n_tasks_selected": len(selected_ids),
+        "methods": [config.method for config in configs],
+        "sizes": [config.chunk_size for config in configs if config.chunk_size],
+        "configs": [config.to_dict() for config in configs],
+        "overlap_ratio": overlap_ratio,
+        "min_chunks_for_benchmark_eligibility": min_chunks,
+        "notes": [
+            "La soglia dei 20 chunk è un criterio di ammissibilità del task, "
+            "non una metrica di qualità del chunking.",
+            "TechQA: le metriche gold sono calcolate per variante di "
+            "annotazione, senza unione; i campi _min/_max/_range riportano la "
+            "sensibilità a livello di task.",
+            "Gold Span Coverage misura l'unione dei chunk; Gold Span Integrity "
+            "misura la presenza integrale in un singolo chunk.",
+        ],
+        "files": {},
+        "errors": [],
+    }
+
+    rows: List[Dict[str, Any]] = []
+    config_runtime: Dict[str, Dict[str, Any]] = {}
+    chunk_counts: Dict[str, Dict[str, int]] = {config.name: {} for config in configs}
+    gold_evaluable_ids: set[str] = set()
+    strict_evaluable_ids: set[str] = set()
+
+    # Ripresa: salta le coppie (config, task) già presenti.
+    completed: set[Tuple[str, str]] = set()
+    task_metrics_path = study_dir / "task_metrics.jsonl"
+    if resume and task_metrics_path.exists():
+        with task_metrics_path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                rows.append(row)
+                completed.add((str(row.get("config")), str(row.get("task_id"))))
+                chunk_counts.setdefault(str(row.get("config")), {})[
+                    str(row.get("task_id"))
+                ] = int(row.get("n_chunks") or 0)
+                if row.get("gold_evaluable"):
+                    gold_evaluable_ids.add(str(row.get("task_id")))
+                if row.get("gold_strict_evaluable"):
+                    strict_evaluable_ids.add(str(row.get("task_id")))
+        _log(f"[{dataset}] ripresa: {len(completed)} coppie config/task già calcolate")
+
+    mode = "a" if completed else "w"
+    metrics_handle = task_metrics_path.open(mode, encoding="utf-8")
+    chunks_handle = gzip.open(
+        study_dir / "chunks.jsonl.gz", "at", encoding="utf-8"
+    )
+
+    try:
+        for config_index, config in enumerate(configs, start=1):
+            _log(
+                f"[{dataset}] config {config_index}/{len(configs)}: {config.name}"
+            )
+            embed_model = None
+            if config.method == "semantic":
+                from chunking import get_default_embed_model
+
+                embed_model = get_default_embed_model()
+            splitter = crea_splitter(
+                config.method,
+                embed_model=embed_model,
+                **config.splitter_kwargs(),
+            )
+
+            # Cache dei chunk per singolo documento: CuAD riusa lo stesso
+            # contratto per più task, quindi si evita di risegmentarlo.
+            doc_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
+            alignment_cache: Dict[Tuple[str, str, str], Any] = {}
+            config_started = time.perf_counter()
+            sampler = _PeakSampler()
+
+            with sampler:
+                for task_index, task_id in enumerate(selected_ids, start=1):
+                    if (config.name, task_id) in completed:
+                        continue
+                    variants = sorted(grouped[task_id], key=_variant_sort_key)
+                    primary = variants[0]
+                    documents = [
+                        str(text)
+                        for text in (getattr(primary, "documents", None) or [])
+                        if str(text).strip()
+                    ]
+                    if not documents:
+                        manifest["errors"].append(
+                            {
+                                "config": config.name,
+                                "task_id": task_id,
+                                "error": "task_without_documents",
+                            }
+                        )
+                        continue
+                    doc_hashes = tuple(_hash_text(document) for document in documents)
+                    sentences_hash = _sentences_signature(primary)
+
+                    spans_by_doc: List[List[Dict[str, Any]]] = []
+                    latency_s = 0.0
+                    source_tokens_total = 0
+                    for doc_idx, document in enumerate(documents):
+                        cache_key = (_hash_text(document), config.name)
+                        cached = doc_cache.get(cache_key)
+                        if cached is None:
+                            doc_started = time.perf_counter()
+                            doc = Document(
+                                text=document,
+                                metadata={
+                                    "doc_idx": doc_idx,
+                                    "num_source_docs": len(documents),
+                                },
+                            )
+                            nodes = list(
+                                splitter.get_nodes_from_documents(
+                                    [doc], show_progress=False
+                                )
+                            )
+                            spans = _map_nodes_to_source(document, nodes)
+                            elapsed = time.perf_counter() - doc_started
+                            cached = {
+                                "spans": spans,
+                                "latency_s": elapsed,
+                                "n_tokens": conta_token(document),
+                            }
+                            doc_cache[cache_key] = cached
+                        latency_s += float(cached["latency_s"])
+                        source_tokens_total += int(cached.get("n_tokens") or 0)
+                        spans_by_doc.append(cached["spans"])
+
+                    nodes = []
+                    for doc_idx, spans in enumerate(spans_by_doc):
+                        for span in spans:
+                            metadata = {
+                                "task_id": task_id,
+                                "question_id": 0,
+                                "sample_id": str(primary.sample_id or ""),
+                                "doc_idx": doc_idx,
+                                "document_id": f"{task_id}_d{doc_idx}",
+                                "num_source_docs": len(documents),
+                                "chunker": config.method,
+                                "chunker_type": config.method,
+                                "chunker_params": config.splitter_kwargs(),
+                                "chunk_size": config.chunk_size,
+                                "chunk_overlap": config.chunk_overlap,
+                                "start_offset": span.get("start"),
+                                "end_offset": span.get("end"),
+                                "offset_alignment": (
+                                    "exact_source_slice"
+                                    if span.get("start") is not None
+                                    else "not_exact_or_not_unique_source_substring"
+                                ),
+                                "offset_mapping": span.get("alignment"),
+                            }
+                            nodes.append(
+                                TextNode(text=span["text"], metadata=metadata)
+                            )
+                    nodes = assegna_chunk_ids(nodes)
+
+                    # Allineamento una volta per (config, documenti, frasi):
+                    # il matching non dipende dal gold della variante.
+                    alignment_key = (
+                        "|".join(doc_hashes),
+                        sentences_hash,
+                        config.name,
+                    )
+                    base_alignment = alignment_cache.get(alignment_key)
+                    if base_alignment is None:
+                        engine = GroundTruthAlignmentEngine(
+                            [_variant_with_documents(primary, documents)]
+                        )
+                        base_alignment = engine.align_index(0, nodes)
+                        alignment_cache[alignment_key] = base_alignment
+
+                    gold_results: List[Dict[str, Any]] = []
+                    first_metrics: Optional[Dict[str, Any]] = None
+                    for variant in variants:
+                        variant_alignment = _alignment_for_variant(
+                            base_alignment, variant
+                        )
+                        metrics = calcola_metriche_chunking(
+                            documents,
+                            nodes,
+                            target_chunk_size=config.chunk_size,
+                            expected_task_id=task_id,
+                            alignment=variant_alignment,
+                        )
+                        if first_metrics is None:
+                            first_metrics = metrics
+                        gold_results.append(metrics.get("gold") or {})
+
+                    first_metrics = first_metrics or calcola_metriche_chunking(
+                        documents,
+                        nodes,
+                        target_chunk_size=config.chunk_size,
+                        expected_task_id=task_id,
+                    )
+                    task_row: Dict[str, Any] = {
+                        "dataset": dataset,
+                        "split": split,
+                        "config": config.name,
+                        "method": config.method,
+                        "chunk_size": config.chunk_size,
+                        "chunk_overlap": config.chunk_overlap,
+                        "task_id": task_id,
+                        "sample_id": str(primary.sample_id or ""),
+                        "primary_sample_id": str(primary.sample_id or ""),
+                        "contract_id": getattr(primary, "contract_id", None),
+                        "question_template_id": getattr(
+                            primary, "question_template_id", None
+                        ),
+                        "n_documents": len(documents),
+                        "n_variants": len(variants),
+                        "gold_conflict": _gold_conflict(variants),
+                        "gold_strict_evaluable": bool(
+                            len(variants) == 1 and gold_results
+                            and bool(gold_results[0].get("evaluable"))
+                        ),
+                        "chunking_latency_s": latency_s,
+                        "average_chunking_latency_s": (
+                            latency_s / len(documents) if documents else None
+                        ),
+                        "source_tokens": source_tokens_total,
+                        "chunking_throughput_tokens_per_s": (
+                            source_tokens_total / latency_s if latency_s > 0 else None
+                        ),
+                        "chunks_generated_per_second": (
+                            len(nodes) / latency_s if latency_s > 0 else None
+                        ),
+                        "semantic_embedding_cost_s": (
+                            latency_s if config.method == "semantic" else None
+                        ),
+                    }
+                    task_row.update(_flatten_metrics(first_metrics))
+                    gold_fields, variants_detail = _aggregate_gold(gold_results)
+                    task_row.update(gold_fields)
+                    task_row["gold_variants"] = variants_detail["variants"]
+                    task_row["gold_evaluable_variant_ids"] = [
+                        str(variant.sample_id)
+                        for variant, gold in zip(variants, gold_results)
+                        if bool(gold.get("evaluable"))
+                    ]
+                    task_row["gold_non_evaluable_variant_ids"] = [
+                        str(variant.sample_id)
+                        for variant, gold in zip(variants, gold_results)
+                        if not bool(gold.get("evaluable"))
+                    ]
+                    rows.append(task_row)
+                    metrics_handle.write(json.dumps(task_row, ensure_ascii=False) + "\n")
+                    chunk_counts[config.name][task_id] = int(
+                        task_row.get("n_chunks") or 0
+                    )
+                    if task_row.get("gold_evaluable"):
+                        gold_evaluable_ids.add(task_id)
+                    if task_row.get("gold_strict_evaluable"):
+                        strict_evaluable_ids.add(task_id)
+
+                    if chunks_handle is not None:
+                        for record in _chunk_records_for_task(
+                            dataset=dataset,
+                            split=split,
+                            task_id=task_id,
+                            config=config,
+                            nodes=nodes,
+                            include_text=include_chunk_text,
+                        ):
+                            chunks_handle.write(
+                                json.dumps(record, ensure_ascii=False) + "\n"
+                            )
+                    if task_index % 25 == 0 or task_index == len(selected_ids):
+                        _log(
+                            f"[{dataset}] {config.name}: {task_index}/"
+                            f"{len(selected_ids)} task"
+                        )
+
+            config_runtime[config.name] = {
+                "wall_clock_s": time.perf_counter() - config_started,
+                "n_documents": len(doc_cache),
+                "n_tasks": len(selected_ids),
+                **sampler.as_dict(),
+            }
+    finally:
+        metrics_handle.close()
+        if chunks_handle is not None:
+            chunks_handle.close()
+
+    # Aggregati
+    _log(f"[{dataset}] aggregazione e salvataggio risultati")
+    aggregates = _aggregate_long(rows, dataset=dataset, split=split)
+    _write_csv(study_dir / "task_metrics.csv", rows)
+    _write_json(study_dir / "task_metrics.json", rows)
+    _write_csv(study_dir / "dataset_aggregates_long.csv", aggregates)
+    _write_json(study_dir / "dataset_aggregates.json", aggregates)
+    _write_csv(study_dir / "configs.csv", [config.to_dict() for config in configs])
+    _write_json(
+        study_dir / "configs.json", [config.to_dict() for config in configs]
+    )
+    _write_json(study_dir / "runtime.json", config_runtime)
+
+    if dataset == "cuad":
+        per_contract = _group_aggregate(
+            rows, "contract_id", dataset=dataset, split=split
+        )
+        per_template = _group_aggregate(
+            rows, "question_template_id", dataset=dataset, split=split
+        )
+        _write_csv(study_dir / "per_contract.csv", per_contract)
+        _write_csv(study_dir / "per_template.csv", per_template)
+        _write_json(study_dir / "per_contract.json", per_contract)
+        _write_json(study_dir / "per_template.json", per_template)
+        manifest["files"]["per_contract"] = str(study_dir / "per_contract.csv")
+        manifest["files"]["per_template"] = str(study_dir / "per_template.csv")
+
+    # Coorte: soglia di ammissibilità, non qualità.
+    from cohort import select_common_cohort, select_individual_cohorts
+
+    evaluable_for_cohort = sorted(gold_evaluable_ids)
+    common_cohort = {}
+    individual_cohorts = {}
+    if chunk_counts and evaluable_for_cohort:
+        try:
+            common_cohort = select_common_cohort(
+                chunk_counts,
+                evaluable_for_cohort,
+                min_chunks=min_chunks,
+            )
+            individual_cohorts = select_individual_cohorts(
+                chunk_counts,
+                evaluable_for_cohort,
+                min_chunks=min_chunks,
+            )
+        except ValueError as exc:
+            manifest["errors"].append({"error": f"cohort: {exc}"})
+    above_threshold = {
+        config_name: {
+            "n_tasks_total": len(counts),
+            "n_tasks_at_or_above_min_chunks": sum(
+                1 for value in counts.values() if int(value) >= min_chunks
+            ),
+            "n_tasks_below_min_chunks": sum(
+                1 for value in counts.values() if int(value) < min_chunks
+            ),
+        }
+        for config_name, counts in chunk_counts.items()
+    }
+    _write_json(
+        study_dir / "cohort.json",
+        {
+            "min_chunks_per_task": min_chunks,
+            "is_quality_metric": False,
+            "is_benchmark_eligibility_criterion": True,
+            "note": (
+                "La soglia dei 20 chunk è un criterio di ammissibilità del task "
+                "nel benchmark, non una misura della qualità del chunking."
+            ),
+            "gold_evaluable_task_ids": evaluable_for_cohort,
+            "strict_single_variant_evaluable_task_ids": sorted(strict_evaluable_ids),
+            "above_threshold_by_config": above_threshold,
+            "common_cohort": common_cohort,
+            "individual_cohorts": individual_cohorts,
+        },
+    )
+
+    # Riepilogo per configurazione (una riga, per lettura rapida).
+    summary: List[Dict[str, Any]] = []
+    for config in configs:
+        group = [row for row in rows if row.get("config") == config.name]
+        if not group:
+            continue
+        evaluable = [row for row in group if row.get("gold_evaluable")]
+        summary.append(
+            {
+                "dataset": dataset,
+                "split": split,
+                "config": config.name,
+                "method": config.method,
+                "chunk_size": config.chunk_size,
+                "chunk_overlap": config.chunk_overlap,
+                "n_tasks": len(group),
+                "n_gold_evaluable_tasks": len(evaluable),
+                "n_non_evaluable_tasks": len(group) - len(evaluable),
+                "mean_chunk_count": mean(
+                    [float(row.get("n_chunks") or 0) for row in group]
+                ),
+                "mean_chunk_length": mean(
+                    [
+                        float(row["average_chunk_length"])
+                        for row in group
+                        if isinstance(row.get("average_chunk_length"), (int, float))
+                    ]
+                )
+                if any(
+                    isinstance(row.get("average_chunk_length"), (int, float))
+                    for row in group
+                )
+                else None,
+                "mean_gold_span_coverage": mean(
+                    [
+                        float(row["gold_span_coverage"])
+                        for row in evaluable
+                        if isinstance(row.get("gold_span_coverage"), (int, float))
+                    ]
+                )
+                if any(
+                    isinstance(row.get("gold_span_coverage"), (int, float))
+                    for row in evaluable
+                )
+                else None,
+                "mean_gold_span_integrity_single_chunk": mean(
+                    [
+                        float(row["gold_span_integrity_single_chunk"])
+                        for row in evaluable
+                        if isinstance(
+                            row.get("gold_span_integrity_single_chunk"), (int, float)
+                        )
+                    ]
+                )
+                if any(
+                    isinstance(row.get("gold_span_integrity_single_chunk"), (int, float))
+                    for row in evaluable
+                )
+                else None,
+                "tasks_at_or_above_min_chunks": sum(
+                    1
+                    for row in group
+                    if int(row.get("n_chunks") or 0) >= min_chunks
+                ),
+                "wall_clock_s": (config_runtime.get(config.name) or {}).get(
+                    "wall_clock_s"
+                ),
+                "peak_ram_mb": (config_runtime.get(config.name) or {}).get(
+                    "peak_ram_mb"
+                ),
+            }
+        )
+    _write_csv(study_dir / "config_summary.csv", summary)
+    _write_json(study_dir / "config_summary.json", summary)
+
+    manifest["files"].update(
+        {
+            "manifest": str(study_dir / "manifest.json"),
+            "task_metrics_csv": str(study_dir / "task_metrics.csv"),
+            "task_metrics_jsonl": str(study_dir / "task_metrics.jsonl"),
+            "task_metrics_json": str(study_dir / "task_metrics.json"),
+            "dataset_aggregates_csv": str(study_dir / "dataset_aggregates_long.csv"),
+            "dataset_aggregates_json": str(study_dir / "dataset_aggregates.json"),
+            "config_summary_csv": str(study_dir / "config_summary.csv"),
+            "config_summary_json": str(study_dir / "config_summary.json"),
+            "configs_csv": str(study_dir / "configs.csv"),
+            "cohort_json": str(study_dir / "cohort.json"),
+            "runtime_json": str(study_dir / "runtime.json"),
+            "chunks_jsonl_gz": str(study_dir / "chunks.jsonl.gz"),
+        }
+    )
+    manifest["n_task_config_rows"] = len(rows)
+    manifest["n_gold_evaluable_tasks"] = len(gold_evaluable_ids)
+    manifest["n_strict_single_variant_evaluable_tasks"] = len(strict_evaluable_ids)
+    manifest["runtime_s"] = time.perf_counter() - started
+    manifest["config_runtime"] = config_runtime
+    manifest["cohort"] = common_cohort
+    manifest["above_threshold_by_config"] = above_threshold
+
+    if generate_report and rows:
+        try:
+            from chunking_report import genera_report_chunking
+
+            report = genera_report_chunking(study_dir, rows=rows, manifest=manifest)
+            manifest["files"]["report_dir"] = report.get("report_dir")
+            manifest["report"] = {
+                key: value
+                for key, value in report.items()
+                if key not in {"figures", "tables", "warnings"}
+            }
+            manifest["report"]["n_figures"] = len(report.get("figures") or [])
+            manifest["report"]["n_tables"] = len(report.get("tables") or [])
+            manifest["report"]["warnings"] = report.get("warnings") or []
+        except Exception as exc:  # pragma: no cover - report non blocca lo studio
+            manifest["errors"].append({"error": f"report: {exc}"})
+
+    _write_json(study_dir / "manifest.json", manifest)
+    manifest["study_dir"] = str(study_dir)
+    return manifest

@@ -714,8 +714,8 @@ class PipelineRAG:
         if not sample_id or righe is None:
             return
         riga = {
-            "sample_id": self._sample_ids.get(question_id, sample_id),
-            "task_id": self._task_ids.get(question_id) or sample_id,
+            "sample_id": getattr(self, "_sample_ids", {}).get(question_id, sample_id),
+            "task_id": getattr(self, "_task_ids", {}).get(question_id) or sample_id,
             "question_id": question_id,
             **contenuto,
         }
@@ -759,7 +759,7 @@ class PipelineRAG:
 
     def _verifica_isolamento_task(self, nodes: List[Any], question_id: int) -> None:
         """Fail closed if any candidate/result belongs to another task."""
-        expected_task = self._task_ids.get(question_id)
+        expected_task = getattr(self, "_task_ids", {}).get(question_id)
         for node_with_score in nodes:
             node = getattr(node_with_score, "node", node_with_score)
             metadata = getattr(node, "metadata", {}) or {}
