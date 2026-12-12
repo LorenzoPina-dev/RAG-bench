@@ -14,7 +14,7 @@ from .run import cmd_run
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="ragbench-rag",
+        prog="ragbench",
         description="Benchmark riproducibile di pipeline RAG su RAGBench.",
     )
     sub = parser.add_subparsers(dest="command", required=True)

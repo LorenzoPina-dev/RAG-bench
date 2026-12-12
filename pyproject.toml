@@ -1,5 +1,5 @@
 [project]
-name = "ragbench-rag"
+name = "ragbench"
 version = "0.2.0"
 description = "Benchmark sperimentale di strategie chunking, retrieval, reranking, query processing e prompting per sistemi RAG"
 readme = "README.md"
@@ -35,7 +35,6 @@ plotly = ["plotly>=5.20.0"]
 
 [project.scripts]
 ragbench = "ragbench:run"
-ragbench-rag = "ragbench:run"
 
 [build-system]
 requires = ["setuptools>=69", "wheel"]
@@ -71,24 +70,20 @@ packages = [
     "ragbench.reporting",
     "ragbench.utils",
     "ragbench.cli",
-    "esperimenti",
-    "ragbench_rag",
 ]
 
 [tool.setuptools.package-dir]
 ragbench = "src/ragbench"
-"esperimenti" = "esperimenti"
-"ragbench_rag" = "src/ragbench_rag"
 
 [tool.setuptools.data-files]
-"share/ragbench-rag/configs" = ["configs/default.yaml"]
-"share/ragbench-rag/configs/datasets" = ["configs/datasets/ragbench.yaml"]
-"share/ragbench-rag/configs/chunking" = ["configs/chunking/default.yaml"]
-"share/ragbench-rag/configs/query_processing" = ["configs/query_processing/default.yaml"]
-"share/ragbench-rag/configs/retrieval" = ["configs/retrieval/default.yaml"]
-"share/ragbench-rag/configs/reranking" = ["configs/reranking/default.yaml"]
-"share/ragbench-rag/configs/prompting" = ["configs/prompting/default.yaml"]
-"share/ragbench-rag/configs/experiments" = ["configs/experiments/single_factor.yaml", "configs/experiments/full_pipeline.yaml"]
+"share/ragbench/configs" = ["configs/default.yaml"]
+"share/ragbench/configs/datasets" = ["configs/datasets/ragbench.yaml"]
+"share/ragbench/configs/chunking" = ["configs/chunking/default.yaml"]
+"share/ragbench/configs/query_processing" = ["configs/query_processing/default.yaml"]
+"share/ragbench/configs/retrieval" = ["configs/retrieval/default.yaml"]
+"share/ragbench/configs/reranking" = ["configs/reranking/default.yaml"]
+"share/ragbench/configs/prompting" = ["configs/prompting/default.yaml"]
+"share/ragbench/configs/experiments" = ["configs/experiments/single_factor.yaml", "configs/experiments/full_pipeline.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

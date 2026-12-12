@@ -67,7 +67,7 @@ The repository already had a modular LlamaIndex pipeline, per-task document cons
 
 - `phase_report.py`: at the end of each study phase writes `relazione.md` (data-driven Italian report: objective, design, statistics, ranking with 95% CI and Bonferroni-adjusted paired comparisons, discussion, threats to validity), `tables/*.csv|md` and `fig_*.png` with full captions (dataset, split, cohort, N, configurations, aggregation, CI).
 - Primary metric is declared a priori per phase (`PHASE_SPEC`); the winner is decided only on it. Mean rank over other metrics is descriptive. CuAD: contract-cluster bootstrap (primary), template views as sensitivity.
-- `genera_report_finale` / `ragbench-rag final-report`: per-dataset summary of the latest phase reports; the composed pipeline is explicitly flagged as not yet measured.
+- `genera_report_finale` / `ragbench final-report`: per-dataset summary of the latest phase reports; the composed pipeline is explicitly flagged as not yet measured.
 - Tests: `tests/test_phase_report.py` (synthetic data only). Status: 11 passed in an isolated sandbox with synthetic frames; NOT yet executed inside this repository.
 - Known gaps: column names of evidence/chunking task-level metrics are resolved by candidate lists and suffix fallback; verify on a real run that no figure/table appears in `warnings` of `phase_report.json`. Micro-per-evidence aggregation needs a gold-token-count column that may not exist.
 
@@ -84,11 +84,11 @@ The repository already had a modular LlamaIndex pipeline, per-task document cons
 
 ## Safe commands
 
-    uv run ragbench-rag audit --dataset techqa --split validation
-    uv run ragbench-rag audit --dataset cuad --split validation
-    uv run ragbench-rag audit --dataset cuad --split validation --cross-split
-    uv run ragbench-rag study --dataset techqa --plan
-    uv run ragbench-rag study --dataset cuad --plan
+    uv run ragbench audit --dataset techqa --split validation
+    uv run ragbench audit --dataset cuad --split validation
+    uv run ragbench audit --dataset cuad --split validation --cross-split
+    uv run ragbench study --dataset techqa --plan
+    uv run ragbench study --dataset cuad --plan
     uv run pytest -q
 
 Plan commands do not load datasets or models. The real study is intentionally not run during implementation.

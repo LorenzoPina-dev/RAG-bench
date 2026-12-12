@@ -62,7 +62,7 @@ def _default_config_dir() -> Path:
     checkout = Path(__file__).resolve().parents[3] / "configs"
     if checkout.is_dir():
         return checkout
-    installed = Path(sys.prefix) / "share" / "ragbench-rag" / "configs"
+    installed = Path(sys.prefix) / "share" / "ragbench" / "configs"
     if installed.is_dir():
         return installed
     raise FileNotFoundError(

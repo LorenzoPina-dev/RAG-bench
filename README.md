@@ -1,4 +1,4 @@
-# RAGBench-RAG
+# ragbench
 
 Framework riproducibile per confrontare componenti di pipeline RAG sul
 dataset [`galileo-ai/ragbench`](https://huggingface.co/datasets/galileo-ai/ragbench):
@@ -241,23 +241,23 @@ RAGBench in inglese.
 
 ```bash
 # Elenco dei sotto-dataset
-uv run ragbench-rag datasets
+uv run ragbench datasets
 
 # Un esperimento completo
-uv run ragbench-rag run --experiment chunking --dataset techqa --split validation --samples 20 --seed 42
+uv run ragbench run --experiment chunking --dataset techqa --split validation --samples 20 --seed 42
 
 # Una singola configurazione, senza RAGAS
-uv run ragbench-rag run --experiment reranking --dataset techqa --config cross_encoder_pool20_top10 --no-ragas
+uv run ragbench run --experiment reranking --dataset techqa --config cross_encoder_pool20_top10 --no-ragas
 
 # Riprende le configurazioni già completate senza sovrascrivere
-uv run ragbench-rag run --experiment retrieval --resume
+uv run ragbench run --experiment retrieval --resume
 
 # Elenco e confronto delle run
-uv run ragbench-rag list-runs
-uv run ragbench-rag compare --runs <run_id_a> <run_id_b>
+uv run ragbench list-runs
+uv run ragbench compare --runs <run_id_a> <run_id_b>
 
 # Report di una run
-uv run ragbench-rag report --run <run_id>
+uv run ragbench report --run <run_id>
 ```
 
 ### Studio dedicato alla qualità del chunking
@@ -269,21 +269,21 @@ contratto e template.
 
 ```bash
 # Benchmark primario: recursive, 64/128/256, almeno 20 chunk per task
-uv run ragbench-rag chunking-study --dataset both --split validation \
+uv run ragbench chunking-study --dataset both --split validation \
   --sizes 64,128,256 --methods recursive \
   --samples 0 --min-chunks 20
 
 # Tecniche alternative, come analisi secondaria
-uv run ragbench-rag chunking-study --dataset techqa \
+uv run ragbench chunking-study --dataset techqa \
   --sizes 64,128,256 --methods fixed,semantic,sentence
 
 # Prima un campione rapido
-uv run ragbench-rag chunking-study --dataset techqa --samples 3 \
+uv run ragbench chunking-study --dataset techqa --samples 3 \
   --sizes 64,128 --methods fixed,recursive
 
 # Solo dati, senza report o senza testo dei chunk (per risparmiare spazio)
-uv run ragbench-rag chunking-study --dataset cuad --no-report
-uv run ragbench-rag chunking-study --dataset cuad --no-chunk-text
+uv run ragbench chunking-study --dataset cuad --no-report
+uv run ragbench chunking-study --dataset cuad --no-chunk-text
 ```
 
 Output in `results/<dataset>/chunking_study/<timestamp>/`:
@@ -358,7 +358,7 @@ prompt o reranker riusa il pool di retrieval, mentre se un `chunk_id` non
 esiste più l'artefatto viene ignorato e ricalcolato. Le righe sono in JSONL e
 l'ultima riga per `sample_id` vince, così un rilancio interrotto si corregge.
 
-I report delle run si generano con `ragbench-rag report --run <run_id>`; i
+I report delle run si generano con `ragbench report --run <run_id>`; i
 report dello studio chunking vengono salvati nella directory dello studio.
 
 ### Cache dei chunk (CuAD)
@@ -392,7 +392,7 @@ Le funzioni di componente (`build_retriever`, `build_postprocessors`,
 
 ## Report
 
-`report.py` e `ragbench-rag report/compare` producono:
+`report.py` e `ragbench report/compare` producono:
 
 - riepilogo per run con metriche chunk e sentence separate;
 - confronto paired sulle stesse query con bootstrap e intervallo di confidenza
@@ -472,14 +472,14 @@ end-to-end con chunking reale, valutazione e report su dataset sintetico.
 Audit e studio si eseguono separatamente per subset; i conteggi sintetici
 seguenti sono attesi e vanno verificati sulla revisione fissata:
 
-    uv run ragbench-rag audit --dataset techqa --split validation
-    uv run ragbench-rag audit --dataset cuad --split validation
-    uv run ragbench-rag audit --dataset cuad --split validation --cross-split
+    uv run ragbench audit --dataset techqa --split validation
+    uv run ragbench audit --dataset cuad --split validation
+    uv run ragbench audit --dataset cuad --split validation --cross-split
 
-    uv run ragbench-rag study --dataset techqa --plan
-    uv run ragbench-rag study --dataset cuad --plan
+    uv run ragbench study --dataset techqa --plan
+    uv run ragbench study --dataset cuad --plan
 
-    uv run ragbench-rag study --dataset both --split validation \
+    uv run ragbench study --dataset both --split validation \
       --chunk-sizes 64,128,256 --min-chunks 20 \
       --k-values 1,3,5,10,20 --context-budgets 512,1024,2048 \
       --seed 42 --samples 0

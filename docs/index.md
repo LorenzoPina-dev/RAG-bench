@@ -1,4 +1,4 @@
-# RAGBench-RAG documentation
+# ragbench documentation
 
 Start here, then follow the guide for the work you need to do:
 

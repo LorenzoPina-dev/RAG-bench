@@ -72,7 +72,7 @@ Stato: FATTO
 
 ### P6 - Riproducibilità/run store/CLI
 - [x] `run_id`, manifest config, git commit, versions, save JSONL/JSON/CSV compat; no overwrite; resume.
-- [x] CLI reale (`ragbench-rag ...`) con list datasets/run/compare/report.
+- [x] CLI reale (`ragbench ...`) con list datasets/run/compare/report.
 - [x] Sistemare `pyproject.toml`/entrypoint/deps (pytest, ir-measures ecc., rendere opzionali GPU-specific).
 Stato: FATTO
 

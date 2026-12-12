@@ -3,13 +3,13 @@
 ## Verifica il piano prima di caricare modelli
 
 ```powershell
-ragbench-rag study --dataset both --plan
+ragbench study --dataset both --plan
 ```
 
 Per eseguire il confronto di chunking TechQA/CuAD:
 
 ```powershell
-ragbench-rag chunking-study --dataset both --sizes 64,128,256 --min-chunks 20
+ragbench chunking-study --dataset both --sizes 64,128,256 --min-chunks 20
 ```
 
 Per generare una risposta di esempio, con Qdrant e Ollama disponibili:

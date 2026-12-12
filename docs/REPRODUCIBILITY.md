@@ -4,24 +4,24 @@ Use Python 3.11+, uv and pyproject.toml dependencies. Dataset ID is galileo-ai/r
 
 ## Audit first
 
-    uv run ragbench-rag audit --dataset techqa --split validation
-    uv run ragbench-rag audit --dataset cuad --split validation
-    uv run ragbench-rag audit --dataset cuad --split validation --cross-split
+    uv run ragbench audit --dataset techqa --split validation
+    uv run ragbench audit --dataset cuad --split validation
+    uv run ragbench audit --dataset cuad --split validation --cross-split
 
 Review the count checks and every annotation conflict before selecting the main cohort.
 
 ## Inspect plans
 
-    uv run ragbench-rag study --dataset techqa --plan
-    uv run ragbench-rag study --dataset cuad --plan
-    uv run ragbench-rag study --dataset both --plan
-    uv run ragbench-rag study --dataset both --plan --phases context_budget --context-budgets 512,1024,2048
+    uv run ragbench study --dataset techqa --plan
+    uv run ragbench study --dataset cuad --plan
+    uv run ragbench study --dataset both --plan
+    uv run ragbench study --dataset both --plan --phases context_budget --context-budgets 512,1024,2048
 
 Plan mode does not load data, embeddings or LLMs. Exact cohort size is measured only by audit/chunk-count execution.
 
 ## Run
 
-    uv run ragbench-rag study       --dataset both --split validation       --chunk-sizes 64,128,256 --min-chunks 20       --k-values 1,3,5,10,20 --context-budgets 512,1024,2048       --seed 42 --samples 0
+    uv run ragbench study       --dataset both --split validation       --chunk-sizes 64,128,256 --min-chunks 20       --k-values 1,3,5,10,20 --context-budgets 512,1024,2048       --seed 42 --samples 0
 
 Use --phases for a subset of levels, --no-ragas to skip judge metrics. --no-generation does not guarantee query transforms or LLM rerankers are model-free. Global retrieval is rejected by primary study.
 
