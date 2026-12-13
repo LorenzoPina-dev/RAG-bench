@@ -2,6 +2,7 @@
 from __future__ import annotations
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 import pandas as pd
@@ -11,8 +12,13 @@ from ragbench.experiments.upstream_selection import rank_upstream_configurations
 
 def _load_dashboard_settings(config_path: str | Path | None = None) -> dict[str, Any]:
     if config_path is None:
-        config_path = Path(__file__).resolve().parents[3] / "configs" / "dashboard" / "phases.yaml"
-    path = Path(config_path)
+        candidates = [
+            Path(__file__).resolve().parents[3] / "configs" / "dashboard" / "phases.yaml",
+            Path(sys.prefix) / "share" / "ragbench" / "configs" / "dashboard" / "phases.yaml",
+        ]
+        path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
+    else:
+        path = Path(config_path)
     if not path.is_file():
         raise FileNotFoundError(f"Dashboard configuration not found: {path}")
     with path.open(encoding="utf-8") as handle:

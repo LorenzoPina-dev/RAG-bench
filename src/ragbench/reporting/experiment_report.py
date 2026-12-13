@@ -1,6 +1,7 @@
 """Adapter from staged ExperimentStore Parquet records to scientific phase reports."""
 from __future__ import annotations
 import json
+import sys
 from pathlib import Path
 from typing import Any, Mapping
 import pandas as pd
@@ -48,8 +49,13 @@ def flatten_result_record(record: Mapping[str, Any]) -> dict[str, Any]:
 
 def _load_report_settings(config_path: str | Path | None) -> dict[str, Any]:
     if config_path is None:
-        config_path = Path(__file__).resolve().parents[3] / "configs" / "reporting" / "phases.yaml"
-    path = Path(config_path)
+        candidates = [
+            Path(__file__).resolve().parents[3] / "configs" / "reporting" / "phases.yaml",
+            Path(sys.prefix) / "share" / "ragbench" / "configs" / "reporting" / "phases.yaml",
+        ]
+        path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
+    else:
+        path = Path(config_path)
     if not path.is_file():
         raise FileNotFoundError(f"Report configuration not found: {path}")
     with path.open(encoding="utf-8") as handle:
