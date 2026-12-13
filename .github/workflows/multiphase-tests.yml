@@ -6,7 +6,7 @@ on:
       - feat/multiphase-dashboard-reports
   pull_request:
     branches:
-      - refactor/benchmark-v2
+      - fix/chunking-benchmark-reliability
 
 jobs:
   staged-pipeline:
