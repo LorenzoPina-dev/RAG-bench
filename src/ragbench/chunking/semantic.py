@@ -8,6 +8,7 @@ from typing import Any
 from llama_index.core.schema import BaseNode, Document, TextNode
 
 from ragbench.config import EMBED_MODEL
+from ragbench.offsets import collapse_ws, locate_span, normalize_with_map, source_offsets
 
 from .base import ContentSentenceSplitter, split_with_token_limit
 from .tokenizer import count_tokens, split_sentences
@@ -90,9 +91,10 @@ class SemanticChunker:
             ]
             if not sentences:
                 continue
+            norm_source, index_map = normalize_with_map(text)
+            cursor = 0
             for group in self._sentence_groups(sentences):
                 chunk_text = " ".join(sentences[index] for index in group)
-                start = text.find(sentences[group[0]])
                 pieces = [chunk_text]
                 if (
                     self.max_chunk_size
@@ -104,12 +106,15 @@ class SemanticChunker:
                         chunking_tokenizer_fn=split_sentences,
                     )
                     pieces = split_with_token_limit(splitter, chunk_text)
-                cursor = start
                 for piece in pieces:
-                    piece_start = text.find(piece, cursor)
-                    if piece_start < 0:
-                        piece_start = cursor
-                    piece_end = min(len(text), piece_start + len(piece))
+                    position, end_position, _mode = locate_span(
+                        norm_source, collapse_ws(piece), cursor
+                    )
+                    piece_start, piece_end = source_offsets(
+                        index_map, position, end_position
+                    )
+                    if position is not None:
+                        cursor = position + 1
                     nodes.append(
                         TextNode(
                             text=piece,
@@ -118,5 +123,4 @@ class SemanticChunker:
                             end_char_idx=piece_end,
                         )
                     )
-                    cursor = piece_end
         return nodes

@@ -24,6 +24,12 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ragbench.datasets.schemas import DatasetSample
 from ragbench.datasets.loader import _campo, normalizza_testo
+from ragbench.offsets import (
+    collapse_ws,
+    locate_span,
+    normalize_with_map,
+    source_offsets,
+)
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
@@ -446,6 +452,7 @@ class GroundTruthAlignmentEngine:
                 if doc_idx < len(source_documents) and source_documents[doc_idx] is not None
                 else ""
             )
+            norm_source, index_map = normalize_with_map(source_text)
             cursor = 0
             for posizione, item in enumerate(doc_sentences):
                 if not isinstance(item, (list, tuple)) or len(item) < 2:
@@ -454,12 +461,14 @@ class GroundTruthAlignmentEngine:
                 if not isinstance(text, str) or not text.strip():
                     continue
                 sentence_id = str(key) if key not in (None, "") else f"{doc_idx}_{posizione}"
-                start = source_text.find(text, cursor) if source_text else -1
-                if start >= 0:
-                    end = start + len(text)
-                    cursor = end
-                else:
-                    start = end = None
+                position, end_position, _mode = locate_span(
+                    norm_source, collapse_ws(text), cursor
+                )
+                start, end = source_offsets(index_map, position, end_position)
+                if position is not None:
+                    # Keep searching forward: sentences are sequential but an
+                    # anchored span may end inside the next sentence.
+                    cursor = position + 1
                 out.append(
                     SentenceRecord(
                         sentence_id=sentence_id,

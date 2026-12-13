@@ -172,6 +172,51 @@ def test_report_generates_files_and_ranking(tmp_path):
     assert ranking[0]["primary_rank"] == "1"
 
 
+def test_composite_uses_fixed_denominator_and_reports_coverage():
+    import pandas as pd
+
+    from ragbench.experiments.chunking_report import _composite_parts
+
+    table = pd.DataFrame(
+        {
+            "gold_span_integrity_single_chunk__mean": [0.8, 0.8],
+            "gold_span_coverage__mean": [0.9, None],
+        }
+    )
+    composite, coverage = _composite_parts(table)
+    # La riga completa usa tutti i pesi disponibili.
+    assert coverage.iloc[0] == pytest.approx(1.0)
+    # La riga incompleta non viene rinormalizzata: la metrica mancante vale 0.
+    assert coverage.iloc[1] == pytest.approx(0.30 / 0.45)
+    assert composite.iloc[1] < composite.iloc[0]
+
+
+def test_report_warns_about_non_comparable_methods(tmp_path):
+    study = _prepare_study(tmp_path)
+    rows = _make_rows()
+    semantic = _row(
+        "semantic_128",
+        "semantic",
+        128,
+        0,
+        "task-0",
+        gsi=0.6,
+        gsc=0.9,
+        duplication=0.0,
+        compliance=1.0,
+        latency=0.5,
+    )
+    rows.append(semantic)
+    with (study / "task_metrics.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+    summary = genera_report_chunking(study)
+    joined = " ".join(summary["comparability_notes"])
+    assert "tetto massimo" in joined
+    assert "non sono direttamente confrontabili" in joined
+
+
 def test_best_respects_direction():
     import pandas as pd
 

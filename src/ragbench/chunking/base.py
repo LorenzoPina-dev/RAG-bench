@@ -16,14 +16,36 @@ from .tokenizer import count_tokens
 _TOKEN_MARGIN = 1
 
 
+def _hard_split(text: str, limit: int) -> list[str]:
+    """Token-level fallback for text that cannot be split on boundaries."""
+
+    from llama_index.core.node_parser import TokenTextSplitter
+
+    budget = max(1, int(limit))
+    splitter = TokenTextSplitter(chunk_size=budget, chunk_overlap=0)
+    pieces = [piece for piece in splitter._split_text(text, chunk_size=budget) if piece.strip()]
+    # TokenTextSplitter counts tokens with the same tokenizer; the guard only
+    # catches pathological empty output.
+    return pieces or ([text] if text.strip() else [])
+
+
 def split_with_token_limit(splitter: Any, text: str) -> list[str]:
-    budget = max(1, splitter.chunk_size - _TOKEN_MARGIN)
-    chunks = splitter._split_text(text, chunk_size=budget)
-    if any(count_tokens(chunk) > splitter.chunk_size for chunk in chunks):
-        chunks = splitter._split_text(
-            text, chunk_size=max(1, splitter.chunk_size - 2 * _TOKEN_MARGIN)
-        )
-    return chunks
+    """Split text and enforce ``splitter.chunk_size`` as a hard token cap.
+
+    Sentence-aware splitters keep a whole sentence even when it exceeds the
+    budget.  A second, token-level pass guarantees the declared maximum instead
+    of silently producing oversized chunks.
+    """
+
+    limit = max(1, int(splitter.chunk_size))
+    chunks = splitter._split_text(text, chunk_size=max(1, limit - _TOKEN_MARGIN))
+    out: list[str] = []
+    for chunk in chunks:
+        if count_tokens(chunk) <= limit:
+            out.append(chunk)
+        else:
+            out.extend(_hard_split(chunk, limit))
+    return out
 
 
 class ContentTokenSplitter(TokenTextSplitter):

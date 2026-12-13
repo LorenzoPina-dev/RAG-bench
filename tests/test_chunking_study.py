@@ -34,30 +34,50 @@ def test_build_configs_uses_twenty_percent_overlap():
     assert by_name["recursive_256_o51"].chunk_overlap == 51
 
 
-def test_semantic_uses_size_as_max_chunk_size():
+def test_semantic_uses_size_as_max_chunk_size_and_has_no_overlap():
     configs = build_chunking_configs(["semantic"], [128])
     config = configs[0]
-    assert config.name == "semantic_128_o26"
+    assert config.name == "semantic_128"
+    assert config.chunk_overlap == 0
+    assert config.size_semantics == "max_cap"
     kwargs = config.splitter_kwargs()
-    assert kwargs["chunk_size"] == 128
-    assert kwargs["chunk_overlap"] == 26
     assert kwargs["max_chunk_size"] == 128
+    assert kwargs["overlap_support"] == "none"
+    # La dimensione non è un target: non deve essere passata come chunk_size.
+    assert "chunk_size" not in kwargs
+    assert "chunk_overlap" not in kwargs
 
 
 def test_sentence_and_window_configs_do_not_use_size():
     configs = build_chunking_configs(["sentence", "sentence_window"])
     names = [config.name for config in configs]
-    assert names == ["sentence", "sentence_window_1", "sentence_window_2", "sentence_window_3"]
+    assert names == ["sentence", "sentence_window_3", "sentence_window_5", "sentence_window_7"]
     assert all(config.chunk_size is None for config in configs)
+    assert all(config.size_semantics == "none" for config in configs)
+    windows = [dict(config.params) for config in configs[1:]]
+    assert [window["total_sentences"] for window in windows] == [3, 5, 7]
+    assert [window["sentence_window"] for window in windows] == [1, 2, 3]
 
 
-def test_hierarchical_requires_two_sizes():
+def test_hierarchical_is_leaf_only_and_requires_two_sizes():
     with pytest.raises(ValueError):
         build_chunking_configs(["hierarchical"], [64])
     configs = build_chunking_configs(["hierarchical"], [64, 128, 256])
     assert len(configs) == 1
-    assert configs[0].method == "hierarchical"
-    assert "chunk_sizes" in configs[0].splitter_kwargs()
+    config = configs[0]
+    assert config.method == "hierarchical"
+    assert config.name.startswith("hierarchical_leaf_")
+    assert config.size_semantics == "leaf_target"
+    assert dict(config.params)["leaf_only"] is True
+    assert dict(config.params)["chunk_sizes"] == (256, 128, 64)
+    assert "chunk_sizes" in config.splitter_kwargs()
+
+    explicit = build_chunking_configs(
+        ["hierarchical"], [64, 128, 256], hierarchical_sizes=[2048, 512, 128]
+    )[0]
+    assert explicit.name == "hierarchical_leaf_2048-512-128"
+    assert dict(explicit.params)["chunk_sizes"] == (2048, 512, 128)
+    assert explicit.chunk_size == 128
 
 
 def test_unknown_method_is_rejected():
@@ -84,16 +104,35 @@ def test_map_nodes_exact_slices():
     assert [span["alignment"] for span in spans] == ["contiguous", "contiguous"]
     for span in spans:
         assert source[span["start"] : span["end"]] == span["text"]
+        assert span["text"] == span["source_text"]
+
+
+def test_map_nodes_keeps_raw_text_and_does_not_move_backwards():
+    source = "One. Two. Three. Four."
+    nodes = [_node("One. Two."), _node("Two. Three."), _node("Three. Four.")]
+    spans = _map_nodes_to_source(source, nodes)
+    # Il testo prodotto dal chunker resta quello originale, non la slice.
+    assert [span["text"] for span in spans] == [
+        "One. Two.",
+        "Two. Three.",
+        "Three. Four.",
+    ]
+    # Gli span sovrapposti restano comunque monotoni.
+    assert [
+        span["alignment"] for span in spans
+    ] == ["contiguous", "contiguous", "contiguous"]
+    assert spans[0]["start"] < spans[1]["start"] < spans[2]["start"]
 
 
 def test_map_nodes_anchors_when_space_is_lost_at_junction():
     source = "Version 7.5 * Download Manager Express 8.6"
     # Il chunker ricostruisce "7.5*" perdendo lo spazio prima dell'asterisco.
-    nodes = [_node("Version 7.5* Download Manager Express")]
-    span = _map_nodes_to_source(source, nodes)[0]
+    chunk = "Version 7.5* Download Manager Express"
+    span = _map_nodes_to_source(source, [_node(chunk)])[0]
     assert span["alignment"] in {"anchored", "contiguous"}
     assert span["start"] is not None
-    assert "Version 7.5" in span["text"]
+    assert span["text"] == chunk
+    assert "Version 7.5" in span["source_text"]
 
 
 def _sample(relevant, used=None, sample_id="s", model="gpt"):
@@ -141,6 +180,8 @@ def test_aggregates_measure_only_the_common_cohort_and_keep_both_counts():
             "config": "recursive_64_o13",
             "task_id": "eligible",
             "method": "recursive",
+            "size_semantics": "target",
+            "segmentation_source": "n/a",
             "n_chunks": 24,
             "gold_evaluable": True,
             "gold_evaluable_variants": 2,
@@ -152,6 +193,8 @@ def test_aggregates_measure_only_the_common_cohort_and_keep_both_counts():
             "config": "recursive_64_o13",
             "task_id": "below-threshold",
             "method": "recursive",
+            "size_semantics": "target",
+            "segmentation_source": "n/a",
             "n_chunks": 12,
             "gold_evaluable": True,
             "gold_evaluable_variants": 1,
@@ -171,3 +214,7 @@ def test_aggregates_measure_only_the_common_cohort_and_keep_both_counts():
     assert coverage["n_common_cohort_tasks"] == 1
     assert coverage["n_gold_evaluable_variants"] == 3
     assert coverage["n_gold_non_evaluable_variants"] == 1
+    # La semantica della dimensione e la fonte di segmentazione non sono
+    # metriche: devono sopravvivere come metadati della riga aggregata.
+    assert coverage["size_semantics"] == "target"
+    assert coverage["segmentation_source"] == "n/a"

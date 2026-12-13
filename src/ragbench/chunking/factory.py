@@ -37,10 +37,13 @@ def create_chunker(
         return SentenceChunker(
             sentences_per_chunk=kwargs.get("sentences_per_chunk", 1),
             overlap_sentences=kwargs.get("overlap_sentences", 0),
+            sentence_splitter=split_sentences,
         )
     if chunker_type == "sentence_window":
         return SentenceWindowChunker.from_defaults(
-            window_size=kwargs.get("sentence_window", 1),
+            window_size=kwargs.get(
+                "window_size", kwargs.get("sentence_window", 1)
+            ),
             sentence_splitter=split_sentences,
         )
     if chunker_type == "semantic":

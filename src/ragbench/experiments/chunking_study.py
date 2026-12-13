@@ -37,6 +37,12 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from ragbench.chunking import conta_token, crea_splitter
 from ragbench.config import CHUNK_GRID_OVERLAP_RATIO, MIN_CHUNKS_PER_TASK, RESULTS_DIR
+from ragbench.offsets import (
+    collapse_ws,
+    locate_span,
+    normalize_with_map,
+    source_offsets,
+)
 from ragbench.datasets.loader import (
     assegna_chunk_ids,
     carica_ragbench,
@@ -86,6 +92,7 @@ _ID_COLUMNS = {
     "gold_non_evaluable_variant_ids", "chunking_method_family",
     "offset_alignment_coverage", "chunk_length_tokenizer",
     "common_cohort_eligible", "cohort_exclusion_reasons",
+    "size_semantics", "segmentation_source",
 }
 
 _HTML_OR_WS = re.compile(r"\s+")
@@ -106,9 +113,21 @@ class ChunkingConfig:
     params: Tuple[Tuple[str, Any], ...] = ()
     name: str = ""
 
+    @property
+    def size_semantics(self) -> str:
+        """What ``chunk_size`` means for this method."""
+
+        if self.method in {"fixed", "recursive"}:
+            return "target"
+        if self.method == "semantic":
+            return "max_cap"
+        if self.method == "hierarchical":
+            return "leaf_target"
+        return "none"
+
     def splitter_kwargs(self) -> Dict[str, Any]:
         kwargs = dict(self.params)
-        if self.chunk_size is not None and self.method in _MAIN_METHODS:
+        if self.method in {"fixed", "recursive"}:
             kwargs["chunk_size"] = int(self.chunk_size)
             kwargs["chunk_overlap"] = int(self.chunk_overlap)
         return kwargs
@@ -119,6 +138,7 @@ class ChunkingConfig:
             "method": self.method,
             "chunk_size": self.chunk_size,
             "chunk_overlap": self.chunk_overlap,
+            "size_semantics": self.size_semantics,
             "params": dict(self.params),
         }
 
@@ -151,10 +171,13 @@ def build_chunking_configs(
 ) -> List[ChunkingConfig]:
     """Costruisce la griglia metodo × dimensione.
 
-    ``fixed``/``recursive`` usano ``chunk_size``; ``semantic`` usa la stessa
-    dimensione come limite massimo dei chunk prodotti dal rilevamento semantico;
-    ``sentence_window`` espande la griglia sulle finestre richieste;
-    ``hierarchical`` richiede una lista esplicita di dimensioni.
+    ``fixed``/``recursive`` usano ``chunk_size`` come target e implementano
+    l'overlap richiesto.  ``semantic`` usa la dimensione come *limite massimo*:
+    non implementa overlap, quindi il campo ``chunk_overlap`` resta 0 e il nome
+    non contiene un suffisso ``_oNN`` fuorviante.  ``sentence`` e
+    ``sentence_window`` non hanno un target di dimensione; le finestre sono
+    nominate con il numero totale di frasi coperte (``2 * window + 1``).
+    ``hierarchical`` produce solo le foglie, quindi il nome lo dichiara.
     """
     metodi = _normalizza_metodi(methods)
     dimensioni = [int(size) for size in (sizes or DEFAULT_SIZES) if int(size) > 0]
@@ -166,63 +189,90 @@ def build_chunking_configs(
 
     configs: List[ChunkingConfig] = []
     for method in metodi:
-        if method in _MAIN_METHODS:
+        if method in {"fixed", "recursive"}:
             for size in dimensioni:
                 overlap = int(round(size * ratio))
-                params: Tuple[Tuple[str, Any], ...] = ()
-                if method == "semantic":
-                    params = (("max_chunk_size", int(size)),)
                 configs.append(
                     ChunkingConfig(
                         method=method,
                         chunk_size=int(size),
                         chunk_overlap=overlap,
-                        params=params,
                         name=f"{method}_{size}_o{overlap}",
+                    )
+                )
+        elif method == "semantic":
+            for size in dimensioni:
+                configs.append(
+                    ChunkingConfig(
+                        method="semantic",
+                        chunk_size=int(size),
+                        chunk_overlap=0,
+                        params=(
+                            ("max_chunk_size", int(size)),
+                            ("overlap_support", "none"),
+                        ),
+                        name=f"semantic_{size}",
                     )
                 )
         elif method == "sentence":
             configs.append(
-                ChunkingConfig(method="sentence", chunk_size=None, name="sentence")
+                ChunkingConfig(
+                    method="sentence",
+                    chunk_size=None,
+                    params=(
+                        ("sentences_per_chunk", 1),
+                        ("segmentation", "dataset_sentences_if_available"),
+                    ),
+                    name="sentence",
+                )
             )
         elif method == "sentence_window":
             for window in sentence_windows:
                 window = int(window)
                 if window < 1:
                     continue
+                total = 2 * window + 1
                 configs.append(
                     ChunkingConfig(
                         method="sentence_window",
                         chunk_size=None,
-                        params=(("sentence_window", window),),
-                        name=f"sentence_window_{window}",
+                        params=(
+                            ("sentence_window", window),
+                            ("window_size", window),
+                            ("total_sentences", total),
+                            ("overlap_sentences", 2 * window),
+                            ("segmentation", "dataset_sentences_if_available"),
+                        ),
+                        name=f"sentence_window_{total}",
                     )
                 )
         elif method == "hierarchical":
-            basi = (
-                [int(x) for x in hierarchical_sizes]
-                if hierarchical_sizes
-                else sorted({int(size) for size in dimensioni}, reverse=True)
+            livelli = sorted(
+                (
+                    {int(x) for x in hierarchical_sizes}
+                    if hierarchical_sizes
+                    else {int(size) for size in dimensioni}
+                ),
+                reverse=True,
             )
-            if len(basi) < 2:
+            if len(livelli) < 2:
                 raise ValueError(
                     "hierarchical richiede almeno due dimensioni (es. --sizes 64,128,256)."
                 )
             # LlamaIndex richiede chunk_sizes decrescenti, foglia = più piccola.
-            foglia = min(basi)
-            livelli = sorted(
-                {int(round(foglia * 2 ** (i + 1))) for i in range(len(basi) - 1)}
-                | {foglia},
-                reverse=True,
-            )
+            foglia = min(livelli)
             overlap = int(round(foglia * ratio))
             configs.append(
                 ChunkingConfig(
                     method="hierarchical",
                     chunk_size=foglia,
                     chunk_overlap=overlap,
-                    params=(("chunk_sizes", tuple(livelli)), ("chunk_overlap", overlap)),
-                    name=f"hierarchical_{'-'.join(map(str, livelli))}",
+                    params=(
+                        ("chunk_sizes", tuple(livelli)),
+                        ("chunk_overlap", overlap),
+                        ("leaf_only", True),
+                    ),
+                    name=f"hierarchical_leaf_{'-'.join(map(str, livelli))}",
                 )
             )
     return configs
@@ -234,87 +284,32 @@ def build_chunking_configs(
 
 
 def _collapse_ws(text: str) -> str:
-    return " ".join(str(text or "").split())
+    return collapse_ws(text)
 
 
 def _normalize_with_map(text: str) -> Tuple[str, List[int]]:
     """Collassa ogni sequenza di whitespace e mappa ogni carattere all'originale."""
-    source = str(text or "")
-    out: List[str] = []
-    index_map: List[int] = []
-    i = 0
-    length = len(source)
-    while i < length:
-        char = source[i]
-        if char.isspace():
-            j = i
-            while j < length and source[j].isspace():
-                j += 1
-            out.append(" ")
-            index_map.append(i)
-            i = j
-        else:
-            out.append(char)
-            index_map.append(i)
-            i += 1
-    return "".join(out), index_map
+    return normalize_with_map(text)
 
 
 def _locate_span(
     norm_source: str, norm_chunk: str, cursor: int
 ) -> Tuple[Optional[int], Optional[int], str]:
-    """Trova lo span del chunk nel testo normalizzato.
-
-    Ritorna ``(start, end, modalità)``. Prima si cerca la sottostringa esatta;
-    se manca (es. l'overlap del chunker perde uno spazio alla giunzione) si
-    ancorano testa e coda del chunk nel sorgente. Lo span risultante copre
-    comunque il contenuto contiguo del chunk.
-    """
-    position = norm_source.find(norm_chunk, cursor)
-    if position < 0:
-        position = norm_source.find(norm_chunk)
-    if position >= 0:
-        return position, position + len(norm_chunk), "contiguous"
-
-    anchor = min(40, max(8, len(norm_chunk) // 2))
-    head_pos: Optional[int] = None
-    head_len = 0
-    for length in range(min(anchor * 2, len(norm_chunk)), 7, -1):
-        candidate = norm_chunk[:length]
-        position = norm_source.find(candidate, cursor)
-        if position < 0:
-            position = norm_source.find(candidate)
-        if position >= 0:
-            head_pos, head_len = position, length
-            break
-    if head_pos is None:
-        return None, None, "not_found"
-
-    tail_pos: Optional[int] = None
-    tail_len = 0
-    for length in range(min(anchor * 2, len(norm_chunk)), 7, -1):
-        candidate = norm_chunk[-length:]
-        position = norm_source.find(candidate, head_pos + head_len)
-        if position < 0:
-            position = norm_source.find(candidate, head_pos)
-        if position >= 0:
-            tail_pos, tail_len = position, length
-            break
-    if tail_pos is None:
-        return None, None, "not_found"
-    return head_pos, tail_pos + tail_len, "anchored"
+    """Trova lo span del chunk nel testo normalizzato, in avanti."""
+    return locate_span(norm_source, norm_chunk, cursor)
 
 
 def _map_nodes_to_source(
     source_text: str, nodes: Sequence[Any]
 ) -> List[Dict[str, Any]]:
-    """Mappa i nodi (testo eventualmente normalizzato) a slice esatte del sorgente.
+    """Mappa i nodi a slice esatte del sorgente, senza riscrivere il testo.
 
-    Se un nodo non è localizzabile, lo si conserva con offset ``None``: le
-    metriche di overlap/confine lo escludono ma il chunk resta contato nelle
-    metriche dimensionali.
+    Il testo del nodo resta quello prodotto dal chunker: le metriche verificano
+    poi che la slice corrispondente coincida a meno di whitespace.  Una mappa
+    non trovata resta con offset ``None`` e non contribuisce alle metriche di
+    offset/confine.
     """
-    norm_source, index_map = _normalize_with_map(source_text)
+    norm_source, index_map = normalize_with_map(source_text)
     spans: List[Dict[str, Any]] = []
     cursor = 0
     for node in nodes:
@@ -323,38 +318,42 @@ def _map_nodes_to_source(
             raw_text = node.get_content()
         elif hasattr(node, "text"):
             raw_text = str(getattr(node, "text") or "")
-        norm_chunk = _collapse_ws(raw_text)
+        norm_chunk = collapse_ws(raw_text)
         if not norm_chunk:
             spans.append(
                 {
                     "text": str(raw_text),
+                    "source_text": "",
                     "start": None,
                     "end": None,
                     "alignment": "empty",
                 }
             )
             continue
-        position, end_position, mode = _locate_span(norm_source, norm_chunk, cursor)
-        if position is None or end_position is None:
+        position, end_position, mode = locate_span(norm_source, norm_chunk, cursor)
+        start, end = source_offsets(index_map, position, end_position)
+        if start is None or end is None:
             spans.append(
                 {
                     "text": str(raw_text),
+                    "source_text": "",
                     "start": None,
                     "end": None,
                     "alignment": "not_found",
                 }
             )
             continue
-        start = index_map[position]
-        end = index_map[end_position - 1] + 1
         spans.append(
             {
-                "text": source_text[start:end],
+                "text": str(raw_text),
+                "source_text": source_text[start:end],
                 "start": start,
                 "end": end,
                 "alignment": mode,
             }
         )
+        # Avanza di un carattere: consente l'overlap tra chunk adiacenti ma
+        # impedisce che un nodo successivo venga mappato all'indietro.
         cursor = position + 1
     return spans
 
@@ -434,6 +433,20 @@ def _sentences_signature(sample: Any) -> str:
         for item in sentences
     ]
     return hashlib.sha1(repr(payload).encode("utf-8")).hexdigest()
+
+
+def _sentences_by_doc(sample: Any) -> Dict[int, List[str]]:
+    """Raggruppa le frasi annotate del campione per indice documento."""
+
+    grouped: Dict[int, List[str]] = {}
+    sentences = (getattr(sample, "metadata", {}) or {}).get("sentences") or []
+    for item in sentences:
+        text = str(item.get("sentence_text") or "").strip()
+        if not text:
+            continue
+        doc_idx = int(item.get("doc_idx", 0) or 0)
+        grouped.setdefault(doc_idx, []).append(text)
+    return grouped
 
 
 def _task_gold_keys(sample: Any) -> Tuple[str, ...]:
@@ -679,6 +692,8 @@ def _aggregate_long(
                     "method": first.get("method"),
                     "chunk_size": first.get("chunk_size"),
                     "chunk_overlap": first.get("chunk_overlap"),
+                    "size_semantics": first.get("size_semantics"),
+                    "segmentation_source": first.get("segmentation_source"),
                     "metric": metric,
                     "n": len(values),
                     "mean": stats.get("mean"),
@@ -733,10 +748,16 @@ def _group_aggregate(
     ]
     records: List[Dict[str, Any]] = []
     for (config, group_value), group in frame.groupby(["config", group_key], dropna=True):
+        first = group.iloc[0]
         record: Dict[str, Any] = {
             "dataset": dataset,
             "split": split,
             "config": config,
+            "method": first.get("method"),
+            "chunk_size": first.get("chunk_size"),
+            "chunk_overlap": first.get("chunk_overlap"),
+            "size_semantics": first.get("size_semantics"),
+            "segmentation_source": first.get("segmentation_source"),
             group_key: group_value,
             "n_tasks": int(len(group)),
         }
@@ -767,6 +788,8 @@ def _chunk_records_for_task(
             "method": config.method,
             "chunk_size": config.chunk_size,
             "chunk_overlap": config.chunk_overlap,
+            "size_semantics": config.size_semantics,
+            "segmentation_source": metadata.get("segmentation_source"),
             "chunk_id": metadata.get("chunk_id"),
             "document_id": metadata.get("document_id"),
             "doc_idx": metadata.get("doc_idx"),
@@ -933,6 +956,16 @@ def run_chunking_study(
             "sensibilità a livello di task.",
             "Gold Span Coverage misura l'unione dei chunk; Gold Span Integrity "
             "misura la presenza integrale in un singolo chunk.",
+            "Semantic: chunk_size è un limite massimo, non un target; il "
+            "chunker non implementa overlap e il campo chunk_overlap resta 0.",
+            "Sentence e sentence_window usano le frasi annotate del dataset "
+            "quando disponibili (segmentation_source=dataset_sentences); "
+            "sentence_window_N copre fino a N frasi totali (2*window+1), meno "
+            "ai bordi del documento.",
+            "Hierarchical produce solo i nodi foglia: i livelli superiori non "
+            "sono valutati né indicizzati.",
+            "Gli offset sono verificati per uguaglianza a meno di whitespace; "
+            "gli span non verificabili sono esclusi dalle metriche di offset.",
         ],
         "files": {},
         "errors": [],
@@ -1019,6 +1052,9 @@ def run_chunking_study(
                         continue
                     doc_hashes = tuple(_hash_text(document) for document in documents)
                     sentences_hash = _sentences_signature(primary)
+                    dataset_sentences: Dict[int, List[str]] = {}
+                    if config.method in {"sentence", "sentence_window"}:
+                        dataset_sentences = _sentences_by_doc(primary)
 
                     spans_by_doc: List[List[Dict[str, Any]]] = []
                     latency_s = 0.0
@@ -1028,12 +1064,17 @@ def run_chunking_study(
                         cached = doc_cache.get(cache_key)
                         if cached is None:
                             doc_started = time.perf_counter()
+                            doc_metadata: Dict[str, Any] = {
+                                "doc_idx": doc_idx,
+                                "num_source_docs": len(documents),
+                            }
+                            if dataset_sentences.get(doc_idx):
+                                doc_metadata["source_sentences"] = list(
+                                    dataset_sentences[doc_idx]
+                                )
                             doc = Document(
                                 text=document,
-                                metadata={
-                                    "doc_idx": doc_idx,
-                                    "num_source_docs": len(documents),
-                                },
+                                metadata=doc_metadata,
                             )
                             nodes = list(
                                 splitter.get_nodes_from_documents(
@@ -1055,6 +1096,14 @@ def run_chunking_study(
                     nodes = []
                     for doc_idx, spans in enumerate(spans_by_doc):
                         for span in spans:
+                            if config.method in {"sentence", "sentence_window"}:
+                                segmentation_source = (
+                                    "dataset_sentences"
+                                    if dataset_sentences.get(doc_idx)
+                                    else "regex"
+                                )
+                            else:
+                                segmentation_source = "n/a"
                             metadata = {
                                 "task_id": task_id,
                                 "question_id": 0,
@@ -1067,12 +1116,18 @@ def run_chunking_study(
                                 "chunker_params": config.splitter_kwargs(),
                                 "chunk_size": config.chunk_size,
                                 "chunk_overlap": config.chunk_overlap,
+                                "size_semantics": config.size_semantics,
+                                "segmentation_source": segmentation_source,
                                 "start_offset": span.get("start"),
                                 "end_offset": span.get("end"),
                                 "offset_alignment": (
                                     "exact_source_slice"
-                                    if span.get("start") is not None
-                                    else "not_exact_or_not_unique_source_substring"
+                                    if span.get("alignment") == "contiguous"
+                                    else (
+                                        "anchored_source_slice"
+                                        if span.get("alignment") == "anchored"
+                                        else "not_exact_or_not_unique_source_substring"
+                                    )
                                 ),
                                 "offset_mapping": span.get("alignment"),
                             }
@@ -1080,6 +1135,18 @@ def run_chunking_study(
                                 TextNode(text=span["text"], metadata=metadata)
                             )
                     nodes = assegna_chunk_ids(nodes)
+                    segmentation_sources = {
+                        str((getattr(node, "metadata", {}) or {}).get(
+                            "segmentation_source"
+                        ))
+                        for node in nodes
+                    }
+                    segmentation_sources -= {"None", "n/a"}
+                    task_segmentation = (
+                        "mixed"
+                        if len(segmentation_sources) > 1
+                        else next(iter(segmentation_sources), "n/a")
+                    )
 
                     # Allineamento una volta per (config, documenti, frasi):
                     # il matching non dipende dal gold della variante.
@@ -1126,6 +1193,8 @@ def run_chunking_study(
                         "method": config.method,
                         "chunk_size": config.chunk_size,
                         "chunk_overlap": config.chunk_overlap,
+                        "size_semantics": config.size_semantics,
+                        "segmentation_source": task_segmentation,
                         "task_id": task_id,
                         "sample_id": str(primary.sample_id or ""),
                         "primary_sample_id": str(primary.sample_id or ""),
@@ -1325,6 +1394,7 @@ def run_chunking_study(
                 "method": config.method,
                 "chunk_size": config.chunk_size,
                 "chunk_overlap": config.chunk_overlap,
+                "size_semantics": config.size_semantics,
                 "n_tasks": len(group),
                 "n_gold_evaluable_tasks": len(evaluable),
                 "n_non_evaluable_tasks": len(group) - len(evaluable),

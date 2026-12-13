@@ -7,6 +7,7 @@ from statistics import mean, median, stdev
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from ..common import _WORD, _metadata, _text, _words, descriptive_stats, percentile
+from ragbench.offsets import span_matches_source
 
 def _token_counter():
     try:
@@ -48,7 +49,7 @@ def _exact_chunk_offsets(documents: Sequence[str], chunks: Sequence[Any]):
             continue
         if not (0 <= doc_idx < len(documents) and 0 <= start < end <= len(documents[doc_idx])):
             continue
-        if documents[doc_idx][start:end] != _text(chunk):
+        if not span_matches_source(documents[doc_idx][start:end], _text(chunk)):
             continue
         aligned += 1
         local = {
@@ -79,7 +80,7 @@ def _exact_chunk_source_ranges(
             continue
         if not (0 <= doc_idx < len(documents) and 0 <= start < end <= len(documents[doc_idx])):
             continue
-        if documents[doc_idx][start:end] != _text(chunk):
+        if not span_matches_source(documents[doc_idx][start:end], _text(chunk)):
             continue
         ranges.append((doc_idx, start, end))
     return ranges
@@ -243,8 +244,12 @@ def calcola_metriche_chunking(
             and getattr(sentence, "source_end", None) is not None
             and 0 <= int(sentence.source_start) < int(sentence.source_end)
             and int(sentence.doc_idx) < len(docs)
-            and docs[int(sentence.doc_idx)][int(sentence.source_start):int(sentence.source_end)]
-            == sentence.sentence_text
+            and span_matches_source(
+                docs[int(sentence.doc_idx)][
+                    int(sentence.source_start):int(sentence.source_end)
+                ],
+                sentence.sentence_text,
+            )
         ]
         sentence_boundary_evaluable = len(exact_sentence_records)
         if exact_sentence_records and exact_ranges:
@@ -366,7 +371,10 @@ def calcola_metriche_chunking(
                     exact_sentence_span = (
                         0 <= source_doc_idx < len(docs)
                         and 0 <= source_start < source_end <= len(docs[source_doc_idx])
-                        and docs[source_doc_idx][source_start:source_end] == sentence.sentence_text
+                        and span_matches_source(
+                            docs[source_doc_idx][source_start:source_end],
+                            sentence.sentence_text,
+                        )
                     )
                 except (TypeError, ValueError):
                     exact_sentence_span = False

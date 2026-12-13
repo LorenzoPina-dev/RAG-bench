@@ -17,6 +17,7 @@ viene registrato in ``warnings``.
 from __future__ import annotations
 
 import math
+import random
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import mean
@@ -64,6 +65,23 @@ SECONDARY_METRICS = (
     "size_compliance_rate",
     "unique_token_coverage",
 )
+CI_METRICS = (
+    "gold_span_integrity_single_chunk",
+    "gold_span_coverage",
+    "size_compliance_rate",
+    "token_duplication_rate",
+    "duplicate_content_rate",
+)
+_SIZE_SEMANTICS = {
+    "fixed": "target",
+    "recursive": "target",
+    "semantic": "max_cap",
+    "hierarchical": "leaf_target",
+}
+
+
+def _size_semantics(method: Any) -> str:
+    return _SIZE_SEMANTICS.get(str(method or ""), "none")
 
 METRIC_LABELS = {
     "gold_span_coverage": "Gold Span Coverage (unione chunk)",
@@ -177,6 +195,30 @@ def _metric_median(frame: pd.DataFrame, metric: str) -> Optional[float]:
     return float(values.median())
 
 
+def _bootstrap_ci(
+    values: Sequence[float],
+    *,
+    resamples: int = 1000,
+    level: float = 0.95,
+    seed: int = 12345,
+) -> Tuple[Optional[float], Optional[float]]:
+    """Percentile bootstrap confidence interval for the mean."""
+
+    numeric = [float(value) for value in values if math.isfinite(float(value))]
+    if len(numeric) < 3:
+        return None, None
+    rng = random.Random(seed)
+    means = []
+    for _ in range(resamples):
+        sample = [numeric[rng.randrange(len(numeric))] for _ in numeric]
+        means.append(mean(sample))
+    means.sort()
+    tail = (1.0 - level) / 2.0
+    low_index = max(0, int(round(tail * (len(means) - 1))))
+    high_index = min(len(means) - 1, int(round((1.0 - tail) * (len(means) - 1))))
+    return means[low_index], means[high_index]
+
+
 def _config_table(frame: pd.DataFrame) -> pd.DataFrame:
     """Una riga per configurazione con media/mediana e conteggi di task."""
     records: List[Dict[str, Any]] = []
@@ -209,6 +251,17 @@ def _config_table(frame: pd.DataFrame) -> pd.DataFrame:
             "method": group["method"].iloc[0] if "method" in group else None,
             "chunk_size": group["chunk_size"].iloc[0] if "chunk_size" in group else None,
             "chunk_overlap": group["chunk_overlap"].iloc[0] if "chunk_overlap" in group else None,
+            "size_semantics": (
+                str(group["size_semantics"].iloc[0])
+                if "size_semantics" in group and pd.notna(group["size_semantics"].iloc[0])
+                else _size_semantics(group["method"].iloc[0] if "method" in group else None)
+            ),
+            "segmentation_source": (
+                str(group["segmentation_source"].iloc[0])
+                if "segmentation_source" in group
+                and pd.notna(group["segmentation_source"].iloc[0])
+                else "n/a"
+            ),
             "n_tasks": int(len(group)),
             "n_gold_evaluable_tasks": int(len(evaluable)),
             "n_non_evaluable_tasks": int(len(group) - len(evaluable)),
@@ -233,6 +286,10 @@ def _config_table(frame: pd.DataFrame) -> pd.DataFrame:
             record[f"{metric}__mean"] = float(values.mean()) if not values.empty else None
             record[f"{metric}__median"] = float(values.median()) if not values.empty else None
             record[f"{metric}__n"] = int(values.count())
+            if metric in CI_METRICS:
+                low, high = _bootstrap_ci(values.tolist())
+                record[f"{metric}__ci_low"] = low
+                record[f"{metric}__ci_high"] = high
         records.append(record)
     return pd.DataFrame(records)
 
@@ -254,19 +311,40 @@ def _minmax(series: pd.Series, direction: str) -> pd.Series:
     return normalized.clip(0.0, 1.0)
 
 
-def _composite_score(table: pd.DataFrame) -> pd.Series:
-    total_weight = pd.Series([0.0] * len(table), index=table.index)
+def _composite_parts(
+    table: pd.DataFrame,
+) -> Tuple[pd.Series, pd.Series]:
+    """Return composite score and per-row weight coverage.
+
+    The denominator is fixed once per table: it is the sum of the weights of
+    the metrics actually present.  A row missing a metric contributes zero to
+    the numerator instead of being renormalized over its remaining metrics,
+    which would reward configurations that simply lack values.  The returned
+    coverage tells how much of the fixed weight a row actually supplied.
+    """
+
     score = pd.Series([0.0] * len(table), index=table.index)
+    available_weight = pd.Series([0.0] * len(table), index=table.index)
+    total_weight = 0.0
     for metric, weight, direction in COMPOSITE_WEIGHTS:
         column = f"{metric}__mean"
         if column not in table.columns:
             continue
+        total_weight += weight
         normalized = _minmax(table[column], direction)
         available = normalized.notna()
         score[available] += normalized[available] * weight
-        total_weight[available] += weight
-    composite = score / total_weight.replace(0.0, float("nan"))
-    return composite
+        available_weight[available] += weight
+    if total_weight <= 0:
+        nan = pd.Series([float("nan")] * len(table), index=table.index)
+        return nan, nan
+    composite = score / total_weight
+    coverage = available_weight / total_weight
+    return composite, coverage
+
+
+def _composite_score(table: pd.DataFrame) -> pd.Series:
+    return _composite_parts(table)[0]
 
 
 def _primary_sort_key(table: pd.DataFrame) -> List[int]:
@@ -291,7 +369,7 @@ def _primary_sort_key(table: pd.DataFrame) -> List[int]:
 
 def _rankings(table: pd.DataFrame, *, composite_weight: str = "composite_score") -> pd.DataFrame:
     ranked = table.copy()
-    ranked[composite_weight] = _composite_score(ranked)
+    ranked[composite_weight], ranked["composite_weight_coverage"] = _composite_parts(ranked)
     primary_order = _primary_sort_key(ranked)
     ranked["primary_rank"] = ranked.index.to_series().apply(
         lambda index: primary_order.index(index) + 1
@@ -368,7 +446,7 @@ def _plot_metric_by_size(
         ax.plot(
             xs[mask], ys[mask], marker="o", label=method, color=colors.get(method)
         )
-    ax.set_xlabel("chunk size (token)")
+    ax.set_xlabel("chunk size dichiarata (token; semantica per metodo)")
     ax.set_ylabel(ylabel)
     ax.set_title(title)
     ax.grid(alpha=0.25)
@@ -454,7 +532,7 @@ def _plot_heatmap(
     image = ax.imshow(matrix, aspect="auto", cmap="viridis", vmin=0, vmax=1)
     ax.set_xticks(range(len(sizes)), [str(size) for size in sizes])
     ax.set_yticks(range(len(methods)), methods)
-    ax.set_xlabel("chunk size (token)")
+    ax.set_xlabel("chunk size dichiarata (token; semantica per metodo)")
     ax.set_title(title)
     for i, row in enumerate(matrix):
         for j, value in enumerate(row):
@@ -501,7 +579,7 @@ def _plot_latency(frame: pd.DataFrame, path: Path, caption: str) -> None:
                 xs[mask], ys[mask], marker="o", label=method,
                 color=colors.get(method),
             )
-    ax.set_xlabel("chunk size (token)")
+    ax.set_xlabel("chunk size dichiarata (token; semantica per metodo)")
     ax.set_ylabel("latenza media per task (s)")
     ax.set_title("Costo di chunking per dimensione")
     ax.grid(alpha=0.25)
@@ -581,21 +659,66 @@ def genera_report_chunking(
     config_table = _config_table(frame)
     ranked = _rankings(config_table)
 
+    comparability_notes: List[str] = []
+    present_methods = set(ranked.get("method", pd.Series(dtype=str)).dropna())
+    size_semantics = set(
+        ranked.get("size_semantics", pd.Series(dtype=str)).dropna().astype(str)
+    )
+    if "semantic" in present_methods or "max_cap" in size_semantics:
+        comparability_notes.append(
+            "Per `semantic` la dimensione è un tetto massimo, non un target, e "
+            "non esiste overlap: le sue righe non sono direttamente confrontabili "
+            "con `fixed`/`recursive` a parità di numero."
+        )
+    if "hierarchical" in present_methods or "leaf_target" in size_semantics:
+        comparability_notes.append(
+            "`hierarchical` produce solo nodi foglia: i livelli superiori non "
+            "sono valutati, quindi la dimensione si riferisce alla foglia."
+        )
+    if present_methods & {"sentence", "sentence_window"}:
+        comparability_notes.append(
+            "`sentence` e `sentence_window` non hanno un target di dimensione; "
+            "`sentence_window_N` copre fino a N frasi totali (meno ai bordi del "
+            "documento)."
+        )
+    segmentation_sources = (
+        set(
+            ranked.get("segmentation_source", pd.Series(dtype=str))
+            .dropna()
+            .astype(str)
+        )
+        if "segmentation_source" in ranked.columns
+        else set()
+    )
+    if "dataset_sentences" in segmentation_sources:
+        warnings.append(
+            "Le configurazioni sentence/sentence_window usano le frasi annotate "
+            "del dataset (`documents_sentences`), non un boundary detector: non "
+            "sono confrontabili alla pari con i metodi che segmentano il testo "
+            "grezzo."
+        )
     # --- Tabelle ---------------------------------------------------------
     ranking_columns = [
         "primary_rank", "composite_rank", "config", "method", "chunk_size",
-        "chunk_overlap", "n_tasks", "n_gold_evaluable_tasks",
+        "chunk_overlap", "size_semantics", "segmentation_source",
+        "n_tasks", "n_gold_evaluable_tasks",
         "n_non_evaluable_tasks", "n_gold_evaluable_variants",
         "n_gold_non_evaluable_variants",
-        "gold_span_integrity_single_chunk__mean", "gold_span_coverage__mean",
+        "gold_span_integrity_single_chunk__mean",
+        "gold_span_integrity_single_chunk__ci_low",
+        "gold_span_integrity_single_chunk__ci_high",
+        "gold_span_coverage__mean",
+        "gold_span_coverage__ci_low", "gold_span_coverage__ci_high",
         "gold_fragmentation_mean_intersecting_chunks__mean",
         "gold_boundary_break_rate_single_chunk__mean",
         "gold_duplicate_rate__mean", "sentence_boundary_preservation_rate__mean",
         "sentence_split_rate__mean", "size_compliance_rate__mean",
         "unique_token_coverage__mean", "token_duplication_rate__mean",
+        "token_duplication_rate__ci_low", "token_duplication_rate__ci_high",
+        "duplicate_content_rate__mean",
         "average_chunk_length__mean", "n_chunks__mean",
         "chunking_latency_s__mean", "chunking_throughput_tokens_per_s__mean",
-        "composite_score",
+        "composite_score", "composite_weight_coverage",
     ]
     existing = [column for column in ranking_columns if column in ranked.columns]
     rankings_out = ranked[existing].copy()
@@ -610,13 +733,19 @@ def genera_report_chunking(
         "method": "Metodo",
         "chunk_size": "Size",
         "chunk_overlap": "Overlap",
+        "size_semantics": "Semantica size",
+        "segmentation_source": "Segmentazione frasi",
         "n_tasks": "Task",
         "n_gold_evaluable_tasks": "Task gold",
         "n_non_evaluable_tasks": "Task non valutabili",
         "n_gold_evaluable_variants": "Varianti gold valutabili",
         "n_gold_non_evaluable_variants": "Varianti gold non valutabili",
         "gold_span_integrity_single_chunk__mean": "GSI singolo chunk",
+        "gold_span_integrity_single_chunk__ci_low": "GSI CI basso (95%)",
+        "gold_span_integrity_single_chunk__ci_high": "GSI CI alto (95%)",
         "gold_span_coverage__mean": "GSC unione",
+        "gold_span_coverage__ci_low": "GSC CI basso (95%)",
+        "gold_span_coverage__ci_high": "GSC CI alto (95%)",
         "gold_fragmentation_mean_intersecting_chunks__mean": "Frammentazione (chunk/frase)",
         "gold_boundary_break_rate_single_chunk__mean": "GBBR (1-GSI)",
         "gold_duplicate_rate__mean": "Gold duplication",
@@ -624,12 +753,16 @@ def genera_report_chunking(
         "sentence_split_rate__mean": "Frasi su più chunk",
         "size_compliance_rate__mean": "Size compliance",
         "unique_token_coverage__mean": "Unique token coverage",
-        "token_duplication_rate__mean": "Token duplication",
+        "token_duplication_rate__mean": "Token duplication (overlap)",
+        "token_duplication_rate__ci_low": "Token duplication CI basso (95%)",
+        "token_duplication_rate__ci_high": "Token duplication CI alto (95%)",
+        "duplicate_content_rate__mean": "Chunk duplicati esatti",
         "average_chunk_length__mean": "Lunghezza media",
         "n_chunks__mean": "Chunk medi",
         "chunking_latency_s__mean": "Latenza media (s)",
         "chunking_throughput_tokens_per_s__mean": "Throughput (tok/s)",
         "composite_score": "Composito",
+        "composite_weight_coverage": "Copertura pesi composito",
     }
     ranking_rows = []
     for _, row in rankings_out.iterrows():
@@ -639,7 +772,11 @@ def genera_report_chunking(
             label = flat_columns.get(column, column)
             if column in {
                 "gold_span_integrity_single_chunk__mean",
+                "gold_span_integrity_single_chunk__ci_low",
+                "gold_span_integrity_single_chunk__ci_high",
                 "gold_span_coverage__mean",
+                "gold_span_coverage__ci_low",
+                "gold_span_coverage__ci_high",
                 "gold_boundary_break_rate_single_chunk__mean",
                 "gold_duplicate_rate__mean",
                 "sentence_boundary_preservation_rate__mean",
@@ -647,7 +784,11 @@ def genera_report_chunking(
                 "size_compliance_rate__mean",
                 "unique_token_coverage__mean",
                 "token_duplication_rate__mean",
+                "token_duplication_rate__ci_low",
+                "token_duplication_rate__ci_high",
+                "duplicate_content_rate__mean",
                 "composite_score",
+                "composite_weight_coverage",
             }:
                 rendered.append((label, _fmt(value, pct=True)))
             elif column in {
@@ -705,9 +846,20 @@ def genera_report_chunking(
     # Tabella per dimensione (media tra metodi).
     size_rows = []
     if "chunk_size" in ranked and "method" in ranked:
-        for size, group in ranked.dropna(subset=["chunk_size"]).groupby("chunk_size"):
+        semantics_column = (
+            ranked["size_semantics"]
+            if "size_semantics" in ranked.columns
+            else ranked["method"].map(_size_semantics)
+        )
+        sized = ranked.dropna(subset=["chunk_size"]).copy()
+        sized["size_semantics"] = semantics_column.loc[sized.index]
+        # ``chunk_size`` non significa la stessa cosa per tutti i metodi: il
+        # target di un fixed e il tetto massimo di un semantic non vanno fusi
+        # nella stessa media.
+        for (semantics, size), group in sized.groupby(["size_semantics", "chunk_size"]):
             size_rows.append(
                 {
+                    "size_semantics": semantics,
                     "chunk_size": int(size),
                     "n_configs": int(len(group)),
                     "gold_span_integrity_single_chunk": _safe_float(
@@ -917,6 +1069,7 @@ def genera_report_chunking(
         gap_frame=gap_frame,
         sensitivity_frame=sensitivity_frame,
         cohort=cohort,
+        comparability_notes=comparability_notes,
         warnings=warnings,
     )
     relazione_path = report_dir / "relazione.md"
@@ -944,6 +1097,7 @@ def genera_report_chunking(
         "relazione": str(relazione_path),
         "figures": figures,
         "tables": tables,
+        "comparability_notes": comparability_notes,
         "warnings": warnings,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -993,6 +1147,7 @@ def _build_relazione(
     gap_frame: pd.DataFrame,
     sensitivity_frame: pd.DataFrame,
     cohort: Mapping[str, Any],
+    comparability_notes: Sequence[str],
     warnings: Sequence[str],
 ) -> str:
     best_primary = _best(ranked, f"{PRIMARY_METRIC}__mean")
@@ -1068,9 +1223,11 @@ def _build_relazione(
     if best_coverage is not None:
         lines.append(
             f"La copertura gold massima è {_fmt(best_coverage.get('gold_span_coverage__mean'), pct=True)} "
-            f"(`{best_coverage['config']}`); la duplicazione minima è "
+            f"(`{best_coverage['config']}`). La minima ridondanza da overlap "
+            f"(`token_duplication_rate`) è "
             f"{_fmt((least_duplication or {}).get('token_duplication_rate__mean'), pct=True)} "
-            f"(`{(least_duplication or {}).get('config', 'n.d.')}`).\n"
+            f"(`{(least_duplication or {}).get('config', 'n.d.')}`); è una misura "
+            "diversa dalla duplicazione gold e dai chunk duplicati esatti.\n"
         )
     if fastest is not None:
         lines.append(
@@ -1087,8 +1244,16 @@ def _build_relazione(
         "frasi annotate, non contro i chunk recuperati.\n\n"
         f"{dataset_note}\n\n"
         "Il documento sorgente non viene mai attraversato: ogni chunk appartiene "
-        "a un solo documento. Gli offset sono verificati per costruzione "
-        "(`documento[start:end] == testo_del_chunk`).\n"
+        "a un solo documento. Gli offset sono mappati in avanti sul testo "
+        "originale e verificati richiedendo che la slice coincida con il testo "
+        "del chunk a meno di whitespace. Il testo del chunk non viene riscritto "
+        "con la slice: la verifica non è tautologica e gli span non localizzabili "
+        "restano nulli ed esclusi dalle metriche di offset.\n\n"
+        "Le metriche di dimensione vanno lette secondo la semantica dichiarata "
+        "per metodo (`size_semantics`): `target` per fixed/recursive, `max_cap` "
+        "per semantic, `leaf_target` per la foglia hierarchical, `none` per i "
+        "metodi a frase. I metodi a frase usano le frasi annotate del dataset "
+        "quando disponibili (`segmentation_source=dataset_sentences`).\n"
     )
     lines.append(
         "**Definizioni chiave.** Gold Span Coverage = token gold unici coperti "
@@ -1166,6 +1331,12 @@ def _build_relazione(
             gold_rows,
         )
     )
+    lines.append(
+        "Per GSI, GSC, size compliance e duplicazione il file `rankings.csv` "
+        "riporta anche l'intervallo di confidenza bootstrap al 95% della media "
+        "per configurazione: con pochi task la differenza tra configurazioni "
+        "va letta dentro quell'incertezza, non come una graduatoria certa.\n"
+    )
     if not gap_frame.empty:
         gap_frame = gap_frame.copy()
         gap_frame["gap"] = pd.to_numeric(
@@ -1242,9 +1413,24 @@ def _build_relazione(
             overlap_rows,
         )
     )
+    lines.append(
+        "`chunk_overlap` è un obiettivo nominale per fixed/recursive: l'overlap "
+        "effettivo misurato (`overlap_ratio`) può essere inferiore, perché uno "
+        "splitter che rispetta i confini di frase o paragrafo non ripete "
+        "esattamente il numero di token richiesto.\n"
+    )
+    lines.append(
+        "**Tre misure di duplicazione, da non confondere.** "
+        "`token_duplication_rate` misura i token ripetuti dall'overlap tra chunk "
+        "adiacenti; `duplicate_content_rate` misura chunk identici; "
+        "`gold_duplicate_rate` misura frasi gold coperte da più chunk. Una "
+        "duplicazione da overlap bassa non implica che le evidenze gold non siano "
+        "ripetute.\n"
+    )
     if not size_frame.empty:
         size_rows = [
             (
+                getattr(row, "size_semantics", "n.d."),
                 _fmt_int(row.chunk_size),
                 _fmt(row.gold_span_integrity_single_chunk, pct=True),
                 _fmt(row.gold_span_coverage, pct=True),
@@ -1254,9 +1440,16 @@ def _build_relazione(
             for row in size_frame.itertuples()
         ]
         lines.append(
-            "### Effetto della dimensione (media tra metodi)\n\n"
+            "### Effetto della dimensione (per semantica, media tra metodi)\n\n"
             + _md_table(
-                ["Size", "GSI singolo chunk", "GSC unione", "Duplicazione", "Compliance"],
+                [
+                    "Semantica size",
+                    "Size",
+                    "GSI singolo chunk",
+                    "GSC unione",
+                    "Token duplication",
+                    "Compliance",
+                ],
                 size_rows,
             )
         )
@@ -1305,29 +1498,54 @@ def _build_relazione(
             f"{METRIC_LABELS.get(metric, metric)} {weight:.0%}"
             for metric, weight, _ in COMPOSITE_WEIGHTS
         )
-        + ". Non è un test di significatività: serve a ordinare, non a "
-        "certificare differenze.\n"
+        + ". Il denominatore del composito è fisso: una metrica mancante vale "
+        "zero, non viene rinormalizzata sulle altre, e `composite_weight_coverage` "
+        "dichiara quanta parte del peso è realmente disponibile. Non è un test di "
+        "significatività: serve a ordinare, non a certificare differenze. La "
+        "tabella è ordinata per rank primario; il rank composito è riportato a "
+        "fianco per non confondere i due ordinamenti.\n"
     )
     rank_rows = []
     for _, row in ranked.iterrows():
+        semantics = row.get("size_semantics")
+        if semantics is None or pd.isna(semantics):
+            semantics = _size_semantics(row.get("method"))
         rank_rows.append(
             (
                 int(row["primary_rank"]),
+                int(row["composite_rank"]),
                 f"`{row['config']}`",
+                str(semantics),
                 _fmt(row.get(f"{PRIMARY_METRIC}__mean"), pct=True),
                 _fmt(row.get("gold_span_coverage__mean"), pct=True),
                 _fmt(row.get("composite_score"), pct=True),
+                _fmt(row.get("composite_weight_coverage"), pct=True),
                 _fmt_int(row.get("n_gold_evaluable_tasks")),
             )
         )
     lines.append(
         _md_table(
-            ["Rank", "Configurazione", "GSI singolo", "GSC unione", "Composito", "Task gold"],
+            [
+                "Rank primario",
+                "Rank composito",
+                "Configurazione",
+                "Semantica size",
+                "GSI singolo",
+                "GSC unione",
+                "Composito",
+                "Copertura pesi",
+                "Task gold",
+            ],
             rank_rows,
         )
     )
+    if comparability_notes:
+        lines.append("### Confrontabilità tra metodi\n")
+        lines.append(
+            "\n".join(f"- {note}" for note in comparability_notes) + "\n"
+        )
 
-    lines.append("## 8. Coorte e soglia dei 20 chunk\n")
+    lines.append(f"## 8. Coorte e soglia dei {min_chunks} chunk\n")
     above = cohort.get("above_threshold_by_config") or {}
     if above:
         cohort_rows = [
@@ -1379,9 +1597,11 @@ def _build_relazione(
         "- I punteggi compositi sono descrittivi e dipendono dai pesi scelti; "
         "il ranking primario e le tabelle per metrica restano la lettura "
         "principale.\n"
-        "- Gli offset sono verificati per costruzione; quando un chunker perde "
-        "uno spazio alla giunzione dell'overlap, lo span viene ricostruito con "
-        "ancoraggio testa/coda e marcato come `anchored` nei file dei chunk.\n"
+        "- Gli offset sono verificati confrontando la slice del sorgente con il "
+        "testo del chunk a meno di whitespace; quando un chunker perde uno spazio "
+        "alla giunzione dell'overlap lo span viene ricostruito con ancoraggio "
+        "testa/coda e marcato `anchored`, altrimenti resta nullo ed escluso. La "
+        "verifica non riscrive il testo del chunk.\n"
         "- Le metriche semantiche basate su embedding (coerenza interna e gap "
         "positivo/non-gold) sono **opzionali** e non vengono calcolate in questa "
         "esecuzione: richiederebbero un passaggio di embedding per ogni chunk di "
