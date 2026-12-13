@@ -5,6 +5,7 @@ on:
     branches:
       - feat/multiphase-dashboard-reports
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches:
       - fix/chunking-benchmark-reliability
 
