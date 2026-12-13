@@ -57,6 +57,10 @@ def load_experiment_frame(root: str | Path, experiment_id: str) -> tuple[pd.Data
             if not stage_key.endswith("/metrics") or stage.get("status") != "completed":
                 continue
             phase = stage_key.split("/", 1)[0]
+            # A child store copies its branching phase as provenance. Show that
+            # source phase only in the parent store to avoid duplicate rows.
+            if metadata.get("branch_from_phase") == phase:
+                continue
             frame = pd.read_parquet(directory / stage["artifact"])
             if frame.empty:
                 continue
@@ -68,6 +72,10 @@ def load_experiment_frame(root: str | Path, experiment_id: str) -> tuple[pd.Data
             flat["branch_from_phase"] = metadata.get("branch_from_phase")
             flat["branch_configuration_id"] = metadata.get("branch_configuration_id")
             flat["parent_experiment_id"] = metadata.get("parent_experiment_id")
+            flat["pipeline_branch"] = (
+                f"{metadata.get('parent_experiment_id')}::{metadata.get('branch_from_phase')}::{metadata.get('branch_configuration_id')}"
+                if metadata.get("branch_from_phase") else "root"
+            )
             flat["dataset"] = metadata.get("subset")
             flat["split"] = metadata.get("split")
             frames.append(flat)
@@ -138,7 +146,7 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
         subset = frame[frame.phase == phase]
         metrics = [c for c in subset.select_dtypes(include="number").columns if subset[c].notna().any()]
         options = [{"label": c, "value": c} for c in metrics]
-        colors = [c for c in ["configuration", "strategy", "branch_configuration_id", "branch_from_phase", "store_experiment_id"] if c in subset]
+        colors = [c for c in ["configuration", "strategy", "pipeline_branch", "branch_configuration_id", "branch_from_phase"] if c in subset]
         config_values = sorted(subset.configuration.dropna().astype(str).unique())
         return (options, metrics[0] if metrics else None, options,
                 metrics[1] if len(metrics) > 1 else (metrics[0] if metrics else None),
@@ -161,7 +169,7 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
         fig = px.scatter(subset, x=x, y=y, color=color if color in subset else None,
                          hover_data=["task_id", "configuration", "store_experiment_id"],
                          template="plotly_white", opacity=0.7)
-        cols = [c for c in ["task_id", "configuration", "strategy", "branch_configuration_id", x, y, "execution_time"] if c in subset]
+        cols = [c for c in ["task_id", "configuration", "strategy", "pipeline_branch", "branch_configuration_id", x, y, "execution_time"] if c in subset]
         data = subset[cols].where(pd.notna(subset[cols]), None).to_dict("records")
         return fig, data, [{"name": c, "id": c} for c in cols]
 
@@ -175,8 +183,10 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
             subset = subset[subset.configuration.astype(str).isin(selected)]
         if not metric or metric not in subset:
             return px.bar(title="Metrica non disponibile"), [], []
-        summary = subset.groupby("configuration", sort=False)[metric].agg(aggregation).reset_index()
-        fig = px.bar(summary, x="configuration", y=metric, template="plotly_white")
+        group_columns = ["pipeline_branch", "configuration"] if "pipeline_branch" in subset else ["configuration"]
+        summary = subset.groupby(group_columns, sort=False)[metric].agg(aggregation).reset_index()
+        fig = px.bar(summary, x="configuration", y=metric, color="pipeline_branch" if "pipeline_branch" in summary else None,
+                     barmode="group", template="plotly_white")
         return fig, summary.where(pd.notna(summary), None).to_dict("records"), [{"name": c, "id": c} for c in summary.columns]
 
     @app.callback(
