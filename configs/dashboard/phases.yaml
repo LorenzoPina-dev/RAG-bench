@@ -1,0 +1,29 @@
+dashboard:
+  title: "RAGBench multi-phase"
+  default_phase: chunking
+  page_size: 20
+  selection:
+    modes: [top, best_k, all]
+    default_mode: top
+    default_k: 3
+  phases:
+    chunking:
+      label: "Chunking"
+      default_metrics: [gold_span_integrity_single_chunk, gold_span_coverage, word_duplication_rate, n_chunks]
+      primary_metric: s_ndcg
+    query_processing:
+      label: "Query processing"
+      default_metrics: [query_processing.query_expansion_ratio, retrieval.sentence_strict.metrics.ndcg, execution_time]
+      primary_metric: s_ndcg
+    retrieval:
+      label: "Retrieval"
+      default_metrics: [retrieval.sentence_strict.metrics.ndcg, retrieval.sentence_strict.metrics.recall, evidence.evidence_coverage_at_k, execution_time]
+      primary_metric: s_ndcg
+    reranking:
+      label: "Reranking"
+      default_metrics: [retrieval.sentence_strict.metrics.ndcg, retrieval_before_reranking.sentence_strict.metrics.ndcg, retrieval_deltas.sentence_strict.ndcg, execution_time]
+      primary_metric: s_ndcg
+    prompting:
+      label: "Prompting / generation"
+      default_metrics: [generation.token_f1, generation.exact_match, ragas.faithfulness, ragas.answer_relevancy, execution_time]
+      primary_metric: gen_f1

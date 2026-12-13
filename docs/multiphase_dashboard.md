@@ -1,0 +1,70 @@
+# Multi-phase dashboard, reports and upstream selection
+
+The staged experiment runner stores phase outputs as Parquet artifacts under
+results/experiments/<experiment-id>. The multi-phase dashboard reads those
+artifacts directly; it does not read the legacy JSONL format used by the
+dedicated chunking-study dashboard.
+
+## Run with upstream branching
+
+The default policy is top: the next phase receives the best configuration
+from the immediately preceding phase, ranked by that phase's declared
+primary metric.
+
+Examples:
+
+    uv run ragbench run-pipeline --dataset techqa --phases all --samples 0
+
+    uv run ragbench run-pipeline --dataset techqa \
+      --select chunking=best_k:3 \
+      --select query_processing=top \
+      --select retrieval=all \
+      --select reranking=top
+
+Supported policies are:
+
+- top: use only the highest-ranked eligible configuration.
+- best_k:N: create one isolated downstream branch for each of the best N.
+- all: create one isolated downstream branch for every configuration with
+  an evaluable primary metric.
+
+Each branch has its own ExperimentStore directory and copies upstream
+Parquet artifacts by content, retaining artifact IDs. This prevents results
+from different upstream configurations from being mixed. The parent
+metadata lists its immediate branch experiment IDs; nested branches list
+their own children.
+
+Ranking uses the primary metric declared in reporting.phase_report.PHASE_SPEC:
+sentence strict nDCG for chunking, query processing, retrieval and reranking;
+answer token F1 for prompting. Configurations without finite primary-metric
+values are not eligible for top/best_k/all.
+
+## Dashboard
+
+Install optional dependencies and launch:
+
+    uv sync --extra dashboard
+    uv run ragbench dashboard --experiment-id <experiment-id>
+
+The dashboard provides phase filtering, per-task scatter exploration,
+configuration aggregation, branch lineage and upstream-selection previews.
+Selection previews are shown per branch so that results from different
+upstream chunkers or retrieval configurations are not pooled together.
+
+## Scientific phase report
+
+Generate a phase report from one experiment store:
+
+    uv run ragbench phase-report --experiment-id <experiment-id> --phase retrieval
+
+For a downstream branch, pass that branch's experiment ID. Reports reuse
+the existing phase report catalog, confidence intervals, paired comparisons,
+Pareto analysis and phase-specific plots. Settings are in
+configs/reporting/phases.yaml; dashboard settings are in
+configs/dashboard/phases.yaml.
+
+## Current phase boundary
+
+The staged runner currently defines chunking, query_processing, retrieval,
+reranking and prompting. Embedding metrics are recorded as part of index
+construction and are not currently an independent staged phase.
