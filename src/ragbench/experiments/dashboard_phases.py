@@ -83,7 +83,7 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
         import plotly.express as px
     except ImportError as exc:
         raise RuntimeError(
-            "Dashboard dependencies are missing. Install the dashboard optional dependency group."
+            "Dashboard dependencies are missing. Install with `uv sync --extra plotly` and `uv pip install dash`."
         ) from exc
     frame, manifest = load_experiment_frame(root, experiment_id)
     settings = _load_dashboard_settings(config_path)
@@ -117,7 +117,7 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
             dcc.Tab(label="Confronta", children=[
                 dcc.Dropdown(id="aggregation", options=[{"label": x, "value": x} for x in ["mean", "median", "min", "max", "std"]], value="mean", clearable=False),
                 dcc.Graph(id="comparison"),
-                dash_table.DataTable(id="comparison-table", page_size=20, sort_action="native", style_table={"overflowX": "auto"}),
+                dash_table.DataTable(id="comparison-table", page_size=int(settings.get('page_size', 20)), sort_action="native", style_table={"overflowX": "auto"}),
             ]),
             dcc.Tab(label="Selezione upstream", children=[
                 html.P("Seleziona le configurazioni da passare alla fase successiva. Il ranking usa la metrica primaria dichiarata per la fase."),
