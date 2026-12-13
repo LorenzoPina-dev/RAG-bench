@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from typing import Any
+import time
 
 from llama_index.core.schema import BaseNode, Document, TextNode
 
@@ -42,6 +43,9 @@ class SemanticChunker:
         self.similarity_threshold = float(similarity_threshold)
         self.buffer_size = int(buffer_size)
         self.max_chunk_size = max_chunk_size
+        self.embedding_inference_time_s = 0.0
+        self.embedding_batch_calls = 0
+        self.embeddings_created = 0
 
     @staticmethod
     def _similarity(left: Sequence[float], right: Sequence[float]) -> float:
@@ -63,7 +67,14 @@ class SemanticChunker:
             )
             for index in range(len(sentences))
         ]
-        embeddings = self.embed_model.get_text_embedding_batch(contexts)
+        embeddings = []
+        embedding_started = time.perf_counter()
+        try:
+            embeddings = self.embed_model.get_text_embedding_batch(contexts)
+        finally:
+            self.embedding_inference_time_s += time.perf_counter() - embedding_started
+            self.embedding_batch_calls += 1
+        self.embeddings_created += len(embeddings)
         if len(embeddings) != len(sentences):
             raise ValueError(
                 "Embedding model returned an unexpected number of vectors."

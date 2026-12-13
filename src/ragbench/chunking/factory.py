@@ -33,13 +33,13 @@ def create_chunker(
         return FixedChunker(chunk_size, chunk_overlap)
     if chunker_type == "recursive":
         return RecursiveChunker(chunk_size, chunk_overlap)
-    if chunker_type == "sentence":
+    if chunker_type in {"sentence", "sentence_oracle"}:
         return SentenceChunker(
             sentences_per_chunk=kwargs.get("sentences_per_chunk", 1),
             overlap_sentences=kwargs.get("overlap_sentences", 0),
             sentence_splitter=split_sentences,
         )
-    if chunker_type == "sentence_window":
+    if chunker_type in {"sentence_window", "sentence_window_oracle"}:
         return SentenceWindowChunker.from_defaults(
             window_size=kwargs.get(
                 "window_size", kwargs.get("sentence_window", 1)

@@ -1,10 +1,12 @@
-"""Sentence-group and sentence-window chunking."""
+"""Sentence-group and sentence-window chunking with source offsets."""
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
 from llama_index.core.schema import BaseNode, TextNode
+
+from ragbench.offsets import collapse_ws, locate_span, normalize_with_map, source_offsets
 
 from .tokenizer import split_sentences
 
@@ -15,28 +17,56 @@ def _document_sentences(
     document: Any,
     sentence_splitter: Callable[[str], list[str]],
 ) -> tuple[list[str], str]:
-    """Return per-document sentences and the segmentation source.
+    """Return sentences and whether they came from an oracle or a local splitter.
 
-    ``documents_sentences`` from RAGBench is the authoritative sentence
-    segmentation for the benchmark.  The study passes it in the document
-    metadata; when it is absent we fall back to the regex splitter.
+    Dataset-provided sentence annotations are used only when the caller
+    explicitly supplies them (the study exposes those strategies as *_oracle).
     """
-
     metadata = dict(getattr(document, "metadata", {}) or {})
     provided = metadata.get(_SOURCE_SENTENCES_KEY)
     if isinstance(provided, (list, tuple)):
         sentences = [str(item).strip() for item in provided if str(item).strip()]
         if sentences:
-            return sentences, "dataset_sentences"
+            return sentences, "dataset_sentences_oracle"
     text = getattr(document, "text", None) or document.get_content()
-    sentences = [str(item).strip() for item in sentence_splitter(text) if str(item).strip()]
+    sentences = [
+        str(item).strip()
+        for item in sentence_splitter(text)
+        if str(item).strip()
+    ]
     return sentences, "regex"
+
+
+def _sentence_offsets(source_text: str, sentences: list[str]):
+    """Map sentence strings to exact source offsets, without rewriting content."""
+    normalized_source, index_map = normalize_with_map(source_text)
+    cursor = 0
+    result: list[tuple[int | None, int | None]] = []
+    for sentence in sentences:
+        normalized_sentence = collapse_ws(sentence)
+        start, end, _mode = locate_span(normalized_source, normalized_sentence, cursor)
+        source_start, source_end = source_offsets(index_map, start, end)
+        result.append((source_start, source_end))
+        if start is not None and end is not None:
+            cursor = end
+    return result
 
 
 def _node_metadata(document: Any) -> dict[str, Any]:
     metadata = dict(getattr(document, "metadata", {}) or {})
     metadata.pop(_SOURCE_SENTENCES_KEY, None)
     return metadata
+
+
+def _span_for_group(
+    offsets: list[tuple[int | None, int | None]],
+    start: int,
+    end: int,
+) -> tuple[int | None, int | None]:
+    selected = offsets[start:end]
+    if not selected or any(left is None or right is None for left, right in selected):
+        return None, None
+    return int(selected[0][0]), int(selected[-1][1])
 
 
 class SentenceChunker:
@@ -60,11 +90,11 @@ class SentenceChunker:
         nodes = []
         step = self.sentences_per_chunk - self.overlap_sentences
         for document in documents:
-            sentences, source = _document_sentences(
-                document, self.sentence_splitter
-            )
+            sentences, source = _document_sentences(document, self.sentence_splitter)
+            offsets = _sentence_offsets(document.get_content(), sentences)
             for start in range(0, len(sentences), step):
-                group = sentences[start : start + self.sentences_per_chunk]
+                end = min(len(sentences), start + self.sentences_per_chunk)
+                group = sentences[start:end]
                 if not group:
                     continue
                 metadata = _node_metadata(document)
@@ -74,19 +104,22 @@ class SentenceChunker:
                     chunking_strategy="sentence",
                     segmentation_source=source,
                 )
-                nodes.append(TextNode(text=" ".join(group), metadata=metadata))
-                if start + self.sentences_per_chunk >= len(sentences):
+                start_char, end_char = _span_for_group(offsets, start, end)
+                nodes.append(
+                    TextNode(
+                        text=" ".join(group),
+                        metadata=metadata,
+                        start_char_idx=start_char,
+                        end_char_idx=end_char,
+                    )
+                )
+                if end >= len(sentences):
                     break
         return nodes
 
 
 class SentenceWindowChunker:
-    """Expose the complete sentence window as the indexed node text.
-
-    ``window_size`` is the number of sentences on each side, as in LlamaIndex.
-    A configuration named ``sentence_window_5`` therefore covers
-    ``2 * 2 + 1 = 5`` sentences and overlaps its neighbour by four sentences.
-    """
+    """Emit one sentence-centred window per source sentence, with exact offsets."""
 
     def __init__(
         self,
@@ -106,21 +139,17 @@ class SentenceWindowChunker:
         sentence_splitter: Callable[[str], list[str]] | None = None,
         **_: Any,
     ) -> "SentenceWindowChunker":
-        return cls(
-            window_size=window_size,
-            sentence_splitter=sentence_splitter,
-        )
+        return cls(window_size=window_size, sentence_splitter=sentence_splitter)
 
     def get_nodes_from_documents(
         self, documents, show_progress: bool = False, **kwargs: Any
     ) -> list[BaseNode]:
         nodes: list[BaseNode] = []
         for document in documents:
-            sentences, source = _document_sentences(
-                document, self.sentence_splitter
-            )
+            sentences, source = _document_sentences(document, self.sentence_splitter)
             if not sentences:
                 continue
+            offsets = _sentence_offsets(document.get_content(), sentences)
             for index in range(len(sentences)):
                 left = max(0, index - self.window_size)
                 right = min(len(sentences), index + self.window_size + 1)
@@ -136,5 +165,13 @@ class SentenceWindowChunker:
                     chunking_strategy="sentence_window",
                     segmentation_source=source,
                 )
-                nodes.append(TextNode(text=window_text, metadata=metadata))
+                start_char, end_char = _span_for_group(offsets, left, right)
+                nodes.append(
+                    TextNode(
+                        text=window_text,
+                        metadata=metadata,
+                        start_char_idx=start_char,
+                        end_char_idx=end_char,
+                    )
+                )
         return nodes

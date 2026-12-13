@@ -100,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="recursive",
         help=(
             "Metodi separati da virgola: fixed, recursive, semantic, "
-            "sentence, sentence_window, hierarchical."
+            "sentence, sentence_window, sentence_oracle, sentence_window_oracle, hierarchical."
         ),
     )
     p_chunking.add_argument("--samples", type=int, default=0, help="0 = tutti i task.")
@@ -119,8 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--dedup-questions",
         action="store_true",
         help=(
-            "Canonicalizza i task prima dello studio. Disattivato per default: "
-            "lo studio per variante TechQA richiede le righe originali."
+            "Mantiene le varianti originali e raggruppa le righe per task_id stabile; "
+            "non fonde le annotazioni gold né ne scarta le varianti."
         ),
     )
     p_chunking.add_argument("--no-report", action="store_true")
