@@ -9,7 +9,7 @@ dashboard:
   phases:
     chunking:
       label: "Chunking"
-      default_metrics: [gold_span_integrity_single_chunk, gold_span_coverage, word_duplication_rate, n_chunks]
+      default_metrics: [chunking_metrics.gold.gold_span_integrity_single_chunk, chunking_metrics.gold.gold_span_coverage, chunking_metrics.overlap_redundancy.word_duplication_rate]
       primary_metric: s_ndcg
     query_processing:
       label: "Query processing"
@@ -17,7 +17,7 @@ dashboard:
       primary_metric: s_ndcg
     retrieval:
       label: "Retrieval"
-      default_metrics: [retrieval.sentence_strict.metrics.ndcg, retrieval.sentence_strict.metrics.recall, evidence.evidence_coverage_at_k, execution_time]
+      default_metrics: [retrieval.sentence_strict.metrics.ndcg, retrieval.sentence_strict.metrics.recall, evidence_diagnostics.evidence_coverage_at_k, execution_time]
       primary_metric: s_ndcg
     reranking:
       label: "Reranking"

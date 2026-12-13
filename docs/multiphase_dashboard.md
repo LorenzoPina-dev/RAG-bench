@@ -43,7 +43,8 @@ values are not eligible for top/best_k/all.
 
 Install optional dependencies and launch:
 
-    uv sync --extra dashboard
+    uv sync --extra plotly
+    uv pip install dash
     uv run ragbench dashboard --experiment-id <experiment-id>
 
 The dashboard provides phase filtering, per-task scatter exploration,

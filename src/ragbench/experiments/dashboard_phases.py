@@ -87,8 +87,10 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
         default_phase = phases[0]
     initial = frame[frame.phase == default_phase]
     numeric = [c for c in initial.select_dtypes(include="number").columns if initial[c].notna().any()]
-    default_x = numeric[0] if numeric else "execution_time"
-    default_y = numeric[1] if len(numeric) > 1 else default_x
+    phase_settings = (settings.get("phases") or {}).get(default_phase, {})
+    preferred = [name for name in phase_settings.get("default_metrics", []) if name in numeric]
+    default_x = preferred[0] if preferred else (numeric[0] if numeric else "execution_time")
+    default_y = preferred[1] if len(preferred) > 1 else (numeric[1] if len(numeric) > 1 else default_x)
     configurations = sorted(initial["configuration"].dropna().astype(str).unique())
     app = Dash(__name__, title=str(settings.get("title") or f"RAGBench · {experiment_id}"))
     app.layout = html.Div([
@@ -104,7 +106,7 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
         dcc.Tabs([
             dcc.Tab(label="Esplora", children=[
                 dcc.Graph(id="scatter"),
-                dash_table.DataTable(id="task-table", page_size=20, sort_action="native", filter_action="native", style_table={"overflowX": "auto"}),
+                dash_table.DataTable(id="task-table", page_size=int(settings.get('page_size', 20)), sort_action="native", filter_action="native", style_table={"overflowX": "auto"}),
             ]),
             dcc.Tab(label="Confronta", children=[
                 dcc.Dropdown(id="aggregation", options=[{"label": x, "value": x} for x in ["mean", "median", "min", "max", "std"]], value="mean", clearable=False),

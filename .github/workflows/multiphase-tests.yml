@@ -1,0 +1,29 @@
+name: Multi-phase pipeline tests
+
+on:
+  push:
+    branches:
+      - feat/multiphase-dashboard-reports
+  pull_request:
+    branches:
+      - refactor/benchmark-v2
+
+jobs:
+  staged-pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Set up Python
+        run: uv python install 3.11
+      - name: Install project and test dependencies
+        run: uv sync --extra dev
+      - name: Run phase selection and report adapter tests
+        run: >
+          uv run pytest -q
+          tests/test_upstream_selection.py
+          tests/test_experiment_report_adapter.py
+          tests/test_experiment_runner.py
+          tests/test_phase_report.py
