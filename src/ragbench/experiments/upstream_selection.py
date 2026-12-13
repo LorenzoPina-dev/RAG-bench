@@ -59,37 +59,55 @@ def _nested_value(value: Mapping[str, Any], path: Sequence[str]) -> Any:
 def rank_upstream_configurations(
     records: Sequence[Mapping[str, Any]], phase: str
 ) -> list[dict[str, Any]]:
-    """Aggregate the phase's declared primary metric by configuration."""
+    """Rank configurations on the same evaluable task cohort.
+
+    A per-configuration mean over different task sets is not a fair comparison.
+    The ranking therefore uses the intersection of task IDs with a finite
+    primary metric for every eligible configuration.
+    """
     from ragbench.reporting.phase_report import CATALOG, PHASE_SPEC
 
     path = _primary_metric_path(phase)
     metric_key = str(PHASE_SPEC[phase]["primary"])
     direction = str(CATALOG[metric_key]["dir"] or "max")
-    values: dict[str, list[float]] = defaultdict(list)
+    values: dict[str, dict[str, float]] = defaultdict(dict)
     for record in records:
         if record.get("status", "completed") != "completed":
             continue
         config_id = str(record.get("configuration_id") or "")
-        if not config_id:
+        task_id = str(record.get("example_id") or record.get("task_id") or "")
+        if not config_id or not task_id:
             continue
         raw = _nested_value(record.get("metrics") or {}, path)
         if isinstance(raw, bool) or not isinstance(raw, (int, float)):
             continue
         number = float(raw)
-        if math.isfinite(number):
-            values[config_id].append(number)
+        if not math.isfinite(number):
+            continue
+        if task_id in values[config_id]:
+            raise ValueError(
+                f"Duplicate primary-metric record for {phase}/{config_id}/{task_id}."
+            )
+        values[config_id][task_id] = number
 
+    if not values:
+        return []
+    common_tasks = set.intersection(*(set(task_values) for task_values in values.values()))
+    if not common_tasks:
+        raise ValueError(
+            f"No common evaluable task cohort is shared by the {phase} configurations."
+        )
     ranked = [
         {
             "configuration_id": config_id,
             "primary_metric": metric_key,
             "metric_path": ".".join(path),
             "direction": direction,
-            "mean": sum(scores) / len(scores),
-            "n": len(scores),
+            "mean": sum(task_values[task_id] for task_id in common_tasks) / len(common_tasks),
+            "n": len(common_tasks),
+            "common_task_ids": sorted(common_tasks),
         }
-        for config_id, scores in values.items()
-        if scores
+        for config_id, task_values in values.items()
     ]
     ranked.sort(
         key=lambda row: (
@@ -100,7 +118,6 @@ def rank_upstream_configurations(
     for rank, row in enumerate(ranked, start=1):
         row["rank"] = rank
     return ranked
-
 
 def select_upstream_configurations(
     records: Sequence[Mapping[str, Any]],
