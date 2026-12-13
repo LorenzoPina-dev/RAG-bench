@@ -13,7 +13,7 @@ dashboard:
       primary_metric: s_ndcg
     query_processing:
       label: "Query processing"
-      default_metrics: [query_processing.query_expansion_ratio, retrieval.sentence_strict.metrics.ndcg, execution_time]
+      default_metrics: [query_processing_metrics.query_expansion_ratio, retrieval.sentence_strict.metrics.ndcg, execution_time]
       primary_metric: s_ndcg
     retrieval:
       label: "Retrieval"
@@ -25,5 +25,5 @@ dashboard:
       primary_metric: s_ndcg
     prompting:
       label: "Prompting / generation"
-      default_metrics: [generation.token_f1, generation.exact_match, ragas.faithfulness, ragas.answer_relevancy, execution_time]
+      default_metrics: [generation_metrics.token_f1, generation_metrics.exact_match, ragas.faithfulness, ragas.answer_relevancy, execution_time]
       primary_metric: gen_f1
