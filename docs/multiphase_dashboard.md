@@ -69,3 +69,5 @@ configs/dashboard/phases.yaml.
 The staged runner currently defines chunking, query_processing, retrieval,
 reranking and prompting. Embedding metrics are recorded as part of index
 construction and are not currently an independent staged phase.
+
+Selection rankings use the intersection of task IDs with finite primary-metric values across all eligible configurations, so configurations are never compared over different task cohorts.
