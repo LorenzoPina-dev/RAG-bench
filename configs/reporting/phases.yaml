@@ -5,13 +5,13 @@ reporting:
   phases:
     chunking:
       primary_metric: s_ndcg
-      secondary_metrics: [g_cov, g_integrity, g_preserv, g_frag, g_break, g_dup, k_len, k_dup, k_cov]
+      secondary_metrics: [g_cov, g_integrity, g_preserv, g_frag, g_break, g_dup, g_align, k_len, k_dup, k_cov, s_recall, s_precision, s_mrr, s_map, s_hit, si_recall, ev_cov, ev_complete, ev_mrr, ev_dup, tok_cov, chunk_cov, requested_k, ret_count, ret_tokens]
     query_processing:
       primary_metric: s_ndcg
-      secondary_metrics: [q_exp, s_recall, s_precision, s_mrr, s_map, s_hit, ev_cov, ev_complete]
+      secondary_metrics: [q_exp, s_recall, s_precision, s_mrr, s_map, s_hit, si_recall, ev_cov, ev_complete, ev_mrr, ev_dup, tok_cov, chunk_cov, requested_k, ret_count, ret_tokens]
     retrieval:
       primary_metric: s_ndcg
-      secondary_metrics: [s_recall, s_precision, s_mrr, s_map, s_hit, ev_cov, ev_complete, ev_dup, tok_cov, ret_count, ret_tokens]
+      secondary_metrics: [s_recall, s_precision, s_mrr, s_map, s_hit, si_recall, ev_cov, ev_complete, ev_mrr, ev_dup, tok_cov, chunk_cov, requested_k, ret_count, ret_tokens]
     reranking:
       primary_metric: s_ndcg
       secondary_metrics: [s_recall, s_precision, s_mrr, s_map, s_hit, ev_cov, ev_complete, ev_dup, ret_count, ret_tokens]
