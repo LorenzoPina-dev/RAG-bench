@@ -14,7 +14,7 @@ reporting:
       secondary_metrics: [s_recall, s_precision, s_mrr, s_map, s_hit, si_recall, ev_cov, ev_complete, ev_mrr, ev_dup, tok_cov, chunk_cov, requested_k, ret_count, ret_tokens]
     reranking:
       primary_metric: s_ndcg
-      secondary_metrics: [s_recall, s_precision, s_mrr, s_map, s_hit, ev_cov, ev_complete, ev_dup, ret_count, ret_tokens]
+      secondary_metrics: [s_recall, s_precision, s_mrr, s_map, s_hit, si_recall, ev_cov, ev_complete, ev_mrr, ev_dup, tok_cov, chunk_cov, requested_k, ret_count, ret_tokens]
     prompting:
       primary_metric: gen_f1
       secondary_metrics: [gen_em, r_faith, r_rel, r_cp, r_cr]
