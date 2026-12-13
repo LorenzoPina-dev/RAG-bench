@@ -100,6 +100,16 @@ def run_benchmark_candidates(
         raise ValueError("At least one phase must be selected.")
     output_dir = output_root or benchmark.settings.output_dir
     split = benchmark.settings.split_roles[split_role]
+    allowed_selection_phases = {"chunking", "query_processing", "retrieval", "reranking"}
+    unknown_selection_phases = set(selection or {}) - allowed_selection_phases
+    if unknown_selection_phases:
+        raise ValueError(
+            f"Unknown upstream selection phases: {sorted(unknown_selection_phases)}."
+        )
+    effective_selection = {
+        phase: (selection or {}).get(phase, SelectionPolicy(mode="top"))
+        for phase in sorted(allowed_selection_phases)
+    }
     samples = load_samples(
         subset, split=split, num_samples=num_samples, seed=benchmark.settings.seed,
         sampling="seeded", unique=True, dataset_id=benchmark.settings.dataset_id,
@@ -121,7 +131,7 @@ def run_benchmark_candidates(
         "selection_policy": {
             phase: (dict(policy) if isinstance(policy, Mapping)
                     else {"mode": policy.mode, "k": policy.k})
-            for phase, policy in (selection or {}).items()
+            for phase, policy in effective_selection.items()
         },
     }
     root = ExperimentStore(output_dir, experiment_id, metadata=metadata, resume=resume)
@@ -179,7 +189,7 @@ def run_benchmark_candidates(
 
         metrics = store.read_parquet(phase, "metrics")
         selected = select_upstream_configurations(
-            metrics, phase, _selection_policy(selection, phase)
+            metrics, phase, _selection_policy(effective_selection, phase)
         )
         result["selection"] = selected
         branch_ids = []
@@ -200,10 +210,10 @@ def run_benchmark_candidates(
                     "branch_from_phase": phase,
                     "branch_configuration_id": chosen_id,
                     "branch_selection": dict(
-                        selection.get(phase, {"mode": "top"}) if selection else {"mode": "top"}
-                    ) if isinstance((selection or {}).get(phase, {"mode": "top"}), Mapping)
-                    else {"mode": (selection or {}).get(phase).mode,
-                          "k": (selection or {}).get(phase).k},
+                        effective_selection[phase]
+                    ) if isinstance(effective_selection[phase], Mapping)
+                    else {"mode": effective_selection[phase].mode,
+                          "k": effective_selection[phase].k},
                 },
                 resume=resume,
             )
