@@ -91,6 +91,13 @@ def generate_experiment_phase_report(
             f"Report config primary metric for {phase} is {declared_primary!r}, "
             f"but phase_report declares {actual_primary!r}."
         )
+    declared_secondary = phase_settings.get("secondary_metrics")
+    actual_secondary = PHASE_SPEC[phase].get("secondary", [])
+    if declared_secondary is not None and list(declared_secondary) != list(actual_secondary):
+        raise ValueError(
+            f"Report config secondary metrics for {phase} do not match "
+            "the phase_report catalog."
+        )
     task_frame = pd.DataFrame([flatten_result_record(row) for row in records])
     task_frame = task_frame[task_frame["status"].eq("completed")].copy()
     if task_frame.empty:
