@@ -185,13 +185,13 @@ def cmd_study(args) -> int:
         print("Nessun dataset o modello è stato caricato.")
         return 0
 
-    from ragbench.cohort import select_common_cohort, select_individual_cohorts
-    from ragbench.data import normalizza_campione, seleziona_indici
-    from ragbench.dataset_audit import audit_huggingface_dataset, write_audit_report
+    from ragbench.datasets.splitting import select_common_cohort, select_individual_cohorts
+    from ragbench.datasets.loader import normalizza_campione, seleziona_indici
+    from ragbench.datasets.validation import audit_huggingface_dataset, write_audit_report
     from ragbench.chunking import crea_splitter
     from ragbench.experiments import esegui_esperimento
     from ragbench.experiments.base import SUBSET_PROFILES
-    from ragbench.report import genera_report_fase
+    from ragbench.reporting.generator import genera_report_fase
 
     config.RAGBENCH_SPLIT = args.split
     config.RANDOM_SEED = args.seed
@@ -242,7 +242,7 @@ def cmd_study(args) -> int:
             for sample in samples:
                 # A separate Document per source document prevents chunks
                 # crossing document/contract source boundaries.
-                from ragbench.data import costruisci_documenti
+                from ragbench.datasets.loader import costruisci_documenti
 
                 docs = costruisci_documenti([sample])
                 splitter = crea_splitter(
@@ -350,7 +350,7 @@ def cmd_study(args) -> int:
                 dataset_config=dataset_name,
                 retrieval_only=args.no_generation or phase != "prompting",
                 solo_config=args.only_config,
-                dataset_load_and_audit_s=dataset_load_and_audit_s,
+                dataset_load_and_normalize_s=dataset_load_and_audit_s,
             )
             print(f"{phase}: {len(results)} configurazioni elaborate.")
             if results:
@@ -367,7 +367,7 @@ def cmd_study(args) -> int:
 
     for dataset_name in datasets:
         try:
-            from ragbench.phase_report import genera_report_finale
+            from ragbench.reporting.phase_report import genera_report_finale
 
             final = genera_report_finale(
                 dataset=dataset_name, split=args.split, output_root=config.RESULTS_DIR

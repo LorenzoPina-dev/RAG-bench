@@ -413,7 +413,7 @@ def costruisci_indice(
     vector_similarity: str = "cosine",
     **chunker_kwargs,
 ) -> IndiceRAG:
-    from ragbench.cache import chiave_indice
+    from ragbench.storage.cache import chiave_indice
 
     if vector_similarity not in {"cosine", "dot_product"}:
         raise ValueError("vector_similarity must be 'cosine' or 'dot_product'.")
