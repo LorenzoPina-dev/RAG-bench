@@ -4,10 +4,14 @@ on:
   push:
     branches:
       - feat/multiphase-dashboard-reports
+      - "fix/**"
+      - "refactor/**"
   pull_request:
     types: [opened, synchronize, reopened, edited]
     branches:
       - fix/chunking-benchmark-reliability
+      - refactor/benchmark-v2
+      - main
 
 jobs:
   staged-pipeline:
