@@ -152,6 +152,11 @@ def _phase_records(
             "retrieval_deltas": detail.get("retrieval_deltas"),
             "evidence": detail.get("evidence_diagnostics"),
             "timings": detail.get("timings"),
+            "ragas": detail.get("ragas") or detail.get("ragas_metrics"),
+            "task_metadata": {
+                "contract_id": detail.get("contract_id"),
+                "question_template_id": detail.get("question_template_id"),
+            },
         }
         record_output_id = stable_hash(
             {

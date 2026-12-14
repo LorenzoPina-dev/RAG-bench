@@ -10,6 +10,7 @@ from .analyze import cmd_chunking_study, cmd_study
 from .evaluate import cmd_audit, cmd_datasets
 from .report import cmd_compare, cmd_final_report, cmd_list_runs, cmd_report
 from .run import cmd_run
+from .pipeline import cmd_dashboard, cmd_phase_report, cmd_run_pipeline
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -100,7 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="recursive",
         help=(
             "Metodi separati da virgola: fixed, recursive, semantic, "
-            "sentence, sentence_window, hierarchical."
+            "sentence, sentence_window, sentence_oracle, sentence_window_oracle, hierarchical."
         ),
     )
     p_chunking.add_argument("--samples", type=int, default=0, help="0 = tutti i task.")
@@ -119,8 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--dedup-questions",
         action="store_true",
         help=(
-            "Canonicalizza i task prima dello studio. Disattivato per default: "
-            "lo studio per variante TechQA richiede le righe originali."
+            "Mantiene le varianti originali e raggruppa le righe per task_id stabile; "
+            "non fonde le annotazioni gold né ne scarta le varianti."
         ),
     )
     p_chunking.add_argument("--no-report", action="store_true")
@@ -175,6 +176,48 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--dry-run", action="store_true")
     p_run.set_defaults(func=cmd_run)
+
+
+    p_pipeline = sub.add_parser(
+        "run-pipeline",
+        help="Esegue una pipeline staged ramificando le configurazioni upstream selezionate.",
+    )
+    p_pipeline.add_argument("--dataset", default="techqa")
+    p_pipeline.add_argument("--split-role", default="comparison",
+                            choices=["exploration", "comparison", "confirmation"])
+    p_pipeline.add_argument("--phases", default="all",
+                            help="Fasi separate da virgola; default configurate.")
+    p_pipeline.add_argument("--samples", type=int, default=0,
+                            help="0 = tutti i task del sotto-dataset.")
+    p_pipeline.add_argument("--select", action="append", default=[],
+                            metavar="FASE=top|best_k:N|all",
+                            help="Politica per la fase upstream; ripetibile.")
+    p_pipeline.add_argument("--experiment-id", default=None)
+    p_pipeline.add_argument("--output-root", default=None)
+    p_pipeline.add_argument("--config-dir", default=None)
+    p_pipeline.add_argument("--resume", action="store_true")
+    p_pipeline.add_argument("--no-ragas", action="store_true")
+    p_pipeline.set_defaults(func=cmd_run_pipeline)
+
+    p_dashboard = sub.add_parser(
+        "dashboard", help="Apre la dashboard interattiva di un esperimento staged."
+    )
+    p_dashboard.add_argument("--experiment-id", required=True)
+    p_dashboard.add_argument("--results-dir", default="results/experiments")
+    p_dashboard.add_argument("--port", type=int, default=8050)
+    p_dashboard.set_defaults(func=cmd_dashboard)
+
+    p_phase_report = sub.add_parser(
+        "phase-report", help="Genera il report scientifico di una fase staged."
+    )
+    p_phase_report.add_argument("--experiment-id", required=True)
+    p_phase_report.add_argument("--phase", required=True,
+                                choices=["chunking", "query_processing", "retrieval", "reranking", "prompting"])
+    p_phase_report.add_argument("--results-dir", default="results/experiments")
+    p_phase_report.add_argument("--outdir", default=None)
+    p_phase_report.add_argument("--n-boot", type=int, default=None)
+    p_phase_report.add_argument("--seed", type=int, default=None)
+    p_phase_report.set_defaults(func=cmd_phase_report)
 
     p_list = sub.add_parser("list-runs", help="Elenca le run salvate.")
     p_list.set_defaults(func=cmd_list_runs)

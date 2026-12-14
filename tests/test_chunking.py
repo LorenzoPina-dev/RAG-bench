@@ -6,6 +6,9 @@ from ragbench.datasets.loader import (
     normalizza_campione,
 )
 from ragbench.chunking import crea_splitter
+from ragbench.chunking.metadata import assign_chunk_ids
+from ragbench.chunking.sentence import SentenceWindowChunker
+from llama_index.core import Document
 from ragbench.framework import _annota_provenienza
 from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
 
@@ -87,7 +90,7 @@ def test_overlap_non_duplica_la_frase_nel_ranking_sentence_level():
     chunks = [
         {
             "chunk_id": "c1",
-            "question_id": "s1",
+            "question_id": 0,
             "doc_idx": 0,
             "text": "Alpha beta gamma. Delta epsilon zeta.",
         },
@@ -128,3 +131,142 @@ def test_analisi_chunking_usa_alignment_engine():
     assert metrics["gold"]["gold_span_integrity"] == 1.0
     assert metrics["gold"]["complete_gold_sentence_preservation"] == 1.0
     assert metrics["overlap_redundancy"]["offset_aligned_chunk_fraction"] == 1.0
+
+
+
+def test_sentence_window_emits_source_offsets_and_overlap_is_not_sentence_split():
+    from ragbench.evaluation.metrics import calcola_metriche_chunking
+
+    source = "Alpha beta gamma. Delta epsilon zeta."
+    samples = [
+        normalizza_campione(
+            {
+                "id": "s1",
+                "question": "Q1?",
+                "documents": [source],
+                "documents_sentences": [[
+                    ["0a", "Alpha beta gamma."],
+                    ["0b", "Delta epsilon zeta."],
+                ]],
+                "all_relevant_sentence_keys": ["0a"],
+            },
+            dataset="techqa",
+            split="validation",
+        )
+    ]
+    doc = Document(
+        text=source,
+        metadata={
+            "task_id": samples[0].task_id,
+            "question_id": "s1",
+            "doc_idx": 0,
+            "document_id": "s1_d0",
+        },
+    )
+    splitter = SentenceWindowChunker(
+        window_size=1,
+        sentence_splitter=lambda _: ["Alpha beta gamma.", "Delta epsilon zeta."],
+    )
+    nodes = splitter.get_nodes_from_documents([doc])
+    for node in nodes:
+        node.metadata.update(
+            task_id=samples[0].task_id,
+            question_id=0,
+            doc_idx=0,
+            document_id="s1_d0",
+            start_offset=node.start_char_idx,
+            end_offset=node.end_char_idx,
+        )
+    assign_chunk_ids(nodes)
+
+    assert len(nodes) == 2
+    for node in nodes:
+        assert source[node.start_char_idx:node.end_char_idx]
+        assert " ".join(source[node.start_char_idx:node.end_char_idx].split()) == " ".join(
+            node.get_content().split()
+        )
+
+    alignment = GroundTruthAlignmentEngine(samples).align("s1", nodes)
+    metrics = calcola_metriche_chunking(
+        [source], nodes, alignment=alignment
+    )
+    assert metrics["integrity"]["sentence_split_rate"] == 0.0
+    assert metrics["integrity"]["sentence_boundary_preservation_rate"] == 1.0
+
+
+def test_partial_offset_measurements_remain_available_and_flagged():
+    from ragbench.evaluation.metrics import calcola_metriche_chunking
+
+    source = "alpha beta gamma delta"
+    chunks = [
+        {
+            "text": "alpha beta",
+            "metadata": {
+                "doc_idx": 0,
+                "start_offset": 0,
+                "end_offset": 10,
+            },
+        },
+        {
+            "text": "gamma delta",
+            "metadata": {"doc_idx": 0},
+        },
+    ]
+    metrics = calcola_metriche_chunking([source], chunks)
+    overlap = metrics["overlap_redundancy"]
+
+    assert overlap["offset_aligned_chunk_count"] == 1
+    assert overlap["offset_aligned_chunk_fraction"] == 0.5
+    assert overlap["offset_measurement_complete"] is False
+    assert overlap["unique_source_word_coverage"] == 0.5
+    assert overlap["word_duplication_rate"] == 0.0
+    assert overlap["overlap_measurement_scope"] == "verified_source_character_offsets; unit=unicode_words"
+
+
+def test_chunk_ids_are_namespaced_by_config_hash():
+    from llama_index.core.schema import TextNode
+
+    nodes = [
+        TextNode(
+            text="same",
+            metadata={"task_id": "task-1", "question_id": 0, "config_hash": "a" * 64},
+        ),
+        TextNode(
+            text="same",
+            metadata={"task_id": "task-1", "question_id": 0, "config_hash": "b" * 64},
+        ),
+    ]
+    assign_chunk_ids(nodes)
+    assert nodes[0].metadata["chunk_id"] != nodes[1].metadata["chunk_id"]
+
+
+def test_paragraph_fragmentation_is_not_mislabeled_as_boundary_preservation():
+    from ragbench.evaluation.metrics import calcola_metriche_chunking
+
+    source = "Alpha beta gamma delta."
+    split_at = source.index("delta")
+    chunks = [
+        {
+            "text": source[:split_at],
+            "metadata": {
+                "doc_idx": 0,
+                "start_offset": 0,
+                "end_offset": split_at,
+            },
+        },
+        {
+            "text": source[split_at:],
+            "metadata": {
+                "doc_idx": 0,
+                "start_offset": split_at,
+                "end_offset": len(source),
+            },
+        },
+    ]
+    metrics = calcola_metriche_chunking([source], chunks)
+    integrity = metrics["integrity"]
+
+    assert integrity["paragraph_split_rate"] == 1.0
+    assert integrity["paragraph_integrity_rate"] == 0.0
+    assert integrity["paragraph_boundary_preservation_rate"] == 0.0
+    assert integrity["paragraph_split_evaluable_paragraphs"] == 1
