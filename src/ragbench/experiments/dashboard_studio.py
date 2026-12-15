@@ -1725,113 +1725,242 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     ], className="bench-two-column"),
                 ]),
                 dcc.Tab(label="Configurazione run", value="configuration", children=[
-                    html.H3("Dataset e campionamento"),
-                    html.Div([
-                        html.Div([html.Label("Dataset"), dcc.Dropdown(
-                            id="dataset", options=[{"label": x.upper(), "value": x} for x in config.settings.subsets],
-                            value=config.settings.subsets[0], clearable=False)]),
-                        html.Div([html.Label("Split"), dcc.Dropdown(
-                            id="split-role", options=[{"label": x.title(), "value": x} for x in config.settings.split_roles],
-                            value="comparison", clearable=False)]),
-                        html.Div([html.Label("Task (0 = tutti)"), dcc.Input(
-                            id="samples", type="number", min=0, value=20)]),
-                    ], style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(180px,1fr))", "gap": "12px"}),
-                    html.Div([
-                        html.Label("Validation selection source (obbligatorio per Test)"),
-                        html.Div([
-                            dcc.Input(id="selection-experiment-id", type="text", placeholder="ID dell'esperimento validation congelato", value="", className="bench-text-input"),
-                            html.Button("Carica snapshot congelato", id="load-frozen-selection", n_clicks=0),
-                        ], className="bench-freeze-actions"),
-                        html.Div(id="frozen-selection-load-status", className="bench-inline-summary"),
-                        html.P("Il caricamento precompila split Test, fasi e configurazioni congelate. La run Test viene salvata in uno store separato."),
-                    ], className="bench-input-panel"),
-                    html.H3("Fasi"),
-                    dcc.Checklist(id="phases", options=phase_options,
-                        value=list(config.default_phases), inline=True),
-                    html.P("Le dipendenze upstream sono obbligatorie. Dense/Hybrid aggiunge automaticamente Embedding se necessario."),
-                    html.P(
-                        f"Idoneità Chunking: ogni task deve produrre almeno "
-                        f"{config.settings.minimum_chunks_per_question} chunk. "
-                        "Le configurazioni sotto soglia vengono mostrate come skipped/non idonee, "
-                        "ma le loro metriche restano consultabili."
-                    ),
-                    html.H3("Configurazioni da eseguire per fase"),
-                    html.P(
-                        "Ogni fase ha un selettore indipendente. Seleziona le configurazioni da eseguire; "
-                        "un menu vuoto significa tutte le configurazioni runnable di quella fase."
-                    ),
                     html.Div([
                         html.Div([
-                            html.Label(
-                                f"{phase_labels[phase]} · "
-                                f"{sum(bool(row['runnable']) for row in configuration_rows[phase])} configurazioni runnable"
-                            ),
-                            dcc.Dropdown(
-                                id=f"config-ids-{phase}",
-                                options=[{
-                                    "label": configuration_label(row),
-                                    "value": row["configuration_id"],
-                                    "disabled": not row["runnable"],
-                                } for row in configuration_rows[phase]],
-                                value=[], multi=True, searchable=True,
-                                placeholder="Vuoto = tutte le configurazioni runnable",
-                            ),
-                        ])
-                        for phase in configurable_phases
-                    ], style={
-                        "display": "grid",
-                        "gridTemplateColumns": "repeat(auto-fit,minmax(320px,1fr))",
-                        "gap": "14px",
-                    }),
-                    html.Div([
-                        html.Label("Embedding model configuration"),
-                        dcc.Dropdown(
-                            id="config-ids-embedding",
-                            options=[{"label": configuration_label(row), "value": row["configuration_id"]} for row in embed_rows],
-                            value=[embed_rows[0]["configuration_id"]], multi=True, searchable=True,
-                        ),
-                    ], className="bench-input-panel"),
-                    html.P(f"Embedding: configurazione fissa ({embed_model}); viene eseguita quando è richiesta da Dense/Hybrid Retrieval."),
-                    html.Div(id="config-selection-summary", style={"fontWeight": "600", "marginTop": "10px"}),
-                    html.H3("Selezione upstream"),
-                    html.P(
-                        "Questi controlli stabiliscono quante configurazioni completate passano alla fase successiva; "
-                        "non decidono quali configurazioni vengono eseguite nella fase corrente. "
-                        "Query Processing passa sempre tutte le configurazioni completate a Retrieval."
-                    ),
-                    html.Div([
-                        html.Div([html.Label(label), dcc.Dropdown(id=component, options=[
-                            {"label": "Top", "value": "top"}, {"label": "Best K", "value": "best_k"},
-                            {"label": "Tutte", "value": "all"}], value=default, clearable=False,
-                            disabled=(component == "select-query"))])
-                        for label, component, default in [
-                            ("Dopo Chunking", "select-chunking", "best_k"),
-                            ("Dopo Query Processing", "select-query", "all"),
-                            ("Dopo Retrieval", "select-retrieval", "top"),
-                            ("Dopo Reranking", "select-reranking", "top"),
-                        ]
-                    ] + [html.Div([html.Label("K per Best K"), dcc.Input(
-                        id="selection-k", type="number", min=1, value=3)])],
-                    style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(170px,1fr))", "gap": "10px"}),
-                    html.Label("Pesi delle metriche Chunking (JSON)"),
-                    dcc.Textarea(
-                        id="chunking-weights",
-                        value=json.dumps(DEFAULT_CHUNKING_WEIGHTS, ensure_ascii=False, indent=2),
-                        rows=6,
-                        style={"width": "100%", "fontFamily": "monospace"},
-                    ),
-                    dcc.Checklist(
-                        id="chunking-pareto",
-                        options=[{"label": "Ordina prima per fronti Pareto", "value": "yes"}],
-                        value=["yes"],
-                    ),
-                    dcc.Checklist(
-                        id="disable-ragas",
-                        options=[{"label": "Disabilita RAGAS", "value": "yes"}],
-                        value=["yes"],
-                    ),
-                    html.Button("Avvia benchmark", id="start-run"),
-                    html.Div(id="launch-message"),
+                            html.Div([
+                                html.Div([
+                                    html.Span("01", className="bench-step-number"),
+                                    html.Span("Dati e fasi"),
+                                ], className="bench-step is-current"),
+                                html.Div([
+                                    html.Span("02", className="bench-step-number"),
+                                    html.Span("Metodo e parametri"),
+                                ], className="bench-step"),
+                                html.Div([
+                                    html.Span("03", className="bench-step-number"),
+                                    html.Span("Metriche e criteri"),
+                                ], className="bench-step"),
+                                html.Div([
+                                    html.Span("04", className="bench-step-number"),
+                                    html.Span("Anteprima"),
+                                ], className="bench-step"),
+                            ], className="bench-stepper"),
+                            html.Div([
+                                html.Div([
+                                    html.Div([
+                                        html.H3("Dati e fase"),
+                                        html.P("Lo split Test è riservato alle configurazioni congelate. Le query di test non partecipano alla ricerca."),
+                                    ], className="bench-panel-header"),
+                                    html.Div([
+                                        html.Div([
+                                            html.Label("Dataset"),
+                                            dcc.Dropdown(
+                                                id="dataset",
+                                                options=[{"label": x.upper(), "value": x} for x in config.settings.subsets],
+                                                value=config.settings.subsets[0], clearable=False,
+                                            ),
+                                        ]),
+                                        html.Div([
+                                            html.Label("Split"),
+                                            dcc.Dropdown(
+                                                id="split-role",
+                                                options=[{"label": x.title(), "value": x} for x in config.settings.split_roles],
+                                                value="comparison", clearable=False,
+                                            ),
+                                        ]),
+                                        html.Div([
+                                            html.Label("Task (0 = tutti)"),
+                                            dcc.Input(id="samples", type="number", min=0, value=20),
+                                        ]),
+                                        html.Div([
+                                            html.Label("Seed"),
+                                            html.Div(str(config.settings.seed), className="bench-resource-value"),
+                                        ]),
+                                    ], className="bench-freeze-grid"),
+                                    html.H4("Fasi del benchmark"),
+                                    dcc.Checklist(
+                                        id="phases", options=phase_options,
+                                        value=list(config.default_phases), inline=True,
+                                    ),
+                                    html.Div(
+                                        "Le dipendenze upstream sono obbligatorie. Dense/Hybrid aggiunge automaticamente Embedding se necessario.",
+                                        className="bench-callout",
+                                    ),
+                                ], className="bench-panel"),
+                                html.Div([
+                                    html.Div([
+                                        html.H3("Metodo e configurazioni"),
+                                        html.P(
+                                            "Scegli quali configurazioni eseguire per ogni fase. "
+                                            "Un selettore vuoto include tutte le configurazioni runnable."
+                                        ),
+                                    ], className="bench-panel-header"),
+                                    html.Div([
+                                        html.Div([
+                                            html.Label(
+                                                f"{phase_labels[phase]} · "
+                                                f"{sum(bool(row['runnable']) for row in configuration_rows[phase])} runnable"
+                                            ),
+                                            dcc.Dropdown(
+                                                id=f"config-ids-{phase}",
+                                                options=[{
+                                                    "label": configuration_label(row),
+                                                    "value": row["configuration_id"],
+                                                    "disabled": not row["runnable"],
+                                                } for row in configuration_rows[phase]],
+                                                value=[], multi=True, searchable=True,
+                                                placeholder="Vuoto = tutte le configurazioni runnable",
+                                            ),
+                                        ])
+                                        for phase in configurable_phases
+                                    ], className="bench-freeze-grid"),
+                                    html.Div([
+                                        html.Label("Embedding model configuration"),
+                                        dcc.Dropdown(
+                                            id="config-ids-embedding",
+                                            options=[{
+                                                "label": configuration_label(row),
+                                                "value": row["configuration_id"],
+                                            } for row in embed_rows],
+                                            value=[embed_rows[0]["configuration_id"]],
+                                            multi=True, searchable=True,
+                                        ),
+                                    ]),
+                                    html.P(
+                                        f"Embedding: configurazione disponibile ({embed_model}); "
+                                        "viene eseguita quando è richiesta da Dense/Hybrid Retrieval."
+                                    ),
+                                    html.Div(
+                                        id="config-selection-summary",
+                                        className="bench-inline-summary",
+                                    ),
+                                ], className="bench-panel"),
+                                html.Div([
+                                    html.Div([
+                                        html.H3("Selezione upstream"),
+                                        html.P(
+                                            "Controlla quante configurazioni completate passano alle fasi successive. "
+                                            "Query Processing passa sempre tutte le configurazioni completate a Retrieval."
+                                        ),
+                                    ], className="bench-panel-header"),
+                                    html.Div([
+                                        html.Div([
+                                            html.Label(label),
+                                            dcc.Dropdown(
+                                                id=component,
+                                                options=[
+                                                    {"label": "Top", "value": "top"},
+                                                    {"label": "Best K", "value": "best_k"},
+                                                    {"label": "Tutte", "value": "all"},
+                                                ],
+                                                value=default, clearable=False,
+                                                disabled=(component == "select-query"),
+                                            ),
+                                        ])
+                                        for label, component, default in [
+                                            ("Dopo Chunking", "select-chunking", "best_k"),
+                                            ("Dopo Query Processing", "select-query", "all"),
+                                            ("Dopo Retrieval", "select-retrieval", "top"),
+                                            ("Dopo Reranking", "select-reranking", "top"),
+                                        ]
+                                    ] + [
+                                        html.Div([
+                                            html.Label("K per Best K"),
+                                            dcc.Input(id="selection-k", type="number", min=1, value=3),
+                                        ])
+                                    ], className="bench-freeze-grid"),
+                                ], className="bench-panel"),
+                                html.Div([
+                                    html.Div([
+                                        html.H3("Metriche e criteri"),
+                                        html.P(
+                                            f"Idoneità Chunking: ogni task deve produrre almeno "
+                                            f"{config.settings.minimum_chunks_per_question} chunk. "
+                                            "Le configurazioni sotto soglia sono marcate come skipped/non idonee."
+                                        ),
+                                    ], className="bench-panel-header"),
+                                    html.Label("Pesi delle metriche Chunking (JSON)"),
+                                    dcc.Textarea(
+                                        id="chunking-weights",
+                                        value=json.dumps(DEFAULT_CHUNKING_WEIGHTS, ensure_ascii=False, indent=2),
+                                        rows=6,
+                                        style={"width": "100%", "fontFamily": "monospace"},
+                                    ),
+                                    dcc.Checklist(
+                                        id="chunking-pareto",
+                                        options=[{"label": "Ordina prima per fronti Pareto", "value": "yes"}],
+                                        value=["yes"],
+                                    ),
+                                    dcc.Checklist(
+                                        id="disable-ragas",
+                                        options=[{"label": "Disabilita RAGAS", "value": "yes"}],
+                                        value=["yes"],
+                                    ),
+                                ], className="bench-panel"),
+                            ], className="bench-studio-main"),
+                            html.Div([
+                                html.Div([
+                                    html.Span("◇  ANTEPRIMA", className="bench-panel-tag"),
+                                    html.H3("Configurazione run", style={"marginTop": "12px"}),
+                                    html.P(
+                                        "Riepilogo dei parametri attualmente selezionati. "
+                                        "La stima non avvia il benchmark."
+                                    ),
+                                    html.Div([
+                                        html.Div([
+                                            html.Div("Dataset", className="bench-summary-label"),
+                                            html.Div(id="studio-preview-dataset", className="bench-summary-value"),
+                                        ], className="bench-summary-row"),
+                                        html.Div([
+                                            html.Div("Split", className="bench-summary-label"),
+                                            html.Div(id="studio-preview-split", className="bench-summary-value"),
+                                        ], className="bench-summary-row"),
+                                        html.Div([
+                                            html.Div("Fasi", className="bench-summary-label"),
+                                            html.Div(id="studio-preview-phases", className="bench-summary-value"),
+                                        ], className="bench-summary-row"),
+                                        html.Div([
+                                            html.Div("Configurazioni", className="bench-summary-label"),
+                                            html.Div(id="studio-preview-configs", className="bench-summary-value"),
+                                        ], className="bench-summary-row"),
+                                        html.Div([
+                                            html.Div("Task", className="bench-summary-label"),
+                                            html.Div(id="studio-preview-samples", className="bench-summary-value"),
+                                        ], className="bench-summary-row"),
+                                        html.Div([
+                                            html.Div("Seed", className="bench-summary-label"),
+                                            html.Div(str(config.settings.seed), className="bench-summary-value"),
+                                        ], className="bench-summary-row"),
+                                    ], className="bench-summary-list"),
+                                    html.Button("Avvia benchmark", id="start-run", className="bench-button-primary"),
+                                    html.Div(id="launch-message"),
+                                ], className="bench-panel"),
+                                html.Div([
+                                    html.H3("Protezione dello split Test"),
+                                    html.P(
+                                        "Il Test rimane escluso dalla ricerca. Per avviarlo devi caricare "
+                                        "uno snapshot Validation congelato; le configurazioni non potranno "
+                                        "essere riottimizzate sui risultati di test."
+                                    ),
+                                    html.Label("Snapshot Validation (obbligatorio per Test)"),
+                                    dcc.Input(
+                                        id="selection-experiment-id", type="text",
+                                        placeholder="ID esperimento Validation congelato",
+                                        value="", className="bench-text-input",
+                                    ),
+                                    html.Button(
+                                        "Carica snapshot congelato",
+                                        id="load-frozen-selection", n_clicks=0,
+                                        className="bench-button-secondary",
+                                    ),
+                                    html.Div(
+                                        id="frozen-selection-load-status",
+                                        className="bench-inline-summary",
+                                    ),
+                                ], className="bench-panel"),
+                            ], className="bench-studio-aside"),
+                        ], className="bench-studio-layout"),
+                    ]),
                 ]),
                 dcc.Tab(label="Avanzamento", value="progress", children=[
                     html.Div(id="overview", style={"fontWeight": "600", "margin": "12px 0"}),
