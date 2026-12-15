@@ -39,6 +39,7 @@ def freeze_validation_selection(
     experiment_id: str,
     dataset_id: str,
     dataset_revision: str,
+    dataset_subset: str | None = None,
     seed: int,
     selected_configurations: Mapping[str, str | Sequence[str]],
     primary_metric: str,
@@ -61,6 +62,7 @@ def freeze_validation_selection(
         "experiment_id": experiment_id,
         "dataset_id": dataset_id,
         "dataset_revision": dataset_revision,
+        "dataset_subset": str(dataset_subset) if dataset_subset else None,
         "seed": int(seed),
         "selected_configurations": selected,
         "primary_metric": primary_metric.strip(),
@@ -112,6 +114,7 @@ def freeze_experiment_selection(
             branch_metadata.get("split_role") != "comparison"
             or branch_metadata.get("dataset_id") != metadata.get("dataset_id")
             or branch_metadata.get("dataset_revision") != metadata.get("dataset_revision")
+            or branch_metadata.get("subset") != metadata.get("subset")
             or int(branch_metadata.get("seed", -1)) != int(metadata.get("seed", 0))
         ):
             raise ValueError(f"Validation branch {branch_id!r} has a different dataset or protocol identity.")
@@ -150,6 +153,7 @@ def freeze_experiment_selection(
         experiment_id=validation_experiment_id,
         dataset_id=str(metadata.get("dataset_id") or ""),
         dataset_revision=str(metadata.get("dataset_revision") or ""),
+        dataset_subset=str(metadata.get("subset") or "") or None,
         seed=int(metadata.get("seed", 0)),
         selected_configurations=selected,
         primary_metric=primary_metric,
@@ -195,6 +199,7 @@ def assert_split_role_allowed(
     selected_configuration_ids: Mapping[str, Sequence[str]] | None = None,
     dataset_id: str | None = None,
     dataset_revision: str | None = None,
+    dataset_subset: str | None = None,
     seed: int | None = None,
 ) -> None:
     """Prevent confirmation/test runs from tuning or bypassing frozen selection."""
@@ -211,6 +216,8 @@ def assert_split_role_allowed(
         raise ValueError("Frozen selection dataset_id does not match this run.")
     if dataset_revision and snapshot.get("dataset_revision") != dataset_revision:
         raise ValueError("Frozen selection dataset_revision does not match this run.")
+    if dataset_subset and snapshot.get("dataset_subset") and snapshot.get("dataset_subset") != dataset_subset:
+        raise ValueError("Frozen selection dataset subset does not match this run.")
     if seed is not None and int(snapshot.get("seed", -1)) != int(seed):
         raise ValueError("Frozen selection seed does not match this run.")
     frozen = snapshot.get("selected_configurations")
