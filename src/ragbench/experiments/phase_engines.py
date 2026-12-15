@@ -661,14 +661,32 @@ def run_chunking_phase(
             len(task_chunk_counts) == len(samples)
             and all(count >= min_chunks for count in task_chunk_counts)
         )
+        minimum_observed = min(task_chunk_counts) if task_chunk_counts else 0
+        under_minimum_tasks = [
+            {
+                "task_id": _task_id(sample),
+                "question_index": question_index,
+                "n_chunks": task_chunk_counts[question_index],
+                "required_minimum": min_chunks,
+            }
+            for question_index, sample in enumerate(samples)
+            if task_chunk_counts[question_index] < min_chunks
+        ]
+        eligibility_reason = (
+            None if eligible_config else
+            f"minimum_chunks_per_question_not_met: observed minimum "
+            f"{minimum_observed}, required {min_chunks}"
+        )
         eligibility.append({
             "configuration_id": row["configuration_id"],
             "strategy": strategy,
             "eligible": eligible_config,
-            "minimum_chunks_per_question": min(task_chunk_counts) if task_chunk_counts else 0,
+            "minimum_chunks_per_question": minimum_observed,
             "chunk_counts_by_question": task_chunk_counts,
+            "under_minimum_tasks": under_minimum_tasks,
+            "under_minimum_task_count": len(under_minimum_tasks),
             "required_minimum": min_chunks,
-            "reason": None if eligible_config else "minimum_chunks_per_question_not_met",
+            "reason": eligibility_reason,
         })
         config_chunk_records = (
             [_node_record(node, configuration_id) for node in nodes]
@@ -743,6 +761,7 @@ def run_chunking_phase(
             output_artifact_ids=per_config_artifact_ids,
             metrics_artifact_id=per_config_artifact_ids[-1],
             status="completed" if eligible_config else "skipped",
+            skip_reason=eligibility_reason,
         )
         store.update_phase_progress(
             "chunking", status="running", total_configurations=len(rows),
