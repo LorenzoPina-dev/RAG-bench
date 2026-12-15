@@ -317,6 +317,24 @@ def build_live_analytics(
                 )
                 required_minimum = eligibility.get("required_minimum") if eligibility else None
                 under_minimum_tasks = eligibility.get("under_minimum_tasks") or []
+                if not under_minimum_tasks and required_minimum is not None:
+                    chunk_counts = eligibility.get("chunk_counts_by_question") or []
+                    for question_index, count in enumerate(chunk_counts):
+                        try:
+                            observed_count = int(count)
+                        except (TypeError, ValueError):
+                            continue
+                        if observed_count < int(required_minimum):
+                            task_id = (
+                                metric_records[question_index].get("example_id")
+                                if question_index < len(metric_records) else None
+                            )
+                            under_minimum_tasks.append({
+                                "task_id": task_id,
+                                "question_index": question_index,
+                                "n_chunks": observed_count,
+                                "required_minimum": int(required_minimum),
+                            })
                 skip_reason = (
                     row_base["skip_reason"]
                     or eligibility.get("reason")
@@ -370,6 +388,10 @@ def build_live_analytics(
                     ]),
                     "mean_gold_fragmentation_rate": _mean([
                         (((item.get("gold") or {}).get("gold_sentence_fragmentation_rate")))
+                        for item in base_metrics
+                    ]),
+                    "mean_gold_duplicate_rate": _mean([
+                        (((item.get("gold") or {}).get("gold_duplicate_rate")))
                         for item in base_metrics
                     ]),
                     "mean_gold_boundary_break_rate": _mean([
@@ -575,7 +597,8 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 ("preservation", "Copertura e integrità delle evidenze gold"),
                 ("boundary", "Tagli delle frasi gold sui confini dei chunk"),
                 ("runtime", "Tempo di esecuzione per configurazione"),
-                ("structure", "Struttura dei chunk e ridondanza"),
+                ("structure", "Struttura dei chunk"),
+                ("redundancy", "Ridondanza del corpus e delle evidenze gold"),
             )
         }
 
@@ -646,6 +669,7 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     for annotator in annotators:
         for metric, label in (
             ("gold_span_coverage", "Gold Span Coverage"),
+            ("gold_span_integrity", "Gold Integrity · union"),
             ("gold_span_integrity_single_chunk", "Gold Integrity · single chunk"),
         ):
             values = [
@@ -731,6 +755,34 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         margin={"l": 55, "r": 60, "t": 60, "b": 150},
         legend={"orientation": "h", "y": 1.12},
     )
+    redundancy = go.Figure()
+    redundancy.add_trace(go.Bar(
+        name="Duplicazione parole sorgente",
+        x=labels,
+        y=[row.get("token_duplication_rate") for row in rows],
+        marker_color="#64748b",
+    ))
+    for annotator in annotators:
+        values = [
+            ((row.get("annotator_metrics") or {}).get(annotator) or {}).get(
+                "gold_duplicate_rate"
+            )
+            for row in rows
+        ]
+        if any(value is not None for value in values):
+            redundancy.add_trace(go.Bar(
+                name=f"Duplicazione gold · {annotator}",
+                x=labels, y=values,
+            ))
+    redundancy.update_layout(
+        title="Ridondanza: parole sorgente duplicate e duplicati nelle evidenze gold",
+        barmode="group", template="plotly_white",
+        yaxis={"title": "Tasso di duplicazione", "range": [0, 1]},
+        xaxis={"title": "Configurazione", "tickangle": -25},
+        margin={"l": 55, "r": 25, "t": 60, "b": 150},
+        legend={"orientation": "h", "y": 1.12},
+    )
+
     return {
         "rank": rank,
         "fragmentation": fragmentation,
@@ -738,6 +790,7 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "boundary": boundary,
         "runtime": runtime,
         "structure": structure,
+        "redundancy": redundancy,
     }
 
 
@@ -810,6 +863,8 @@ def chunking_table_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
             "task_esempio": task_names,
             "gold_integrity_single": row.get("primary_metric"),
             "gold_fragmentation": row.get("mean_gold_fragmentation_rate"),
+            "gold_duplicate_rate": row.get("mean_gold_duplicate_rate"),
+            "source_duplicate_rate": row.get("token_duplication_rate"),
             "tempo_s": row.get("chunking_elapsed_s"),
             "motivo": row.get("skip_reason"),
         })
