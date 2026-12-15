@@ -503,6 +503,8 @@ def retrieval_interaction_rows(
                 "experiment_id": store_id,
                 "chunker": chunker_strategy or "Non identificato",
                 "chunking_configuration_id": chunking_id or None,
+                "embedding_configuration_id": str(upstream.get("embedding") or "") or None,
+                "dataset": str(metadata.get("subset") or metadata.get("dataset_id") or ""),
                 "retriever": retriever,
                 "retrieval_configuration_id": configuration_id,
                 "query_count": max(len(values["recall"]), len(values["ndcg"]), len(values["latency"])),
@@ -560,6 +562,135 @@ def test_validation_comparison_rows(output_root: str | Path) -> list[dict[str, A
                 ),
             })
     return output
+
+
+def chunking_panel_baselines(benchmark_config: Any) -> dict[str, str]:
+    """Resolve one deterministic fixed baseline per Dense, BM25 and Hybrid family.
+
+    Baselines are chosen from the declared retrieval grid, not from observed
+    validation/test results. This is a fixed Top-10 panel, not yet a fixed-token
+    context-budget panel.
+    """
+    rows = [
+        row for row in generate_phase_configs(benchmark_config, "retrieval")
+        if row.get("runnable")
+    ]
+    chosen: dict[str, str] = {}
+    for family in ("dense", "sparse", "hybrid"):
+        candidates = [row for row in rows if row.get("strategy") == family]
+        if not candidates:
+            raise ValueError(f"The retrieval grid does not provide a runnable {family} baseline.")
+
+        def score(row: Mapping[str, Any]) -> tuple[Any, ...]:
+            values = row.get("configuration") or {}
+            top_k = int(values.get("top_k") or 10)
+            candidate_k = int(values.get("candidate_k") or 20)
+            similarity = str(values.get("similarity") or "")
+            fusion = str(values.get("fusion") or "")
+            dense_weight = float(values.get("dense_weight") or 0.3)
+            return (
+                abs(top_k - 10),
+                abs(candidate_k - 20),
+                0 if family != "dense" or similarity == "cosine" else 1,
+                0 if family != "hybrid" or fusion.upper() == "RRF" else 1,
+                abs(dense_weight - 0.3) if family == "hybrid" else 0.0,
+                str(row.get("configuration_id") or ""),
+            )
+
+        winner = min(candidates, key=score)
+        chosen[family] = str(winner["configuration_id"])
+    return chosen
+
+
+def chunking_panel_scores(
+    rows: Sequence[Mapping[str, Any]],
+    metric: str = "recall",
+) -> list[dict[str, Any]]:
+    """Compute an equal-weight macro score across one fixed 3-retriever panel.
+
+    A chunker receives a score only if exactly one Dense, one BM25 and one
+    Hybrid baseline result exists for the same dataset/configuration. Missing
+    or duplicated baseline runs are not silently averaged or substituted.
+    """
+    if metric not in {"recall", "ndcg"}:
+        raise ValueError("Chunking panel metric must be 'recall' or 'ndcg'.")
+    grouped: dict[tuple[str, str, str], dict[str, list[Mapping[str, Any]]]] = {}
+    for row in rows:
+        chunking_id = str(row.get("chunking_configuration_id") or "")
+        dataset = str(row.get("dataset") or "")
+        family = str(row.get("chunker") or "")
+        retriever = str(row.get("retriever") or "")
+        if not chunking_id or not family or retriever not in {"Dense", "BM25", "Hybrid"}:
+            continue
+        key = (dataset, family, chunking_id)
+        grouped.setdefault(key, {}).setdefault(retriever, []).append(row)
+
+    output = []
+    for (dataset, family, chunking_id), by_retriever in grouped.items():
+        scores: dict[str, float | None] = {}
+        retrieval_ids: dict[str, str | None] = {}
+        missing: list[str] = []
+        duplicates: list[str] = []
+        for retriever in ("Dense", "BM25", "Hybrid"):
+            candidates = by_retriever.get(retriever) or []
+            if not candidates:
+                missing.append(retriever)
+                scores[retriever] = None
+                retrieval_ids[retriever] = None
+            elif len(candidates) != 1:
+                duplicates.append(retriever)
+                scores[retriever] = None
+                retrieval_ids[retriever] = None
+            else:
+                value = _finite_metric(candidates[0].get(metric))
+                scores[retriever] = value
+                retrieval_ids[retriever] = str(candidates[0].get("retrieval_configuration_id") or "")
+                if value is None:
+                    missing.append(f"{retriever} metric={metric}")
+        complete = not missing and not duplicates
+        macro_score = (
+            sum(float(scores[name]) for name in ("Dense", "BM25", "Hybrid")) / 3.0
+            if complete else None
+        )
+        output.append({
+            "dataset": dataset,
+            "chunker": family,
+            "chunking_configuration_id": chunking_id,
+            "metric": metric,
+            "dense_score": scores["Dense"],
+            "bm25_score": scores["BM25"],
+            "hybrid_score": scores["Hybrid"],
+            "macro_score": macro_score,
+            "retrieval_configuration_ids": retrieval_ids,
+            "complete_panel": complete,
+            "missing_retrievers": ", ".join(missing),
+            "duplicate_retrievers": ", ".join(duplicates),
+            "panel_weighting": {"Dense": 1 / 3, "BM25": 1 / 3, "Hybrid": 1 / 3},
+        })
+    return sorted(
+        output,
+        key=lambda row: (
+            row["dataset"], row["chunker"],
+            row["macro_score"] is None,
+            -(row["macro_score"] if row["macro_score"] is not None else -1.0),
+            row["chunking_configuration_id"],
+        ),
+    )
+
+
+def chunking_panel_family_winners(
+    rows: Sequence[Mapping[str, Any]],
+    metric: str = "recall",
+) -> dict[str, dict[str, Any]]:
+    """Return one highest macro-score representative per chunker family."""
+    winners: dict[str, dict[str, Any]] = {}
+    for row in chunking_panel_scores(rows, metric):
+        if not row.get("complete_panel") or row.get("macro_score") is None:
+            continue
+        key = f"{row.get('dataset')}::{row.get('chunker')}"
+        if key not in winners or float(row["macro_score"]) > float(winners[key]["macro_score"]):
+            winners[key] = dict(row)
+    return winners
 
 
 def retrieval_matrix_figure(rows: Sequence[Mapping[str, Any]], metric: str = "recall"):
