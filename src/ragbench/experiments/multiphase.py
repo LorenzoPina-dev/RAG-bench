@@ -173,8 +173,28 @@ def run_benchmark_candidates(
         sampling="seeded", unique=True, dataset_id=benchmark.settings.dataset_id,
         revision=benchmark.settings.revision,
     )
+    configuration_plan = {}
+    for phase in requested:
+        explicitly_selected = list((configuration_ids or {}).get(phase) or [])
+        explicitly_selected_set = set(map(str, explicitly_selected))
+        configuration_plan[phase] = [
+            str(row["configuration_id"])
+            for row in generate_phase_configs(benchmark, phase)
+            if row.get("runnable", True)
+            and (
+                not explicitly_selected_set
+                or str(row.get("configuration_id")) in explicitly_selected_set
+            )
+        ]
+        unknown_selected = explicitly_selected_set - set(configuration_plan[phase])
+        if unknown_selected:
+            raise ValueError(
+                f"Requested {phase} configurations are absent or non-runnable: {sorted(unknown_selected)}"
+            )
+
     metadata = {
         "experiment_name": benchmark.settings.name,
+        "configuration_plan": configuration_plan,
         "dataset_id": benchmark.settings.dataset_id,
         "dataset_revision": benchmark.settings.revision,
         "subset": subset,
