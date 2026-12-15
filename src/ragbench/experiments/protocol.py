@@ -246,10 +246,10 @@ def load_validation_selection(
     if snapshot.get("selection_id") != expected_selection_id:
         raise ValueError("The frozen selection ID does not match its stored artifact provenance.")
 
-    # A signed artifact ID is not sufficient if its source file has been deleted,
-    # its manifest has changed, or it no longer contains the selected config.
-    # Re-open every source experiment and verify the referenced metrics stage.
-    from ragbench.storage.manager import ExperimentStore
+    # A stored artifact ID is not sufficient if its source file has been deleted,
+    # its manifest has changed, or its Parquet content has been altered. Re-open
+    # every source experiment and verify the referenced metrics stage and bytes.
+    from ragbench.storage.manager import ExperimentStore, _hash as artifact_hash
 
     validation_runs = set(map(str, snapshot.get("validation_run_ids") or []))
     expected_source_identity = {
@@ -318,6 +318,17 @@ def load_validation_selection(
                     raise ValueError(
                         f"Cannot read source metrics artifact for {phase}/{configuration_id} from {source_id!r}."
                     ) from exc
+                actual_artifact_id = "sha256:" + artifact_hash({
+                    "phase": phase,
+                    "name": "metrics",
+                    "configuration_id": stage.get("configuration_id"),
+                    "input_artifact_ids": list(stage.get("input_artifact_ids") or []),
+                    "records": records,
+                })
+                if actual_artifact_id != source.get("metrics_artifact_id"):
+                    raise ValueError(
+                        f"Source metrics artifact content hash does not match for {phase}/{configuration_id}."
+                    )
                 if not any(
                     str(record.get("configuration_id")) == str(configuration_id)
                     and record.get("status", "completed") == "completed"
