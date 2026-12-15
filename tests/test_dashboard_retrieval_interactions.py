@@ -378,3 +378,48 @@ def test_chunking_panel_bootstrap_ci_uses_shared_query_cohort():
     winners = chunking_panel_family_winners(rows, "recall")
     assert winners["fixed"]["macro_ci_low"] is not None
     assert winners["fixed"]["macro_ci_high"] is not None
+
+
+
+def test_validation_test_duplicate_query_ids_suppress_bootstrap_intervals(tmp_path):
+    validation = _write_retrieval_store(
+        tmp_path,
+        "validation-duplicates",
+        split_role="comparison",
+        chunker_id="chunk-fixed",
+        recall=0.82,
+        ndcg=0.73,
+        example_ids=("validation-1", "validation-1", "validation-2"),
+    )
+    snapshot = freeze_experiment_selection(
+        tmp_path,
+        "validation-duplicates",
+        selected_configurations={
+            "chunking": "chunk-fixed",
+            "retrieval": ["retrieval-dense", "retrieval-sparse"],
+        },
+        primary_metric="retrieval.sentence_strict.metrics.recall",
+    )
+    _write_retrieval_store(
+        tmp_path,
+        "confirmation-duplicates",
+        split_role="confirmation",
+        chunker_id="chunk-fixed",
+        recall=0.75,
+        ndcg=0.68,
+        example_ids=("test-1", "test-2", "test-3"),
+    )
+    confirmation = ExperimentStore(tmp_path, "confirmation-duplicates", resume=True)
+    confirmation.metadata["validation_experiment_id"] = validation.experiment_id
+    confirmation.metadata["validation_selection_id"] = snapshot["selection_id"]
+    confirmation._save_metadata()
+
+    rows = validation_confirmation_comparison_rows(tmp_path)
+    dense = next(row for row in rows if row["retriever"] == "Dense")
+
+    assert dense["recall_duplicate_query_count"] == 1
+    assert dense["validation_recall_ci_low"] is None
+    assert dense["validation_recall_ci_high"] is None
+    assert dense["delta_recall_ci_low"] is None
+    assert dense["delta_recall_ci_high"] is None
+    assert "Duplicate query IDs" in dense["comparison_note"]
