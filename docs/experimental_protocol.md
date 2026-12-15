@@ -29,8 +29,9 @@ experiment metadata.
 
 Confirmation runs are locked by `ragbench.experiments.protocol`. They require
 a frozen selection snapshot in a completed comparison experiment and may only
-execute the exact selected configuration IDs. Dataset revision and seed must
-match. The test experiment is stored separately and records the validation
+execute the exact selected configuration IDs. Dataset revision, subset and seed must
+match. The selection ID includes the subset identity; legacy snapshots without
+a subset identity are rejected for a new confirmation run. The test experiment is stored separately and records the validation
 experiment and selection ID. For branch-based experiments, the snapshot keeps
 the provenance of every selected phase/configuration artifact, including
 multiple branch artifacts that share a retrieval configuration ID.
