@@ -216,7 +216,7 @@ def assert_split_role_allowed(
         raise ValueError("Frozen selection dataset_id does not match this run.")
     if dataset_revision and snapshot.get("dataset_revision") != dataset_revision:
         raise ValueError("Frozen selection dataset_revision does not match this run.")
-    if dataset_subset and snapshot.get("dataset_subset") and snapshot.get("dataset_subset") != dataset_subset:
+    if dataset_subset and snapshot.get("dataset_subset") != dataset_subset:
         raise ValueError("Frozen selection dataset subset does not match this run.")
     if seed is not None and int(snapshot.get("seed", -1)) != int(seed):
         raise ValueError("Frozen selection seed does not match this run.")
