@@ -310,7 +310,7 @@ def test_independent_validation_test_delta_bootstrap_is_reproducible():
     )
     assert ci_a == ci_b
     assert ci_a[0] is not None and ci_a[1] is not None
-    assert ci_a[0] <= pytest.approx(0.1) if False else True
+    assert ci_a[0] <= 0.1 <= ci_a[1]
 
 
 def test_validation_test_overlap_suppresses_independent_delta_interval(tmp_path):
@@ -353,3 +353,28 @@ def test_validation_test_overlap_suppresses_independent_delta_interval(tmp_path)
     assert dense["delta_recall_ci_low"] is None
     assert dense["delta_recall_ci_high"] is None
     assert "overlap" in dense["comparison_note"]
+
+
+
+def test_chunking_panel_bootstrap_ci_uses_shared_query_cohort():
+    rows = []
+    for retriever, retrieval_id, values in (
+        ("Dense", "dense-fixed", {"q1": 0.8, "q2": 0.7, "q3": 0.9, "q4": 0.85}),
+        ("BM25", "bm25-fixed", {"q1": 0.6, "q2": 0.7, "q3": 0.65, "q4": 0.75}),
+        ("Hybrid", "hybrid-fixed", {"q1": 0.75, "q2": 0.8, "q3": 0.7, "q4": 0.9}),
+    ):
+        rows.append(_panel_row("fixed", "fixed-one", retriever, retrieval_id, values))
+
+    result = chunking_panel_scores(rows, "recall")[0]
+
+    assert result["complete_panel"] is True
+    assert result["common_query_count"] == 4
+    assert result["macro_ci_low"] is not None
+    assert result["macro_ci_high"] is not None
+    assert result["macro_ci_low"] <= result["macro_score"] <= result["macro_ci_high"]
+    assert result["dense_ci_low"] is not None
+    assert result["bm25_ci_low"] is not None
+    assert result["hybrid_ci_low"] is not None
+    winners = chunking_panel_family_winners(rows, "recall")
+    assert winners["fixed"]["macro_ci_low"] is not None
+    assert winners["fixed"]["macro_ci_high"] is not None
