@@ -2046,7 +2046,19 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     ], className="bench-two-column"),
                 ]),
                 dcc.Tab(label="Validation Lab", value="metrics", children=[
-                    html.P("I risultati di questa sezione provengono dagli artefatti persistiti nello split comparison / validation."),
+                    html.Div([
+                        html.Span("SPLIT · VALIDATION", className="bench-filter-chip"),
+                        html.Span("3 retriever baseline", className="bench-filter-chip"),
+                        html.Span("4 famiglie chunking", className="bench-filter-chip"),
+                        html.Span("Top-10 · candidate pool 20", className="bench-filter-chip"),
+                        html.Span(
+                            "Metriche calcolate solo sugli artefatti disponibili",
+                            className="bench-filter-meta",
+                        ),
+                    ], className="bench-filter-row"),
+                    html.Div([
+                        html.Span("I risultati provengono dagli artefatti persistiti nello split comparison / validation."),
+                    ], className="bench-callout"),
                     html.Div([
                         html.H3("Freeze validation selection"),
                         html.P("Seleziona esplicitamente le configurazioni candidate da congelare. Il test consumerà esattamente questo insieme senza ri-selezionare in base ai risultati test."),
@@ -2183,40 +2195,45 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             style_table={"overflowX": "auto"},
                         ),
                     ], className="bench-panel"),
-                    html.H3("Chunking · qualità e ranking"),
-                    dcc.Graph(id="chunking-rank-graph", style={"height": "500px"}),
                     html.Div([
-                        dcc.Graph(id="chunking-fragmentation-graph", style={"height": "430px"}),
-                        dcc.Graph(id="chunking-preservation-graph", style={"height": "430px"}),
-                        dcc.Graph(id="chunking-boundary-graph", style={"height": "430px"}),
-                        dcc.Graph(id="chunking-runtime-graph", style={"height": "430px"}),
-                        dcc.Graph(id="chunking-structure-graph", style={"height": "430px"}),
-                        dcc.Graph(id="chunking-redundancy-graph", style={"height": "430px"}),
-                    ], style={
-                        "display": "grid",
-                        "gridTemplateColumns": "repeat(auto-fit,minmax(420px,1fr))",
-                        "gap": "12px",
-                    }),
-                    html.H4("Dettaglio idoneità e metriche per configurazione"),
-                    dash_table.DataTable(
-                        id="chunking-config-table",
-                        columns=[
-                            {"name": label, "id": key} for label, key in [
-                                ("Configurazione", "configurazione"), ("Stato", "stato"),
-                                ("Idonea downstream", "idonea"), ("Task", "task"),
-                                ("Chunk totali", "chunk_totali"), ("Min chunk/task", "min_chunk_per_task"),
-                                ("Soglia", "soglia"), ("Task sotto soglia", "task_sotto_soglia"),
-                                ("Esempi task", "task_esempio"), ("Gold integrity single", "gold_integrity_single"),
-                                ("Gold fragmentation", "gold_fragmentation"), ("Tempo (s)", "tempo_s"),
-                                ("Motivo esclusione", "motivo"),
-                            ]
-                        ],
-                        data=[], page_size=15, sort_action="native", filter_action="native",
-                        style_table={"overflowX": "auto"},
-                    ),
-                    html.H3("Metrica primaria delle altre fasi"),
+                        html.Div([
+                            html.H3("Chunking · qualità e ranking"),
+                            html.P("Indicatori di struttura e integrità calcolati sui chunk effettivamente prodotti."),
+                        ], className="bench-panel-header"),
+                        dcc.Graph(id="chunking-rank-graph", style={"height": "440px"}),
+                    ], className="bench-panel"),
                     html.Div([
-                        html.Label("Fase"),
+                        dcc.Graph(id="chunking-fragmentation-graph", style={"height": "390px"}),
+                        dcc.Graph(id="chunking-preservation-graph", style={"height": "390px"}),
+                        dcc.Graph(id="chunking-boundary-graph", style={"height": "390px"}),
+                        dcc.Graph(id="chunking-runtime-graph", style={"height": "390px"}),
+                        dcc.Graph(id="chunking-structure-graph", style={"height": "390px"}),
+                        dcc.Graph(id="chunking-redundancy-graph", style={"height": "390px"}),
+                    ], className="bench-three-column"),
+                    html.Div([
+                        html.H4("Idoneità e metriche per configurazione"),
+                        dash_table.DataTable(
+                            id="chunking-config-table",
+                            columns=[
+                                {"name": label, "id": key} for label, key in [
+                                    ("Configurazione", "configurazione"), ("Stato", "stato"),
+                                    ("Idonea downstream", "idonea"), ("Task", "task"),
+                                    ("Chunk totali", "chunk_totali"), ("Min chunk/task", "min_chunk_per_task"),
+                                    ("Soglia", "soglia"), ("Task sotto soglia", "task_sotto_soglia"),
+                                    ("Esempi task", "task_esempio"), ("Gold integrity single", "gold_integrity_single"),
+                                    ("Gold fragmentation", "gold_fragmentation"), ("Tempo (s)", "tempo_s"),
+                                    ("Motivo esclusione", "motivo"),
+                                ]
+                            ],
+                            data=[], page_size=15, sort_action="native", filter_action="native",
+                            style_table={"overflowX": "auto"},
+                        ),
+                    ], className="bench-panel"),
+                    html.Div([
+                        html.Div([
+                            html.H3("Metriche delle altre fasi"),
+                            html.P("Seleziona una fase per visualizzare la metrica primaria disponibile."),
+                        ], className="bench-panel-header"),
                         dcc.Dropdown(
                             id="phase-analytics",
                             options=[
@@ -2225,8 +2242,8 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             ],
                             value="retrieval", clearable=False,
                         ),
-                    ], style={"maxWidth": "360px", "margin": "12px 0"}),
-                    dcc.Graph(id="phase-primary-graph", style={"height": "480px"}),
+                        dcc.Graph(id="phase-primary-graph", style={"height": "430px"}),
+                    ], className="bench-panel"),
                 ]),
                 dcc.Tab(label="Test Results", value="test-results", children=[
                     html.Div(id="test-results-summary", className="bench-inline-summary"),
