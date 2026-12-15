@@ -94,21 +94,57 @@ def freeze_experiment_selection(
         raise ValueError("A validation selection is already frozen; create a new experiment version to change it.")
 
     selected = _normalise_selection(selected_configurations)
+
+    # In staged validation, downstream phases may live in child branches.
+    # Inspect the experiment family so a winner stored in a branch remains
+    # selectable without copying or recomputing its Parquet artifacts.
+    family: dict[str, Any] = {validation_experiment_id: store}
+    pending = list(metadata.get("branch_experiments") or [])
+    while pending:
+        branch_id = str(pending.pop())
+        if branch_id in family:
+            continue
+        if not branch_id or Path(branch_id).name != branch_id:
+            raise ValueError("Invalid validation branch reference in experiment metadata.")
+        branch_store = ExperimentStore(output_root, branch_id, resume=True)
+        branch_metadata = branch_store.metadata
+        if (
+            branch_metadata.get("split_role") != "comparison"
+            or branch_metadata.get("dataset_id") != metadata.get("dataset_id")
+            or branch_metadata.get("dataset_revision") != metadata.get("dataset_revision")
+            or int(branch_metadata.get("seed", -1)) != int(metadata.get("seed", 0))
+        ):
+            raise ValueError(f"Validation branch {branch_id!r} has a different dataset or protocol identity.")
+        family[branch_id] = branch_store
+        pending.extend(branch_metadata.get("branch_experiments") or [])
+
+    configuration_provenance: dict[str, dict[str, dict[str, str]]] = {}
+    contributing_run_ids = set(map(str, validation_run_ids or [validation_experiment_id]))
     for phase, configuration_ids in selected.items():
-        stage = (metadata.get("stages") or {}).get(f"{phase}/metrics")
-        if not isinstance(stage, Mapping) or stage.get("status") != "completed":
-            raise ValueError(f"Completed validation metrics are missing for phase {phase!r}.")
-        records = store.read_parquet(phase, "metrics")
-        available = {
-            str(row.get("configuration_id"))
-            for row in records
-            if row.get("configuration_id") and row.get("status", "completed") == "completed"
-        }
-        missing = set(configuration_ids) - available
+        provenance: dict[str, dict[str, str]] = {}
+        for source_id, source_store in family.items():
+            stage = (source_store.metadata.get("stages") or {}).get(f"{phase}/metrics")
+            if not isinstance(stage, Mapping) or stage.get("status") != "completed":
+                continue
+            records = source_store.read_parquet(phase, "metrics")
+            available = {
+                str(row.get("configuration_id"))
+                for row in records
+                if row.get("configuration_id") and row.get("status", "completed") == "completed"
+            }
+            for configuration_id in configuration_ids:
+                if configuration_id in available:
+                    provenance[configuration_id] = {
+                        "experiment_id": source_id,
+                        "metrics_artifact_id": str(stage.get("artifact_id") or ""),
+                    }
+                    contributing_run_ids.add(source_id)
+        missing = set(configuration_ids) - set(provenance)
         if missing:
             raise ValueError(
-                f"Selected {phase} configurations are not present in validation metrics: {sorted(missing)}"
+                f"Selected {phase} configurations are not present in completed validation artifacts: {sorted(missing)}"
             )
+        configuration_provenance[phase] = provenance
 
     snapshot = freeze_validation_selection(
         experiment_id=validation_experiment_id,
@@ -117,8 +153,9 @@ def freeze_experiment_selection(
         seed=int(metadata.get("seed", 0)),
         selected_configurations=selected,
         primary_metric=primary_metric,
-        validation_run_ids=list(validation_run_ids or [validation_experiment_id]),
+        validation_run_ids=sorted(contributing_run_ids),
     )
+    snapshot["configuration_provenance"] = configuration_provenance
     store.metadata["validation_selection"] = snapshot
     store._save_metadata()
     return deepcopy(snapshot)
