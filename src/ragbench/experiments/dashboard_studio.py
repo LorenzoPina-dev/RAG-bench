@@ -2362,12 +2362,12 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             html.Div([
                                 html.Span("NODO / CONFIGURAZIONE", className="bench-panel-tag"),
                                 html.H4("Metadati del nodo"),
-                                html.Pre(id="pipeline-node-detail", className="bench-code-panel"),
+                                html.Div(id="pipeline-node-detail", className="bench-query-detail"),
                             ], className="bench-panel"),
                             html.Div([
                                 html.Span("TASK / ARTEFATTI COLLEGATI", className="bench-panel-tag"),
                                 html.H4("Dettaglio task"),
-                                html.Pre(id="pipeline-task-detail", className="bench-code-panel"),
+                                html.Div(id="pipeline-task-detail", className="bench-query-detail"),
                             ], className="bench-panel"),
                         ], className="bench-two-column"),
                     ], className="bench-panel"),
@@ -3682,21 +3682,86 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     def show_dag_node(active_cell, rows, active):
         if not active_cell or not rows or not active:
             message = "Seleziona un nodo nella tabella DAG / Lineage per ispezionare input, output e dipendenze."
-            return message, [], message
+            return message, [], html.Div(message, className="bench-empty-state")
         index = int(active_cell.get("row", -1))
         if not 0 <= index < len(rows):
             message = "Nodo non disponibile."
-            return message, [], message
+            return message, [], html.Div(message, className="bench-empty-state")
         node = rows[index]
         tasks = load_node_task_records(root, active["experiment_id"], str(node["node_id"]))
         detail = json.dumps(node, ensure_ascii=False, indent=2, default=str)
+        timestamps = node.get("timestamps") or {}
+        status = str(node.get("status") or "unknown")
+        key_values = [
+            ("Fase", node.get("phase")),
+            ("Configurazione", node.get("configuration_id")),
+            ("Branch", node.get("branch") or node.get("experiment")),
+            ("Stato", status.replace("_", " ").title()),
+            ("Avvio", timestamps.get("started_at")),
+            ("Completamento", timestamps.get("completed_at")),
+        ]
+        node_detail = html.Div([
+            html.Div([
+                html.Div([
+                    html.Div("CONFIGURAZIONE", className="bench-node-title"),
+                    html.Div(
+                        str(node.get("configuration_id") or node.get("node_id")),
+                        className="bench-node-id",
+                    ),
+                    html.Span(
+                        status.replace("_", " ").title(),
+                        className=f"bench-status-pill {status}",
+                    ),
+                ], className=f"bench-node-card {'is-running' if status == 'running' else 'is-failed' if status in {'failed', 'skipped'} else ''}"),
+                html.Div([
+                    html.Div([
+                        html.Div(label, className="bench-resource-label"),
+                        html.Div(str(value) if value not in (None, "") else "—", className="bench-resource-value"),
+                    ], className="bench-resource-card")
+                    for label, value in key_values
+                ], className="bench-three-column"),
+            ], className="bench-two-column"),
+            html.Div([
+                html.Div([
+                    html.H4("Dipendenze upstream"),
+                    html.Pre(
+                        json.dumps(node.get("parent_node_ids") or [], ensure_ascii=False, indent=2),
+                        className="bench-code-inline",
+                    ),
+                ], className="bench-resource-card"),
+                html.Div([
+                    html.H4("Artefatti di input"),
+                    html.Pre(
+                        json.dumps(node.get("input_artifact_ids") or [], ensure_ascii=False, indent=2),
+                        className="bench-code-inline",
+                    ),
+                ], className="bench-resource-card"),
+                html.Div([
+                    html.H4("Artefatti di output"),
+                    html.Pre(
+                        json.dumps(node.get("output_artifact_ids") or [], ensure_ascii=False, indent=2),
+                        className="bench-code-inline",
+                    ),
+                ], className="bench-resource-card"),
+            ], className="bench-three-column"),
+            html.Div([
+                html.Strong("Motivo / errore"),
+                html.P(
+                    str(node.get("failure_reason") or node.get("skip_reason") or "Nessun errore registrato."),
+                ),
+            ], className="bench-callout-danger" if status in {"failed", "skipped"} else "bench-callout"),
+            html.P(
+                f"{len(tasks)} task leggibili dagli artefatti metriche collegati.",
+                className="bench-panel-subtitle",
+            ),
+        ], className="bench-query-detail")
         return (
             detail,
             [
                 {key: value for key, value in task.items() if key != "_record"}
                 for task in tasks
             ],
-            detail,
+            node_detail,
         )
 
     @app.callback(
@@ -3713,11 +3778,12 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             not task_cell or not task_rows or not node_cell or not node_rows or not active
         ):
             message = "Seleziona un task per visualizzare le metriche e gli artefatti collegati."
-            return message, message
+            return message, html.Div(message, className="bench-empty-state")
         task_index = int(task_cell.get("row", -1))
         node_index = int(node_cell.get("row", -1))
         if not 0 <= task_index < len(task_rows) or not 0 <= node_index < len(node_rows):
-            return "Task o nodo non disponibile.", "Task o nodo non disponibile."
+            message = "Task o nodo non disponibile."
+            return message, html.Div(message, className="bench-empty-state")
         node_id = str(node_rows[node_index]["node_id"])
         tasks = load_node_task_records(root, active["experiment_id"], node_id)
         selected_id = task_rows[task_index].get("task_id")
@@ -3725,11 +3791,44 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             (task for task in tasks if task.get("task_id") == selected_id),
             None,
         )
-        detail = json.dumps(
-            selected.get("_record") if selected else {},
-            ensure_ascii=False, indent=2, default=str,
-        )
-        return detail, detail
+        record = selected.get("_record") if selected else {}
+        detail = json.dumps(record or {}, ensure_ascii=False, indent=2, default=str)
+        metrics = (record or {}).get("metrics") or {}
+        artifacts = (record or {}).get("task_artifacts") or {}
+        task_detail = html.Div([
+            html.Div([
+                html.Div([
+                    html.Div("TASK ID", className="bench-resource-label"),
+                    html.Div(str(selected.get("task_id") or selected_id), className="bench-resource-value"),
+                ], className="bench-resource-card"),
+                html.Div([
+                    html.Div("STATO", className="bench-resource-label"),
+                    html.Div(str(selected.get("status") or "unknown").title(), className="bench-resource-value"),
+                ], className="bench-resource-card"),
+                html.Div([
+                    html.Div("TEMPO ESECUZIONE", className="bench-resource-label"),
+                    html.Div(
+                        f"{selected.get('execution_time_s')} s" if selected.get("execution_time_s") is not None else "—",
+                        className="bench-resource-value",
+                    ),
+                ], className="bench-resource-card"),
+            ], className="bench-three-column"),
+            html.Div([
+                html.H4("Metriche del task"),
+                html.Pre(
+                    json.dumps(metrics, ensure_ascii=False, indent=2, default=str),
+                    className="bench-code-panel",
+                ),
+            ], className="bench-panel"),
+            html.Div([
+                html.H4("Artefatti collegati"),
+                html.Pre(
+                    json.dumps(artifacts, ensure_ascii=False, indent=2, default=str),
+                    className="bench-code-panel",
+                ),
+            ], className="bench-panel"),
+        ], className="bench-query-detail")
+        return detail, task_detail
 
     return app
 
