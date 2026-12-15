@@ -1,13 +1,37 @@
 """Experimental protocol guards and immutable validation selections.
 
-The comparison split is the only split that may be used for tuning.  A
-confirmation run must reference a frozen selection snapshot in the same store.
+A confirmation/test run must reference a frozen selection stored with the
+validation experiment. The final run is stored separately so validation and
+confirmation never share mutable run metadata or overwrite each other's split.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from copy import deepcopy
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+
+def _normalise_selection(
+    selected_configurations: Mapping[str, str | Sequence[str]],
+) -> dict[str, list[str]]:
+    if not selected_configurations:
+        raise ValueError("At least one selected configuration is required")
+    normalised: dict[str, list[str]] = {}
+    for phase, values in selected_configurations.items():
+        if isinstance(values, str):
+            ids = [values]
+        elif isinstance(values, Sequence):
+            ids = [str(value) for value in values]
+        else:
+            raise ValueError(f"Selected configuration IDs for {phase!r} must be a string or sequence")
+        ids = sorted(set(value.strip() for value in ids if value and str(value).strip()))
+        if not str(phase).strip() or not ids:
+            raise ValueError("Selected phase and configuration IDs must be non-empty")
+        normalised[str(phase)] = ids
+    return dict(sorted(normalised.items()))
 
 
 def freeze_validation_selection(
@@ -16,21 +40,21 @@ def freeze_validation_selection(
     dataset_id: str,
     dataset_revision: str,
     seed: int,
-    selected_configurations: Mapping[str, str],
+    selected_configurations: Mapping[str, str | Sequence[str]],
     primary_metric: str,
-    validation_run_ids: list[str] | tuple[str, ...],
+    validation_run_ids: Sequence[str],
 ) -> dict[str, Any]:
-    """Build a deterministic, immutable-by-contract selection snapshot."""
+    """Build a reproducible snapshot of selected validation configurations."""
     if not experiment_id or not dataset_id or not dataset_revision:
         raise ValueError("experiment and dataset identity are required")
-    if not selected_configurations:
-        raise ValueError("At least one selected configuration is required")
-    if any(not phase or not config_id for phase, config_id in selected_configurations.items()):
-        raise ValueError("Selected phase and configuration IDs must be non-empty")
-    if not primary_metric:
+    if not primary_metric or not primary_metric.strip():
         raise ValueError("primary_metric is required")
     if not validation_run_ids:
         raise ValueError("At least one validation run must support the selection")
+    selected = _normalise_selection(selected_configurations)
+    run_ids = sorted(set(str(value).strip() for value in validation_run_ids if str(value).strip()))
+    if not run_ids:
+        raise ValueError("At least one non-empty validation run ID is required")
     payload = {
         "schema_version": 1,
         "status": "frozen",
@@ -38,13 +62,92 @@ def freeze_validation_selection(
         "dataset_id": dataset_id,
         "dataset_revision": dataset_revision,
         "seed": int(seed),
-        "selected_configurations": dict(sorted(selected_configurations.items())),
-        "primary_metric": primary_metric,
-        "validation_run_ids": sorted(set(map(str, validation_run_ids))),
+        "selected_configurations": selected,
+        "primary_metric": primary_metric.strip(),
+        "validation_run_ids": run_ids,
         "frozen_at": datetime.now(timezone.utc).isoformat(),
     }
-    # Deep copy ensures callers cannot mutate nested values through aliases.
+    identity = {key: value for key, value in payload.items() if key != "frozen_at"}
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    payload["selection_id"] = "selection-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
     return deepcopy(payload)
+
+
+def freeze_experiment_selection(
+    output_root: str | Path,
+    validation_experiment_id: str,
+    *,
+    selected_configurations: Mapping[str, str | Sequence[str]],
+    primary_metric: str,
+    validation_run_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Validate and persist an immutable selection in a completed validation store."""
+    from ragbench.storage.manager import ExperimentStore
+
+    store = ExperimentStore(output_root, validation_experiment_id, resume=True)
+    metadata = store.metadata
+    if metadata.get("split_role") != "comparison":
+        raise ValueError("A selection can only be frozen from a comparison/validation experiment.")
+    if metadata.get("status") not in {"completed", "completed_with_warnings"}:
+        raise ValueError("The validation experiment must be completed before freezing a selection.")
+    if metadata.get("validation_selection"):
+        raise ValueError("A validation selection is already frozen; create a new experiment version to change it.")
+
+    selected = _normalise_selection(selected_configurations)
+    for phase, configuration_ids in selected.items():
+        stage = (metadata.get("stages") or {}).get(f"{phase}/metrics")
+        if not isinstance(stage, Mapping) or stage.get("status") != "completed":
+            raise ValueError(f"Completed validation metrics are missing for phase {phase!r}.")
+        records = store.read_parquet(phase, "metrics")
+        available = {
+            str(row.get("configuration_id"))
+            for row in records
+            if row.get("configuration_id") and row.get("status", "completed") == "completed"
+        }
+        missing = set(configuration_ids) - available
+        if missing:
+            raise ValueError(
+                f"Selected {phase} configurations are not present in validation metrics: {sorted(missing)}"
+            )
+
+    snapshot = freeze_validation_selection(
+        experiment_id=validation_experiment_id,
+        dataset_id=str(metadata.get("dataset_id") or ""),
+        dataset_revision=str(metadata.get("dataset_revision") or ""),
+        seed=int(metadata.get("seed", 0)),
+        selected_configurations=selected,
+        primary_metric=primary_metric,
+        validation_run_ids=list(validation_run_ids or [validation_experiment_id]),
+    )
+    store.metadata["validation_selection"] = snapshot
+    store._save_metadata()
+    return deepcopy(snapshot)
+
+
+def load_validation_selection(
+    output_root: str | Path,
+    validation_experiment_id: str,
+) -> dict[str, Any]:
+    """Read the frozen selection snapshot from its source validation experiment."""
+    if not validation_experiment_id or Path(validation_experiment_id).name != validation_experiment_id:
+        raise ValueError("A valid validation_experiment_id is required.")
+    metadata_path = Path(output_root) / validation_experiment_id / "metadata.json"
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError(
+            f"Cannot load validation experiment metadata for {validation_experiment_id!r}."
+        ) from exc
+    snapshot = metadata.get("validation_selection")
+    if (
+        metadata.get("experiment_id") != validation_experiment_id
+        or metadata.get("split_role") != "comparison"
+        or not isinstance(snapshot, dict)
+        or snapshot.get("status") != "frozen"
+        or snapshot.get("experiment_id") != validation_experiment_id
+    ):
+        raise ValueError("The referenced validation experiment has no valid frozen selection.")
+    return deepcopy(snapshot)
 
 
 def assert_split_role_allowed(
@@ -52,7 +155,7 @@ def assert_split_role_allowed(
     split_role: str,
     split_roles: Mapping[str, str],
     selection_snapshot: Mapping[str, Any] | None,
-    selected_configuration_ids: Mapping[str, list[str] | tuple[str, ...]] | None = None,
+    selected_configuration_ids: Mapping[str, Sequence[str]] | None = None,
     dataset_id: str | None = None,
     dataset_revision: str | None = None,
     seed: int | None = None,
@@ -83,8 +186,9 @@ def assert_split_role_allowed(
             "empty selectors cannot expand to the full search space."
         )
     for phase, ids in requested.items():
-        allowed = str(frozen.get(phase, ""))
-        if not ids or any(str(config_id) != allowed for config_id in ids):
+        expected = sorted(set(map(str, frozen.get(phase) or [])))
+        actual = sorted(set(map(str, ids or [])))
+        if not expected or actual != expected:
             raise ValueError(
                 f"Confirmation/test cannot change {phase} configuration; "
                 "create a new experiment version and freeze a new validation selection."
