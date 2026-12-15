@@ -101,6 +101,14 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
     ):
         assert component_id in components
 
+    frozen_loader_callback = next(
+        callback
+        for callback in app.callback_map.values()
+        if any(item["id"] == "load-frozen-selection" for item in callback["inputs"])
+    )
+    frozen_loader_state_ids = {item["id"] for item in frozen_loader_callback["state"]}
+    assert {"selection-experiment-id", "dataset"}.issubset(frozen_loader_state_ids)
+
     launch_callback = next(
         callback
         for callback in app.callback_map.values()
