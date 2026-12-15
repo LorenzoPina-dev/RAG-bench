@@ -2549,6 +2549,9 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         *[Input(button_id, "n_clicks") for _, button_id, _ in navigation],
         Input("overview-open-lineage", "n_clicks"),
         Input("overview-open-runs", "n_clicks"),
+        Input("test-open-validation", "n_clicks"),
+        Input("pipeline-open-lineage", "n_clicks"),
+        Input("artifact-open-lineage", "n_clicks"),
         prevent_initial_call=True,
     )
     def navigate_workspace(*_clicks):
@@ -2558,6 +2561,9 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         shortcut_pages = {
             "overview-open-lineage": "lineage",
             "overview-open-runs": "progress",
+            "test-open-validation": "metrics",
+            "pipeline-open-lineage": "lineage",
+            "artifact-open-lineage": "lineage",
         }
         selected_page = shortcut_pages.get(triggered) or next(
             (page for _, button_id, page in navigation if button_id == triggered),
@@ -3263,11 +3269,45 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("artifact-catalog-table", "data"),
         Input("poll", "n_intervals"),
         Input("active-experiment", "data"),
+        Input("artifact-search", "value"),
     )
-    def refresh_artifact_catalog(_tick, active):
+    def refresh_artifact_catalog(_tick, active, search):
         if not active:
             return []
-        return artifact_catalog_rows(root, str(active.get("experiment_id") or ""))
+        rows = artifact_catalog_rows(root, str(active.get("experiment_id") or ""))
+        query = str(search or "").strip().casefold()
+        if not query:
+            return rows
+        return [
+            row for row in rows
+            if query in " ".join(
+                str(row.get(key) or "")
+                for key in ("experiment_id", "phase", "artifact", "artifact_id", "configuration_id", "format")
+            ).casefold()
+        ]
+
+    @app.callback(
+        Output("artifact-detail-summary", "children"),
+        Output("artifact-detail", "children"),
+        Input("artifact-catalog-table", "active_cell"),
+        State("artifact-catalog-table", "data"),
+    )
+    def show_artifact_detail(active_cell, rows):
+        if not active_cell or not rows:
+            return (
+                "Seleziona un artefatto per visualizzare i metadati del manifest.",
+                "Nessun artefatto selezionato.",
+            )
+        index = int(active_cell.get("row", -1))
+        if not 0 <= index < len(rows):
+            return "Artefatto non disponibile.", "Riga selezionata non presente nel catalogo."
+        row = rows[index]
+        detail = json.dumps(row, ensure_ascii=False, indent=2, default=str)
+        return (
+            f"{row.get('artifact_id') or row.get('artifact')}  ·  "
+            f"{row.get('phase')}  ·  {row.get('status')}",
+            detail,
+        )
 
     @app.callback(
         Output("freeze-selection-result", "children"),
