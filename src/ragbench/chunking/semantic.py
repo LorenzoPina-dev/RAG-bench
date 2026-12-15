@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any
 import time
@@ -15,6 +16,11 @@ from .base import ContentSentenceSplitter, split_with_token_limit
 from .tokenizer import count_tokens, split_sentences
 
 _EMBED_MODEL = None
+# Bounded process-local cache shared by semantic chunker configurations.
+# The threshold is intentionally absent from the key: it changes only grouping,
+# not the sentence-context vectors. Buffer size is reflected in context text.
+_SENTENCE_EMBEDDING_CACHE: OrderedDict[tuple[int, str], tuple[float, ...]] = OrderedDict()
+_SENTENCE_EMBEDDING_CACHE_MAXSIZE = 8192
 
 
 def get_default_embed_model():
@@ -67,18 +73,42 @@ class SemanticChunker:
             )
             for index in range(len(sentences))
         ]
-        embeddings = []
-        embedding_started = time.perf_counter()
-        try:
-            embeddings = self.embed_model.get_text_embedding_batch(contexts)
-        finally:
-            self.embedding_inference_time_s += time.perf_counter() - embedding_started
-            self.embedding_batch_calls += 1
-        self.embeddings_created += len(embeddings)
-        if len(embeddings) != len(sentences):
-            raise ValueError(
-                "Embedding model returned an unexpected number of vectors."
-            )
+        cache = _SENTENCE_EMBEDDING_CACHE
+        model_key = id(self.embed_model)
+        embeddings_by_context: dict[str, tuple[float, ...]] = {}
+        missing: list[str] = []
+        for context in contexts:
+            key = (model_key, context)
+            cached = cache.get(key)
+            if cached is None:
+                if context not in embeddings_by_context and context not in missing:
+                    missing.append(context)
+            else:
+                cache.move_to_end(key)
+                embeddings_by_context[context] = cached
+
+        if missing:
+            embedding_started = time.perf_counter()
+            try:
+                computed = self.embed_model.get_text_embedding_batch(missing)
+            finally:
+                self.embedding_inference_time_s += time.perf_counter() - embedding_started
+                self.embedding_batch_calls += 1
+            if len(computed) != len(missing):
+                raise ValueError(
+                    "Embedding model returned an unexpected number of vectors."
+                )
+            self.embeddings_created += len(computed)
+            for context, vector in zip(missing, computed):
+                frozen = tuple(float(value) for value in vector)
+                key = (model_key, context)
+                cache[key] = frozen
+                cache.move_to_end(key)
+                embeddings_by_context[context] = frozen
+            while len(cache) > _SENTENCE_EMBEDDING_CACHE_MAXSIZE:
+                cache.popitem(last=False)
+
+        embeddings = [embeddings_by_context[context] for context in contexts]
         groups: list[list[int]] = [[0]]
         for index in range(len(sentences) - 1):
             if (

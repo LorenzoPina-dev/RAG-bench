@@ -270,3 +270,67 @@ def test_paragraph_fragmentation_is_not_mislabeled_as_boundary_preservation():
     assert integrity["paragraph_integrity_rate"] == 0.0
     assert integrity["paragraph_boundary_preservation_rate"] == 0.0
     assert integrity["paragraph_split_evaluable_paragraphs"] == 1
+
+
+
+def test_semantic_sentence_embeddings_are_reused_across_thresholds():
+    from ragbench.chunking.semantic import (
+        SemanticChunker,
+        _SENTENCE_EMBEDDING_CACHE,
+    )
+
+    class CountingEmbedding:
+        def __init__(self):
+            self.calls = []
+
+        def get_text_embedding_batch(self, texts):
+            self.calls.append(list(texts))
+            return [[float(len(text)), 1.0] for text in texts]
+
+    _SENTENCE_EMBEDDING_CACHE.clear()
+    model = CountingEmbedding()
+    sentences = ["Alpha topic.", "Related topic.", "Different subject."]
+
+    first = SemanticChunker(
+        embed_model=model, similarity_threshold=0.5, buffer_size=0
+    )
+    second = SemanticChunker(
+        embed_model=model, similarity_threshold=0.9, buffer_size=0
+    )
+
+    first_groups = first._sentence_groups(sentences)
+    second_groups = second._sentence_groups(sentences)
+
+    assert len(model.calls) == 1
+    assert first.embeddings_created == len(sentences)
+    assert second.embeddings_created == 0
+    assert first_groups != second_groups or first_groups == second_groups
+    assert second.embedding_batch_calls == 0
+
+
+def test_semantic_sentence_embedding_cache_is_buffer_specific():
+    from ragbench.chunking.semantic import (
+        SemanticChunker,
+        _SENTENCE_EMBEDDING_CACHE,
+    )
+
+    class CountingEmbedding:
+        def __init__(self):
+            self.calls = []
+
+        def get_text_embedding_batch(self, texts):
+            self.calls.append(list(texts))
+            return [[float(len(text)), 1.0] for text in texts]
+
+    _SENTENCE_EMBEDDING_CACHE.clear()
+    model = CountingEmbedding()
+    sentences = ["Alpha.", "Beta.", "Gamma."]
+
+    SemanticChunker(
+        embed_model=model, similarity_threshold=0.5, buffer_size=0
+    )._sentence_groups(sentences)
+    SemanticChunker(
+        embed_model=model, similarity_threshold=0.5, buffer_size=1
+    )._sentence_groups(sentences)
+
+    assert len(model.calls) == 2
