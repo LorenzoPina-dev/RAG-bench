@@ -350,7 +350,7 @@ def test_validation_test_overlap_suppresses_independent_delta_interval(tmp_path)
     rows = validation_confirmation_comparison_rows(tmp_path)
     dense = next(row for row in rows if row["retriever"] == "Dense")
     assert dense["recall_cohort_overlap_count"] == 1
-    assert dense["delta_recall"] == pytest.approx(-0.07)
+    assert dense["delta_recall"] is None
     assert dense["delta_recall_ci_low"] is None
     assert dense["delta_recall_ci_high"] is None
     assert "overlap" in dense["comparison_note"]
@@ -419,8 +419,10 @@ def test_validation_test_duplicate_query_ids_suppress_bootstrap_intervals(tmp_pa
     dense = next(row for row in rows if row["retriever"] == "Dense")
 
     assert dense["recall_duplicate_query_count"] == 1
+    assert dense["validation_recall"] is None
     assert dense["validation_recall_ci_low"] is None
     assert dense["validation_recall_ci_high"] is None
+    assert dense["delta_recall"] is None
     assert dense["delta_recall_ci_low"] is None
     assert dense["delta_recall_ci_high"] is None
     assert "Duplicate query IDs" in dense["comparison_note"]
