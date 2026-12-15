@@ -315,6 +315,7 @@ def _worker(args: dict[str, Any]) -> None:
             configuration_ids=args["configuration_ids"], config_dir=args["config_dir"],
             output_root=args["output_root"], experiment_id=experiment_id,
             esegui_ragas=not args["disable_ragas"],
+            selection_experiment_id=args.get("selection_experiment_id"),
         )
     except Exception as exc:
         with _LOCK:
@@ -546,6 +547,11 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         html.Div([html.Label("Task (0 = tutti)"), dcc.Input(
                             id="samples", type="number", min=0, value=20)]),
                     ], style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(180px,1fr))", "gap": "12px"}),
+                    html.Div([
+                        html.Label("Validation selection source (obbligatorio per Test)"),
+                        dcc.Input(id="selection-experiment-id", type="text", placeholder="ID dell'esperimento validation congelato", value="", className="bench-text-input"),
+                        html.P("Le run Test vengono create in un nuovo experiment store e consumano lo snapshot dell'esperimento validation indicato."),
+                    ], className="bench-input-panel"),
                     html.H3("Fasi"),
                     dcc.Checklist(id="phases", options=phase_options,
                         value=list(config.default_phases), inline=True),
@@ -584,10 +590,15 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         "gridTemplateColumns": "repeat(auto-fit,minmax(320px,1fr))",
                         "gap": "14px",
                     }),
-                    html.P(
-                        f"Embedding: configurazione unica e fissa ({embed_model}); "
-                        "viene aggiunta automaticamente quando Retrieval richiede vettori."
-                    ),
+                    html.Div([
+                        html.Label("Embedding model configuration"),
+                        dcc.Dropdown(
+                            id="config-ids-embedding",
+                            options=[{"label": configuration_label(row), "value": row["configuration_id"]} for row in embed_rows],
+                            value=[embed_rows[0]["configuration_id"]], multi=True, searchable=True,
+                        ),
+                    ], className="bench-input-panel"),
+                    html.P(f"Embedding: configurazione fissa ({embed_model}); viene eseguita quando è richiesta da Dense/Hybrid Retrieval."),
                     html.Div(id="config-selection-summary", style={"fontWeight": "600", "marginTop": "10px"}),
                     html.H3("Selezione upstream"),
                     html.P(
@@ -682,10 +693,34 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     }),
                 ]),
                 dcc.Tab(label="Validation Lab", value="metrics", children=[
-                    html.P(
-                        "I grafici si aggiornano a ogni polling quando una configurazione salva i propri artefatti. "
-                        "Le varianti di annotazione gold restano separate."
-                    ),
+                    html.P("I risultati di questa sezione provengono dagli artefatti persistiti nello split comparison / validation."),
+                    html.Div([
+                        html.H3("Freeze validation selection"),
+                        html.P("Seleziona esplicitamente le configurazioni candidate da congelare. Il test consumerà esattamente questo insieme senza ri-selezionare in base ai risultati test."),
+                        html.Div([
+                            html.Div([
+                                html.Label("Chunking"),
+                                dcc.Dropdown(id="freeze-config-chunking", options=[{"label": configuration_label(r), "value": r["configuration_id"]} for r in configuration_rows["chunking"] if r["runnable"]], value=[], multi=True, searchable=True),
+                            ]),
+                            html.Div([
+                                html.Label("Embedding"),
+                                dcc.Dropdown(id="freeze-config-embedding", options=[{"label": configuration_label(r), "value": r["configuration_id"]} for r in embed_rows], value=[embed_rows[0]["configuration_id"]], multi=True, searchable=True),
+                            ]),
+                            *[
+                                html.Div([
+                                    html.Label(phase_labels[phase]),
+                                    dcc.Dropdown(id=f"freeze-config-{phase}", options=[{"label": configuration_label(r), "value": r["configuration_id"]} for r in configuration_rows[phase] if r["runnable"]], value=[], multi=True, searchable=True),
+                                ])
+                                for phase in ("query_processing", "retrieval", "reranking", "prompting")
+                            ],
+                        ], className="bench-freeze-grid"),
+                        html.Div([
+                            html.Label("Metrica primaria utilizzata per la selezione"),
+                            dcc.Input(id="freeze-primary-metric", type="text", value="retrieval.sentence_strict.metrics.ndcg", className="bench-text-input"),
+                            html.Button("Freeze selection", id="freeze-selection", n_clicks=0),
+                        ], className="bench-freeze-actions"),
+                        html.Div(id="freeze-selection-result", className="bench-inline-summary"),
+                    ], className="bench-panel bench-freeze-panel"),
                     html.H3("Chunking · qualità e ranking"),
                     dcc.Graph(id="chunking-rank-graph", style={"height": "500px"}),
                     html.Div([
@@ -954,6 +989,57 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         return artifact_catalog_rows(root, str(active.get("experiment_id") or ""))
 
     @app.callback(
+        Output("freeze-selection-result", "children"),
+        Input("freeze-selection", "n_clicks"),
+        State("active-experiment", "data"),
+        State("freeze-config-chunking", "value"),
+        State("freeze-config-embedding", "value"),
+        State("freeze-config-query_processing", "value"),
+        State("freeze-config-retrieval", "value"),
+        State("freeze-config-reranking", "value"),
+        State("freeze-config-prompting", "value"),
+        State("freeze-primary-metric", "value"),
+        prevent_initial_call=True,
+    )
+    def freeze_selection(
+        _click, active, chunking, embedding, query_processing,
+        retrieval, reranking, prompting, primary_metric,
+    ):
+        if not active or not active.get("experiment_id"):
+            return "Avvia o seleziona un esperimento validation completato."
+        selected = {
+            phase: list(values or [])
+            for phase, values in {
+                "chunking": chunking,
+                "embedding": embedding,
+                "query_processing": query_processing,
+                "retrieval": retrieval,
+                "reranking": reranking,
+                "prompting": prompting,
+            }.items()
+            if values
+        }
+        if not selected:
+            return "Seleziona almeno una configurazione da congelare."
+        try:
+            from ragbench.experiments.protocol import freeze_experiment_selection
+
+            snapshot = freeze_experiment_selection(
+                root,
+                str(active["experiment_id"]),
+                selected_configurations=selected,
+                primary_metric=str(primary_metric or "").strip(),
+                validation_run_ids=[str(active["experiment_id"])],
+            )
+        except (ValueError, OSError) as exc:
+            return f"Snapshot non creato: {exc}"
+        return (
+            f"Selection congelata · {snapshot['selection_id']} · "
+            f"{sum(len(ids) for ids in snapshot['selected_configurations'].values())} configurazioni · "
+            f"fonte validation {snapshot['experiment_id']}"
+        )
+
+    @app.callback(
         Output("config-selection-summary", "children"),
         Input("phases", "value"),
         *[Input(f"config-ids-{phase}", "value") for phase in configurable_phases],
@@ -976,23 +1062,37 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             parts.append("Embedding: 1 configurazione fissa")
         return "Configurazioni previste · " + " | ".join(parts)
 
-    @app.callback(Output("launch-message", "children"), Output("active-experiment", "data"),
-                  Input("start-run", "n_clicks"), State("dataset", "value"),
-                  State("split-role", "value"), State("samples", "value"), State("phases", "value"),
-                  State("config-ids-chunking", "value"),
-                  State("config-ids-query_processing", "value"),
-                  State("config-ids-retrieval", "value"),
-                  State("config-ids-reranking", "value"),
-                  State("config-ids-prompting", "value"),
-                  State("select-chunking", "value"),
-                  State("select-query", "value"), State("select-retrieval", "value"),
-                  State("select-reranking", "value"), State("selection-k", "value"),
-                  State("chunking-weights", "value"), State("chunking-pareto", "value"),
-                  State("disable-ragas", "value"), prevent_initial_call=True)
-    def start_run(_click, dataset, split_role, samples, phases,
-                  chunking_ids, query_ids, retrieval_ids, reranking_ids, prompting_ids,
-                  chunking, query, retrieval, reranking, k, chunking_weights,
-                  chunking_pareto, disable_ragas):
+    @app.callback(
+        Output("launch-message", "children"),
+        Output("active-experiment", "data"),
+        Input("start-run", "n_clicks"),
+        State("dataset", "value"),
+        State("split-role", "value"),
+        State("samples", "value"),
+        State("phases", "value"),
+        State("config-ids-chunking", "value"),
+        State("config-ids-query_processing", "value"),
+        State("config-ids-retrieval", "value"),
+        State("config-ids-reranking", "value"),
+        State("config-ids-prompting", "value"),
+        State("select-chunking", "value"),
+        State("select-query", "value"),
+        State("select-retrieval", "value"),
+        State("select-reranking", "value"),
+        State("selection-k", "value"),
+        State("chunking-weights", "value"),
+        State("chunking-pareto", "value"),
+        State("disable-ragas", "value"),
+        State("config-ids-embedding", "value"),
+        State("selection-experiment-id", "value"),
+        prevent_initial_call=True,
+    )
+    def start_run(
+        _click, dataset, split_role, samples, phases,
+        chunking_ids, query_ids, retrieval_ids, reranking_ids, prompting_ids,
+        chunking, query, retrieval, reranking, k, chunking_weights,
+        chunking_pareto, disable_ragas, embedding_ids, selection_experiment_id,
+    ):
         try:
             ordered = validate_phase_dependencies(phases or [])
             metric_weights = json.loads(chunking_weights or "{}")
@@ -1012,16 +1112,33 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             "reranking": reranking_ids,
             "prompting": prompting_ids,
         }
+        requested_configurations["embedding"] = embedding_ids
+        run_phases = list(ordered)
+        if "retrieval" in run_phases:
+            selected_retrieval = [
+                row for row in configuration_rows["retrieval"]
+                if not retrieval_ids or row["configuration_id"] in set(retrieval_ids)
+            ]
+            if any(row["strategy"] in {"dense", "hybrid"} for row in selected_retrieval) and "embedding" not in run_phases:
+                run_phases = list(validate_phase_dependencies([*run_phases, "embedding"]))
         configuration_ids = {
             phase: list(selected_ids)
             for phase, selected_ids in requested_configurations.items()
-            if selected_ids and phase in ordered
+            if selected_ids and phase in run_phases
         }
+        if split_role == "confirmation":
+            if not selection_experiment_id:
+                return "Per eseguire il Test indica l'ID dell'esperimento validation congelato.", no_update
+            if set(run_phases) != set(configuration_ids):
+                return "Per il Test seleziona esplicitamente gli ID congelati per ogni fase, incluso Embedding se richiesto.", no_update
+        elif selection_experiment_id:
+            return "L'ID dello snapshot validation va compilato soltanto per lo split Test.", no_update
         args = {
             "experiment_id": experiment_id, "output_root": str(root),
             "config_dir": str(config_dir) if config_dir else None, "dataset": dataset,
-            "split_role": split_role, "samples": max(0, int(samples or 0)), "phases": list(ordered),
+            "split_role": split_role, "samples": max(0, int(samples or 0)), "phases": run_phases,
             "configuration_ids": configuration_ids,
+            "selection_experiment_id": selection_experiment_id or None,
             "selection_modes": {"chunking": chunking, "query_processing": query,
                                 "retrieval": retrieval, "reranking": reranking},
             "selection_k": max(1, int(k or 1)),
