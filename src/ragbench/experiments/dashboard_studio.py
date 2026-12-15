@@ -752,6 +752,47 @@ def chunking_panel_family_winners(
     return winners
 
 
+def chunking_panel_score_figure(rows: Sequence[Mapping[str, Any]], metric: str = "recall"):
+    """Plot only complete, fixed-baseline macro scores."""
+    import plotly.graph_objects as go
+
+    winners = chunking_panel_family_winners(rows, metric)
+    if not winners:
+        figure = go.Figure()
+        figure.update_layout(
+            title="Panel non completo: manca almeno un baseline Dense/BM25/Hybrid",
+            paper_bgcolor="#ffffff",
+            plot_bgcolor="#ffffff",
+            font={"family": "Inter, sans-serif", "color": "#14223b"},
+        )
+        return figure
+    ordered = sorted(winners.values(), key=lambda row: row["chunker"])
+    figure = go.Figure(data=go.Bar(
+        x=[row["chunker"].title() for row in ordered],
+        y=[row["macro_score"] for row in ordered],
+        text=[f"{row['macro_score']:.3f}" for row in ordered],
+        textposition="outside",
+        customdata=[
+            [row["chunking_configuration_id"], row["dataset_count"]]
+            for row in ordered
+        ],
+        hovertemplate=(
+            "%{x}<br>Macro score: %{y:.3f}<br>"
+            "Config: %{customdata[0]}<br>Dataset: %{customdata[1]}<extra></extra>"
+        ),
+    ))
+    figure.update_layout(
+        title=f"Macro-media non pesata Dense / BM25 / Hybrid · {metric.upper()}",
+        yaxis={"title": metric.upper(), "range": [0, 1]},
+        xaxis_title="Famiglia di chunking",
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+        margin={"l": 50, "r": 30, "t": 65, "b": 45},
+        font={"family": "Inter, sans-serif", "color": "#14223b"},
+    )
+    return figure
+
+
 def retrieval_matrix_figure(rows: Sequence[Mapping[str, Any]], metric: str = "recall"):
     """Build a chunker × retriever heatmap from real aggregated retrieval records."""
     import plotly.graph_objects as go
@@ -846,6 +887,20 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         phase: generate_phase_configs(config, phase)
         for phase in configurable_phases
     }
+    panel_baseline_ids = chunking_panel_baselines(config)
+    retrieval_rows_by_id = {
+        str(row["configuration_id"]): row
+        for row in generate_phase_configs(config, "retrieval")
+    }
+    panel_chunking_ids = [
+        str(row["configuration_id"])
+        for row in configuration_rows["chunking"]
+        if row.get("runnable") and row.get("strategy") in {"fixed", "recursive", "sentence", "semantic"}
+    ]
+    panel_baseline_labels = [
+        f"{family.upper()} · {configuration_label(retrieval_rows_by_id[config_id])}"
+        for family, config_id in panel_baseline_ids.items()
+    ]
     assets_folder = Path(__file__).resolve().parents[3] / "assets"
     app = Dash(
         __name__,
@@ -1144,6 +1199,49 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         ], className="bench-freeze-actions"),
                         html.Div(id="freeze-selection-result", className="bench-inline-summary"),
                     ], className="bench-panel bench-freeze-panel"),
+                    html.Div([
+                        html.H3("Protocollo di selezione chunker · panel fisso"),
+                        html.P(
+                            "Prepara un esperimento che esegue tutte le configurazioni Fixed, Recursive, Sentence e Semantic "
+                            "con gli stessi tre baseline retrieval. Il pannello usa Top-10 e candidate pool 20; non è ancora "
+                            "un confronto a budget token fisso e non va interpretato come Evidence Recall."
+                        ),
+                        html.Ul([html.Li(label) for label in panel_baseline_labels]),
+                        html.Div([
+                            html.Button("Prepara esperimento chunking × retrieval", id="prepare-chunking-panel", n_clicks=0),
+                            html.Button("Congela i migliori 4 chunker per macro-media", id="freeze-chunking-panel", n_clicks=0),
+                        ], className="bench-freeze-actions"),
+                        html.Div(id="chunking-panel-action-status", className="bench-inline-summary"),
+                        html.Div([
+                            html.Label("Metrica primaria del panel"),
+                            dcc.Dropdown(
+                                id="chunking-panel-metric",
+                                options=[
+                                    {"label": "Recall@K", "value": "recall"},
+                                    {"label": "nDCG@K", "value": "ndcg"},
+                                ],
+                                value="recall", clearable=False,
+                            ),
+                        ], style={"maxWidth": "250px", "marginTop": "12px"}),
+                        dcc.Graph(id="chunking-panel-score-graph", style={"height": "380px"}),
+                        dash_table.DataTable(
+                            id="chunking-panel-score-table",
+                            columns=[
+                                {"name": label, "id": key} for label, key in [
+                                    ("Dataset", "dataset"), ("Famiglia", "chunker"),
+                                    ("Configurazione", "chunking_configuration_id"),
+                                    ("Dense", "dense_score"), ("BM25", "bm25_score"),
+                                    ("Hybrid", "hybrid_score"), ("Macro-media", "macro_score"),
+                                    ("Panel completo", "complete_panel"),
+                                    ("Mancanti", "missing_retrievers"),
+                                    ("Baseline duplicati", "duplicate_retrievers"),
+                                    ("Baseline diversi", "changed_baselines"),
+                                ]
+                            ],
+                            data=[], page_size=15, sort_action="native", filter_action="native",
+                            style_table={"overflowX": "auto"},
+                        ),
+                    ], className="bench-panel"),
                     html.Div([
                         html.H3("Interazione chunker × retriever"),
                         html.P(
@@ -1452,6 +1550,129 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         else:
             diagnostics.append(html.Div("Nessun errore o motivo di skip registrato.", className="bench-empty-state"))
         return banner, cards, snapshot.get("rows") or [], diagnostics
+
+    @app.callback(
+        Output("phases", "value"),
+        Output("config-ids-chunking", "value"),
+        Output("config-ids-retrieval", "value"),
+        Output("select-chunking", "value"),
+        Output("split-role", "value"),
+        Output("studio-tabs", "value"),
+        Output("chunking-panel-action-status", "children"),
+        Input("prepare-chunking-panel", "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def prepare_chunking_panel(_click):
+        if not panel_chunking_ids:
+            return no_update, no_update, no_update, no_update, no_update, no_update, "La griglia non contiene configurazioni runnable delle quattro famiglie richieste."
+        return (
+            ["chunking", "retrieval"],
+            panel_chunking_ids,
+            list(panel_baseline_ids.values()),
+            "all",
+            "comparison",
+            "configuration",
+            (
+                f"Panel preparato: {len(panel_chunking_ids)} configurazioni chunking · "
+                "1 Dense + 1 BM25 + 1 Hybrid · selezione upstream = ALL."
+            ),
+        )
+
+    @app.callback(
+        Output("chunking-panel-score-graph", "figure"),
+        Output("chunking-panel-score-table", "data"),
+        Input("poll", "n_intervals"),
+        Input("active-experiment", "data"),
+        Input("chunking-panel-metric", "value"),
+    )
+    def refresh_chunking_panel_scores(_tick, active, metric):
+        if not active or not active.get("experiment_id"):
+            return chunking_panel_score_figure([], metric or "recall"), []
+        rows = retrieval_interaction_rows(root, str(active["experiment_id"]))
+        scores = chunking_panel_scores(rows, metric or "recall")
+        table = [
+            {
+                **row,
+                **{
+                    key: round(value, 4) if isinstance(value, (int, float)) else value
+                    for key, value in row.items()
+                    if key in {"dense_score", "bm25_score", "hybrid_score", "macro_score"}
+                },
+            }
+            for row in scores
+        ]
+        return chunking_panel_score_figure(rows, metric or "recall"), table
+
+    @app.callback(
+        Output("chunking-panel-action-status", "children", allow_duplicate=True),
+        Input("freeze-chunking-panel", "n_clicks"),
+        State("active-experiment", "data"),
+        State("chunking-panel-metric", "value"),
+        prevent_initial_call=True,
+    )
+    def freeze_chunking_panel_winners(_click, active, metric):
+        if not active or not active.get("experiment_id"):
+            return "Avvia prima il benchmark validation con il panel fisso."
+        experiment_id = str(active["experiment_id"])
+        rows = retrieval_interaction_rows(root, experiment_id)
+        winners = chunking_panel_family_winners(rows, metric or "recall")
+        expected_families = {"fixed", "recursive", "sentence", "semantic"}
+        if set(winners) != expected_families:
+            missing = sorted(expected_families - set(winners))
+            return (
+                "Snapshot non creato: panel incompleto o score non disponibile per "
+                + ", ".join(missing)
+                + ". Verifica le quattro famiglie e le tre baseline."
+            )
+        retrieval_ids = {
+            str(value)
+            for family_row in winners.values()
+            for value in (family_row.get("retrieval_configuration_ids") or {}).values()
+            if value
+        }
+        expected_retrieval_ids = set(panel_baseline_ids.values())
+        if retrieval_ids != expected_retrieval_ids:
+            return (
+                "Snapshot non creato: le configurazioni Dense/BM25/Hybrid osservate "
+                "non corrispondono al panel baseline fissato nella griglia."
+            )
+        embedding_ids = {
+            str(row.get("embedding_configuration_id"))
+            for row in rows
+            if row.get("embedding_configuration_id")
+            and row.get("retriever") in {"Dense", "Hybrid"}
+        }
+        if len(embedding_ids) != 1:
+            return (
+                "Snapshot non creato: il panel non usa un unico embedding configuration ID "
+                "per Dense/Hybrid."
+            )
+        selected = {
+            "chunking": sorted(
+                str(row["chunking_configuration_id"]) for row in winners.values()
+            ),
+            "retrieval": sorted(retrieval_ids),
+            "embedding": sorted(embedding_ids),
+        }
+        try:
+            from ragbench.experiments.protocol import freeze_experiment_selection
+
+            snapshot = freeze_experiment_selection(
+                root,
+                experiment_id,
+                selected_configurations=selected,
+                primary_metric=f"chunking_panel.macro_retriever_{metric or 'recall'}",
+                validation_run_ids=[experiment_id],
+            )
+        except (ValueError, OSError) as exc:
+            return f"Snapshot non creato: {exc}"
+        score = sum(float(row["macro_score"]) for row in winners.values()) / 4
+        return (
+            f"Vincitori congelati · selection {snapshot['selection_id']} · "
+            f"macro-media famiglie={score:.4f} · "
+            f"configurazioni: {sum(len(ids) for ids in selected.values())} · "
+            "fonte validation immutabile."
+        )
 
     @app.callback(
         Output("retrieval-interaction-matrix", "figure"),
