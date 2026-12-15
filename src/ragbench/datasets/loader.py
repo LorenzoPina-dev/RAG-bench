@@ -166,7 +166,11 @@ def normalizza_campione(
         annotation_variants.append({
             "sample_id": str(variant.get("source_record_id") or ""),
             "annotating_model_name": payload.get("annotating_model_name"),
-            "documents_sentences": payload.get("documents_sentences") or record.get("documents_sentences") or [],
+            "documents_sentences": (
+                payload.get("documents_sentences")
+                if payload.get("documents_sentences") is not None
+                else record.get("documents_sentences") or []
+            ),
             "relevant_sentence_ids": [str(key) for key in (payload.get("all_relevant_sentence_keys") or []) if key not in (None, "")],
             "utilized_sentence_ids": [str(key) for key in (payload.get("all_utilized_sentence_keys") or []) if key not in (None, "")],
         })
