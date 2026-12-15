@@ -6,6 +6,7 @@ on:
       - feat/multiphase-dashboard-reports
       - "fix/**"
       - "refactor/**"
+      - "feature/**"
   pull_request:
     types: [opened, synchronize, reopened, edited]
     branches:
