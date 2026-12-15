@@ -9,6 +9,14 @@ from typing import Any, Mapping, Sequence
 from ragbench.core.configuration import PHASES, generate_phase_configs, load_benchmark_config
 from ragbench.experiments.upstream_selection import DEFAULT_CHUNKING_WEIGHTS, SelectionPolicy
 from ragbench.storage.manager import ExperimentStore
+from ragbench.experiments.dashboard_analytics import (
+    build_live_analytics,
+    chunking_figures,
+    chunking_table_rows,
+    lineage_figure,
+    phase_primary_figure,
+    phase_progress_figure,
+)
 
 _ACTIVE: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
@@ -358,120 +366,208 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
 
     app.layout = html.Div([
         html.H2("RAGBench · Experiment Studio"),
-        html.P("Configura gli sweep e monitora i risultati appena gli artefatti vengono salvati."),
-        html.Div([
-            html.Div([html.Label("Dataset"), dcc.Dropdown(
-                id="dataset", options=[{"label": x.upper(), "value": x} for x in config.settings.subsets],
-                value=config.settings.subsets[0], clearable=False)]),
-            html.Div([html.Label("Split"), dcc.Dropdown(
-                id="split-role", options=[{"label": x.title(), "value": x} for x in config.settings.split_roles],
-                value="comparison", clearable=False)]),
-            html.Div([html.Label("Task (0 = tutti)"), dcc.Input(id="samples", type="number", min=0, value=20)]),
-        ], style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(180px,1fr))", "gap": "12px"}),
-        html.H3("Fasi"), dcc.Checklist(id="phases", options=phase_options,
-            value=list(config.default_phases), inline=True),
-        html.P("Le dipendenze upstream sono obbligatorie: il lancio viene bloccato se mancano gli artefatti richiesti."),
-        html.H3("Configurazioni da eseguire per fase"),
-        html.P(
-            "Ogni fase ha il proprio selettore indipendente. Seleziona una o più "
-            "configurazioni per eseguire solo quelle; lascia il menu vuoto per "
-            "eseguire tutte le configurazioni runnable della fase. Il numero di "
-            "elementi selezionati corrisponde al numero di configurazioni eseguite."
+        html.P("Configura gli esperimenti, controlla il DAG e osserva le metriche mentre gli artefatti vengono salvati."),
+        dcc.Tabs(
+            id="studio-tabs",
+            value="configuration",
+            children=[
+                dcc.Tab(label="Configurazione run", value="configuration", children=[
+                    html.H3("Dataset e campionamento"),
+                    html.Div([
+                        html.Div([html.Label("Dataset"), dcc.Dropdown(
+                            id="dataset", options=[{"label": x.upper(), "value": x} for x in config.settings.subsets],
+                            value=config.settings.subsets[0], clearable=False)]),
+                        html.Div([html.Label("Split"), dcc.Dropdown(
+                            id="split-role", options=[{"label": x.title(), "value": x} for x in config.settings.split_roles],
+                            value="comparison", clearable=False)]),
+                        html.Div([html.Label("Task (0 = tutti)"), dcc.Input(
+                            id="samples", type="number", min=0, value=20)]),
+                    ], style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(180px,1fr))", "gap": "12px"}),
+                    html.H3("Fasi"),
+                    dcc.Checklist(id="phases", options=phase_options,
+                        value=list(config.default_phases), inline=True),
+                    html.P("Le dipendenze upstream sono obbligatorie. Dense/Hybrid aggiunge automaticamente Embedding se necessario."),
+                    html.H3("Configurazioni da eseguire per fase"),
+                    html.P(
+                        "Ogni fase ha un selettore indipendente. Seleziona le configurazioni da eseguire; "
+                        "un menu vuoto significa tutte le configurazioni runnable di quella fase."
+                    ),
+                    html.Div([
+                        html.Div([
+                            html.Label(
+                                f"{phase_labels[phase]} · "
+                                f"{sum(bool(row['runnable']) for row in configuration_rows[phase])} configurazioni runnable"
+                            ),
+                            dcc.Dropdown(
+                                id=f"config-ids-{phase}",
+                                options=[{
+                                    "label": configuration_label(row),
+                                    "value": row["configuration_id"],
+                                    "disabled": not row["runnable"],
+                                } for row in configuration_rows[phase]],
+                                value=[], multi=True, searchable=True,
+                                placeholder="Vuoto = tutte le configurazioni runnable",
+                            ),
+                        ])
+                        for phase in configurable_phases
+                    ], style={
+                        "display": "grid",
+                        "gridTemplateColumns": "repeat(auto-fit,minmax(320px,1fr))",
+                        "gap": "14px",
+                    }),
+                    html.P(
+                        f"Embedding: configurazione unica e fissa ({embed_model}); "
+                        "viene aggiunta automaticamente quando Retrieval richiede vettori."
+                    ),
+                    html.Div(id="config-selection-summary", style={"fontWeight": "600", "marginTop": "10px"}),
+                    html.H3("Selezione upstream"),
+                    html.P(
+                        "Questi controlli stabiliscono quante configurazioni completate passano alla fase successiva; "
+                        "non decidono quali configurazioni vengono eseguite nella fase corrente. "
+                        "Query Processing passa sempre tutte le configurazioni completate a Retrieval."
+                    ),
+                    html.Div([
+                        html.Div([html.Label(label), dcc.Dropdown(id=component, options=[
+                            {"label": "Top", "value": "top"}, {"label": "Best K", "value": "best_k"},
+                            {"label": "Tutte", "value": "all"}], value=default, clearable=False,
+                            disabled=(component == "select-query"))])
+                        for label, component, default in [
+                            ("Dopo Chunking", "select-chunking", "best_k"),
+                            ("Dopo Query Processing", "select-query", "all"),
+                            ("Dopo Retrieval", "select-retrieval", "top"),
+                            ("Dopo Reranking", "select-reranking", "top"),
+                        ]
+                    ] + [html.Div([html.Label("K per Best K"), dcc.Input(
+                        id="selection-k", type="number", min=1, value=3)])],
+                    style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(170px,1fr))", "gap": "10px"}),
+                    html.Label("Pesi delle metriche Chunking (JSON)"),
+                    dcc.Textarea(
+                        id="chunking-weights",
+                        value=json.dumps(DEFAULT_CHUNKING_WEIGHTS, ensure_ascii=False, indent=2),
+                        rows=6,
+                        style={"width": "100%", "fontFamily": "monospace"},
+                    ),
+                    dcc.Checklist(
+                        id="chunking-pareto",
+                        options=[{"label": "Ordina prima per fronti Pareto", "value": "yes"}],
+                        value=["yes"],
+                    ),
+                    dcc.Checklist(
+                        id="disable-ragas",
+                        options=[{"label": "Disabilita RAGAS", "value": "yes"}],
+                        value=["yes"],
+                    ),
+                    html.Button("Avvia benchmark", id="start-run"),
+                    html.Div(id="launch-message"),
+                ]),
+                dcc.Tab(label="Avanzamento", value="progress", children=[
+                    html.Div(id="overview", style={"fontWeight": "600", "margin": "12px 0"}),
+                    dcc.Graph(id="phase-progress-graph", style={"height": "460px"}),
+                    html.H4("Avanzamento per branch"),
+                    dash_table.DataTable(id="progress-table", columns=[
+                        {"name": label, "id": key} for label, key in [
+                            ("Esperimento", "experiment"), ("Branch", "branch"), ("Fase", "phase"),
+                            ("Stato", "status"), ("Terminali", "completed"), ("Totali", "total"),
+                            ("Avanzamento %", "percent"), ("Configurazioni", "configurations"),
+                        ]
+                    ], data=[], page_size=20, sort_action="native", filter_action="native",
+                       style_table={"overflowX": "auto"}),
+                ]),
+                dcc.Tab(label="DAG / Lineage", value="lineage", children=[
+                    html.Div(id="dag-status-summary", style={
+                        "display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(150px,1fr))",
+                        "gap": "10px", "margin": "12px 0",
+                    }),
+                    dcc.Graph(id="lineage-graph", style={"height": "650px"}),
+                    html.H4("Nodi e dipendenze"),
+                    dash_table.DataTable(id="dag-table", columns=[
+                        {"name": label, "id": key} for label, key in [
+                            ("Node ID", "node_id"), ("Branch", "branch"), ("Fase", "phase"),
+                            ("Configurazione", "configuration"),
+                            ("Stato", "status"), ("Motivo", "skip_reason"),
+                            ("Genitori", "parents"), ("Input", "input_artifacts"),
+                            ("Output", "output_artifacts"), ("Metriche", "metrics_artifact"),
+                            ("Avvio", "started_at"), ("Fine", "completed_at"),
+                        ]
+                    ], data=[], page_size=15, sort_action="native", filter_action="native",
+                       style_table={"overflowX": "auto"}),
+                    html.H4("Dettaglio nodo selezionato"),
+                    html.Pre(id="dag-node-detail", style={
+                        "whiteSpace": "pre-wrap", "overflowX": "auto",
+                        "maxHeight": "320px", "overflowY": "auto",
+                    }),
+                    html.H4("Task della configurazione selezionata"),
+                    dash_table.DataTable(id="dag-task-table", columns=[
+                        {"name": "Task ID", "id": "task_id"},
+                        {"name": "Stato", "id": "status"},
+                        {"name": "Tempo (s)", "id": "execution_time_s"},
+                        {"name": "Metriche", "id": "metrics"},
+                    ], data=[], page_size=10, sort_action="native",
+                       style_table={"overflowX": "auto"}),
+                    html.Pre(id="dag-task-detail", style={
+                        "whiteSpace": "pre-wrap", "overflowX": "auto",
+                        "maxHeight": "420px", "overflowY": "auto",
+                    }),
+                ]),
+                dcc.Tab(label="Metriche e grafici", value="metrics", children=[
+                    html.P(
+                        "I grafici si aggiornano a ogni polling quando una configurazione salva i propri artefatti. "
+                        "Le varianti di annotazione gold restano separate."
+                    ),
+                    html.H3("Chunking · qualità e ranking"),
+                    dcc.Graph(id="chunking-rank-graph", style={"height": "500px"}),
+                    html.Div([
+                        dcc.Graph(id="chunking-fragmentation-graph", style={"height": "430px"}),
+                        dcc.Graph(id="chunking-preservation-graph", style={"height": "430px"}),
+                        dcc.Graph(id="chunking-boundary-graph", style={"height": "430px"}),
+                        dcc.Graph(id="chunking-runtime-graph", style={"height": "430px"}),
+                        dcc.Graph(id="chunking-structure-graph", style={"height": "430px"}),
+                    ], style={
+                        "display": "grid",
+                        "gridTemplateColumns": "repeat(auto-fit,minmax(420px,1fr))",
+                        "gap": "12px",
+                    }),
+                    html.H4("Dettaglio idoneità e metriche per configurazione"),
+                    dash_table.DataTable(
+                        id="chunking-config-table",
+                        columns=[
+                            {"name": label, "id": key} for label, key in [
+                                ("Configurazione", "configurazione"), ("Stato", "stato"),
+                                ("Idonea downstream", "idonea"), ("Task", "task"),
+                                ("Chunk totali", "chunk_totali"), ("Min chunk/task", "min_chunk_per_task"),
+                                ("Soglia", "soglia"), ("Task sotto soglia", "task_sotto_soglia"),
+                                ("Esempi task", "task_esempio"), ("Gold integrity single", "gold_integrity_single"),
+                                ("Gold fragmentation", "gold_fragmentation"), ("Tempo (s)", "tempo_s"),
+                                ("Motivo esclusione", "motivo"),
+                            ]
+                        ],
+                        data=[], page_size=15, sort_action="native", filter_action="native",
+                        style_table={"overflowX": "auto"},
+                    ),
+                    html.H3("Metrica primaria delle altre fasi"),
+                    html.Div([
+                        html.Label("Fase"),
+                        dcc.Dropdown(
+                            id="phase-analytics",
+                            options=[
+                                {"label": phase_labels.get(phase, phase.replace("_", " ").title()), "value": phase}
+                                for phase in ("embedding", "query_processing", "retrieval", "reranking", "prompting")
+                            ],
+                            value="retrieval", clearable=False,
+                        ),
+                    ], style={"maxWidth": "360px", "margin": "12px 0"}),
+                    dcc.Graph(id="phase-primary-graph", style={"height": "480px"}),
+                ]),
+            ],
         ),
-        html.Div([
-            html.Div([
-                html.Label(
-                    f"{phase_labels[phase]} · "
-                    f"{sum(bool(row['runnable']) for row in configuration_rows[phase])} configurazioni runnable"
-                ),
-                dcc.Dropdown(
-                    id=f"config-ids-{phase}",
-                    options=[{
-                        "label": configuration_label(row),
-                        "value": row["configuration_id"],
-                        "disabled": not row["runnable"],
-                    } for row in configuration_rows[phase]],
-                    value=[],
-                    multi=True,
-                    placeholder="Vuoto = tutte le configurazioni runnable",
-                    searchable=True,
-                ),
-            ])
-            for phase in configurable_phases
-        ], style={
-            "display": "grid",
-            "gridTemplateColumns": "repeat(auto-fit,minmax(320px,1fr))",
-            "gap": "14px",
-        }),
-        html.P(
-            f"Embedding: configurazione unica e fissa ({embed_model}); "
-            "non esiste uno sweep multi-modello. La fase viene aggiunta automaticamente "
-            "quando una configurazione Dense/Hybrid di Retrieval richiede i vettori."
-        ),
-        html.Div(id="config-selection-summary"),
-        html.H3("Selezione upstream"),
-        html.P("Chunking: ranking multi-metrica con fronti Pareto e pesi configurabili tramite SelectionPolicy. Query Processing: tutte le configurazioni proseguono sempre verso Retrieval."),
-        html.Div([
-            html.Div([html.Label(label), dcc.Dropdown(id=component, options=[
-                {"label": "Top", "value": "top"}, {"label": "Best K", "value": "best_k"},
-                {"label": "Tutte", "value": "all"}], value=default, clearable=False,
-                disabled=(component == "select-query"))])
-            for label, component, default in [
-                ("Dopo chunking", "select-chunking", "best_k"),
-                ("Dopo query processing (tutte)", "select-query", "all"),
-                ("Dopo retrieval", "select-retrieval", "top"),
-                ("Dopo reranking", "select-reranking", "top"),
-            ]
-        ] + [html.Div([html.Label("K"), dcc.Input(id="selection-k", type="number", min=1, value=3)])],
-        style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(150px,1fr))", "gap": "10px"}),
-        html.Label("Pesi delle metriche chunking (JSON)"),
-        dcc.Textarea(
-            id="chunking-weights",
-            value=json.dumps(DEFAULT_CHUNKING_WEIGHTS, ensure_ascii=False, indent=2),
-            rows=6,
-            style={"width": "100%", "fontFamily": "monospace"},
-        ),
-        dcc.Checklist(
-            id="chunking-pareto",
-            options=[{"label": "Ordina prima per fronti Pareto", "value": "yes"}],
-            value=["yes"],
-        ),
-        dcc.Checklist(id="disable-ragas", options=[{"label": "Disabilita RAGAS", "value": "yes"}], value=["yes"]),
-        html.Button("Avvia benchmark", id="start-run"),
-        html.Div(id="launch-message"), dcc.Store(id="active-experiment"),
+        dcc.Store(id="active-experiment"),
         dcc.Interval(id="poll", interval=2000, n_intervals=0),
-        html.H3("Progressione"),
-        html.Div(id="overview"),
-        dash_table.DataTable(id="progress-table", columns=[
-            {"name": label, "id": key} for label, key in [
-                ("Esperimento", "experiment"), ("Branch", "branch"), ("Fase", "phase"),
-                ("Stato", "status"), ("Completate", "completed"), ("Totali", "total"),
-                ("Avanzamento %", "percent"), ("Configurazioni completate", "configurations"),
-            ]
-        ], data=[], page_size=20, sort_action="native", style_table={"overflowX": "auto"}),
-        html.H3("DAG / lineage"),
-        dcc.Graph(id="lineage-graph"),
-        dash_table.DataTable(id="dag-table", columns=[
-            {"name": label, "id": key} for label, key in [
-                ("Nodo", "node_id"), ("Branch", "experiment"), ("Fase", "phase"),
-                ("Configurazione", "configuration_id"), ("Stato", "status"),
-                ("Padri", "parent_node_ids"), ("Input", "input_artifact_ids"),
-                ("Output", "output_artifact_ids"), ("Metriche", "metrics_artifact_id"),
-                ("Config hash", "config_hash"),
-            ]
-        ], data=[], page_size=15, sort_action="native",
-           style_table={"overflowX": "auto"}),
-        html.Pre(id="dag-node-detail", style={"whiteSpace": "pre-wrap", "overflowX": "auto"}),
-        html.H4("Task della configurazione selezionata"),
-        dash_table.DataTable(id="dag-task-table", columns=[
-            {"name": "Task ID", "id": "task_id"},
-            {"name": "Stato", "id": "status"},
-            {"name": "Tempo esecuzione (s)", "id": "execution_time_s"},
-            {"name": "Metriche (JSON)", "id": "metrics"},
-        ], data=[], page_size=10, sort_action="native",
-           style_table={"overflowX": "auto"}),
-        html.Pre(id="dag-task-detail", style={"whiteSpace": "pre-wrap", "overflowX": "auto"}),
-    ], style={"fontFamily": "system-ui,sans-serif", "maxWidth": "1400px", "margin": "auto", "padding": "24px"})
+    ], style={
+        "fontFamily": "system-ui,sans-serif",
+        "maxWidth": "1600px",
+        "margin": "auto",
+        "padding": "20px",
+    })
 
     @app.callback(
         Output("config-selection-summary", "children"),
@@ -559,14 +655,37 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("progress-table", "data"),
         Output("dag-table", "data"),
         Output("lineage-graph", "figure"),
+        Output("phase-progress-graph", "figure"),
+        Output("dag-status-summary", "children"),
+        Output("chunking-rank-graph", "figure"),
+        Output("chunking-fragmentation-graph", "figure"),
+        Output("chunking-preservation-graph", "figure"),
+        Output("chunking-boundary-graph", "figure"),
+        Output("chunking-runtime-graph", "figure"),
+        Output("chunking-structure-graph", "figure"),
+        Output("chunking-config-table", "data"),
+        Output("phase-primary-graph", "figure"),
         Input("poll", "n_intervals"),
         Input("active-experiment", "data"),
+        Input("phase-analytics", "value"),
     )
-    def refresh(_tick, active):
+    def refresh(_tick, active, selected_phase):
         if not active:
-            return "Nessun benchmark avviato da questa dashboard.", [], [], _lineage_figure([])
+            empty_chunks = chunking_figures([])
+            return (
+                "Nessun benchmark avviato da questa dashboard.",
+                [], [], lineage_figure([]), phase_progress_figure([]),
+                "In attesa di un esperimento.",
+                empty_chunks["rank"], empty_chunks["fragmentation"],
+                empty_chunks["preservation"], empty_chunks["boundary"],
+                empty_chunks["runtime"], empty_chunks["structure"], [],
+                phase_primary_figure([], selected_phase or "retrieval"),
+            )
         experiment_id = active["experiment_id"]
+        stores = _stores(root, experiment_id)
         snapshot = progress_snapshot(root, experiment_id)
+        analytics = build_live_analytics(root, experiment_id, stores)
+        figures = chunking_figures(analytics["chunking"])
         with _LOCK:
             runtime = dict(_ACTIVE.get(experiment_id) or {})
         status = snapshot["metadata"].get("status", "starting")
@@ -575,7 +694,59 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             message += " · " + runtime["error"]
         elif runtime.get("finished"):
             message += " · worker terminato"
-        return message, snapshot["rows"], snapshot["nodes"], _lineage_figure(snapshot["nodes"])
+
+        counts = {
+            status: sum(1 for node in snapshot["nodes"] if node.get("status") == status)
+            for status in ("completed", "running", "skipped", "failed", "pending")
+        }
+        status_cards = [
+            html.Div([
+                html.Div(label, style={"fontSize": "12px", "color": "#475569"}),
+                html.Div(str(counts[key]), style={"fontSize": "26px", "fontWeight": "700"}),
+            ], style={
+                "padding": "12px", "border": "1px solid #e2e8f0",
+                "borderRadius": "8px", "background": "white",
+            })
+            for key, label in [
+                ("completed", "Completate"), ("running", "In esecuzione"),
+                ("skipped", "Non idonee / skipped"), ("failed", "Fallite"),
+                ("pending", "In attesa"),
+            ]
+        ]
+        dag_rows = []
+        for node in snapshot["nodes"]:
+            timestamps = node.get("timestamps") or {}
+            configuration = node.get("configuration") or {}
+            dag_rows.append({
+                "node_id": node.get("node_id"),
+                "branch": node.get("branch") or node.get("experiment"),
+                "phase": node.get("phase"),
+                "configuration": json.dumps(configuration, ensure_ascii=False, default=str),
+                "status": node.get("status"),
+                "skip_reason": node.get("skip_reason") or node.get("failure_reason"),
+                "parents": ", ".join(node.get("parent_node_ids") or []),
+                "input_artifacts": len(node.get("input_artifact_ids") or []),
+                "output_artifacts": len(node.get("output_artifact_ids") or []),
+                "metrics_artifact": node.get("metrics_artifact_id"),
+                "started_at": timestamps.get("started_at"),
+                "completed_at": timestamps.get("completed_at"),
+            })
+        return (
+            message,
+            snapshot["rows"],
+            dag_rows,
+            lineage_figure(snapshot["nodes"]),
+            phase_progress_figure(snapshot["rows"]),
+            status_cards,
+            figures["rank"],
+            figures["fragmentation"],
+            figures["preservation"],
+            figures["boundary"],
+            figures["runtime"],
+            figures["structure"],
+            chunking_table_rows(analytics["chunking"]),
+            phase_primary_figure(analytics["phases"], selected_phase or "retrieval"),
+        )
 
     @app.callback(
         Output("dag-node-detail", "children"),
