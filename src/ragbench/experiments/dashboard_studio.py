@@ -327,6 +327,33 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     phase_options = [{"label": p.replace("_", " ").title(), "value": p} for p in PHASES]
     embed_rows = generate_phase_configs(config, "embedding")
     embed_model = str(embed_rows[0]["configuration"]["model"])
+    configurable_phases = (
+        "chunking", "query_processing", "retrieval", "reranking", "prompting",
+    )
+    phase_labels = {
+        "chunking": "Chunking",
+        "query_processing": "Query Processing",
+        "retrieval": "Retrieval",
+        "reranking": "Reranking",
+        "prompting": "Prompting",
+    }
+
+    def configuration_label(row: Mapping[str, Any]) -> str:
+        """Show human-readable parameter values while keeping the ID internal."""
+        parameters = row.get("configuration") or {}
+        settings = " · ".join(
+            f"{key}={value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)}"
+            for key, value in parameters.items()
+        )
+        label = f"{row['strategy']} · {settings}" if settings else str(row["strategy"])
+        if not row.get("runnable", True):
+            label += f" · esclusa: {row.get('reason')}"
+        return label
+
+    configuration_rows = {
+        phase: generate_phase_configs(config, phase)
+        for phase in configurable_phases
+    }
     app = Dash(__name__, title="RAGBench · Experiment Studio")
 
     app.layout = html.Div([
@@ -344,15 +371,43 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         html.H3("Fasi"), dcc.Checklist(id="phases", options=phase_options,
             value=list(config.default_phases), inline=True),
         html.P("Le dipendenze upstream sono obbligatorie: il lancio viene bloccato se mancano gli artefatti richiesti."),
-        html.H3("Configurazioni"),
+        html.H3("Configurazioni da eseguire per fase"),
+        html.P(
+            "Ogni fase ha il proprio selettore indipendente. Seleziona una o più "
+            "configurazioni per eseguire solo quelle; lascia il menu vuoto per "
+            "eseguire tutte le configurazioni runnable della fase. Il numero di "
+            "elementi selezionati corrisponde al numero di configurazioni eseguite."
+        ),
         html.Div([
-            html.Div([html.Label("Fase"), dcc.Dropdown(id="config-phase", options=phase_options, value="chunking", clearable=False)]),
-            html.Div([html.Label("Configurazioni runnable (vuoto = tutte)"), dcc.Dropdown(
-                id="config-ids", options=[], value=[], multi=True)]),
-            html.Button("Applica", id="apply-config"),
-        ], style={"display": "grid", "gridTemplateColumns": "1fr 2fr auto", "gap": "10px"}),
-        html.P(f"Embedding: configurazione unica, modello {embed_model}. Lo sweep multi-modello resta disattivato."),
-        dcc.Store(id="config-selections", data={}), html.Pre(id="config-summary"),
+            html.Div([
+                html.Label(
+                    f"{phase_labels[phase]} · "
+                    f"{sum(bool(row['runnable']) for row in configuration_rows[phase])} configurazioni runnable"
+                ),
+                dcc.Dropdown(
+                    id=f"config-ids-{phase}",
+                    options=[{
+                        "label": configuration_label(row),
+                        "value": row["configuration_id"],
+                        "disabled": not row["runnable"],
+                    } for row in configuration_rows[phase]],
+                    value=[],
+                    multi=True,
+                    placeholder="Vuoto = tutte le configurazioni runnable",
+                    searchable=True,
+                ),
+            ])
+            for phase in configurable_phases
+        ], style={
+            "display": "grid",
+            "gridTemplateColumns": "repeat(auto-fit,minmax(320px,1fr))",
+            "gap": "14px",
+        }),
+        html.P(
+            f"Embedding: configurazione unica e fissa ({embed_model}); "
+            "non esiste uno sweep multi-modello. La fase viene aggiunta automaticamente "
+            "quando una configurazione Dense/Hybrid di Retrieval richiede i vettori."
+        ),
         html.H3("Selezione upstream"),
         html.P("Chunking: ranking multi-metrica con fronti Pareto e pesi configurabili tramite SelectionPolicy. Query Processing: tutte le configurazioni proseguono sempre verso Retrieval."),
         html.Div([
@@ -417,61 +472,21 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         html.Pre(id="dag-task-detail", style={"whiteSpace": "pre-wrap", "overflowX": "auto"}),
     ], style={"fontFamily": "system-ui,sans-serif", "maxWidth": "1400px", "margin": "auto", "padding": "24px"})
 
-    def configuration_label(row: Mapping[str, Any]) -> str:
-        """Show human-readable parameter values while keeping the ID internal."""
-        parameters = row.get("configuration") or {}
-        settings = " · ".join(
-            f"{key}={value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)}"
-            for key, value in parameters.items()
-        )
-        label = f"{row['strategy']} · {settings}" if settings else str(row["strategy"])
-        if not row.get("runnable", True):
-            label += f" · esclusa: {row.get('reason')}"
-        return label
-
-    @app.callback(Output("config-ids", "options"), Output("config-ids", "value"),
-                  Input("config-phase", "value"))
-    def update_configurations(phase):
-        rows = generate_phase_configs(config, phase)
-        options = [{
-            "label": configuration_label(row),
-            "value": row["configuration_id"],
-            "disabled": not row["runnable"],
-        } for row in rows]
-        return options, []
-
-    @app.callback(Output("config-selections", "data"), Output("config-summary", "children"),
-                  Input("apply-config", "n_clicks"), State("config-phase", "value"),
-                  State("config-ids", "value"), State("config-selections", "data"),
-                  prevent_initial_call=True)
-    def apply_config(_click, phase, selected, current):
-        result = dict(current or {})
-        if selected:
-            result[phase] = list(selected)
-        else:
-            result.pop(phase, None)
-        summary = {
-            selected_phase: [
-                configuration_label(row)
-                for row in generate_phase_configs(config, selected_phase)
-                if row["configuration_id"] in selected_ids
-            ]
-            for selected_phase, selected_ids in result.items()
-        }
-        return result, json.dumps(
-            summary or {"default": "tutte le configurazioni runnable"},
-            ensure_ascii=False, indent=2,
-        )
-
     @app.callback(Output("launch-message", "children"), Output("active-experiment", "data"),
                   Input("start-run", "n_clicks"), State("dataset", "value"),
                   State("split-role", "value"), State("samples", "value"), State("phases", "value"),
-                  State("config-selections", "data"), State("select-chunking", "value"),
+                  State("config-ids-chunking", "value"),
+                  State("config-ids-query_processing", "value"),
+                  State("config-ids-retrieval", "value"),
+                  State("config-ids-reranking", "value"),
+                  State("config-ids-prompting", "value"),
+                  State("select-chunking", "value"),
                   State("select-query", "value"), State("select-retrieval", "value"),
                   State("select-reranking", "value"), State("selection-k", "value"),
                   State("chunking-weights", "value"), State("chunking-pareto", "value"),
                   State("disable-ragas", "value"), prevent_initial_call=True)
-    def start_run(_click, dataset, split_role, samples, phases, selections,
+    def start_run(_click, dataset, split_role, samples, phases,
+                  chunking_ids, query_ids, retrieval_ids, reranking_ids, prompting_ids,
                   chunking, query, retrieval, reranking, k, chunking_weights,
                   chunking_pareto, disable_ragas):
         try:
@@ -486,11 +501,23 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             if any(not state.get("finished") for state in _ACTIVE.values()):
                 return "È già attivo un benchmark in questo processo.", no_update
         experiment_id = ExperimentStore.new_experiment_id()
+        requested_configurations = {
+            "chunking": chunking_ids,
+            "query_processing": query_ids,
+            "retrieval": retrieval_ids,
+            "reranking": reranking_ids,
+            "prompting": prompting_ids,
+        }
+        configuration_ids = {
+            phase: list(selected_ids)
+            for phase, selected_ids in requested_configurations.items()
+            if selected_ids and phase in ordered
+        }
         args = {
             "experiment_id": experiment_id, "output_root": str(root),
             "config_dir": str(config_dir) if config_dir else None, "dataset": dataset,
             "split_role": split_role, "samples": max(0, int(samples or 0)), "phases": list(ordered),
-            "configuration_ids": {p: ids for p, ids in (selections or {}).items() if p in ordered},
+            "configuration_ids": configuration_ids,
             "selection_modes": {"chunking": chunking, "query_processing": query,
                                 "retrieval": retrieval, "reranking": reranking},
             "selection_k": max(1, int(k or 1)),
