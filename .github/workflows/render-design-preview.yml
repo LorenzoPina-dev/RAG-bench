@@ -1,0 +1,63 @@
+name: Render design PDF preview
+
+on:
+  push:
+    branches:
+      - feature/experimental-protocol-ui
+    paths:
+      - design.pdf
+      - .github/workflows/render-design-preview.yml
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Render PDF pages and create contact sheet
+        run: |
+          python -m pip install --quiet pymupdf pillow
+          python - <<'PY'
+          from pathlib import Path
+          import fitz
+          from PIL import Image, ImageOps, ImageDraw
+          source = Path("design.pdf")
+          output = Path("design-preview")
+          output.mkdir(exist_ok=True)
+          document = fitz.open(source)
+          pages = []
+          text_parts = []
+          for index, page in enumerate(document):
+              pixmap = page.get_pixmap(matrix=fitz.Matrix(1.6, 1.6), alpha=False)
+              image_path = output / f"page-{index + 1:02d}.png"
+              pixmap.save(image_path)
+              image = Image.open(image_path).convert("RGB")
+              image.thumbnail((720, 520))
+              tile = Image.new("RGB", (760, 570), "white")
+              tile.paste(image, ((760 - image.width) // 2, 32))
+              draw = ImageDraw.Draw(tile)
+              draw.text((18, 10), f"Page {index + 1} - {page.rect.width:.0f} x {page.rect.height:.0f} pt", fill="#111827")
+              pages.append(tile)
+              text_parts.append(f"\n===== PAGE {index + 1} =====\n{page.get_text()}")
+          columns = 2
+          rows = (len(pages) + columns - 1) // columns
+          sheet = Image.new("RGB", (columns * 760, rows * 570), "#e8edf4")
+          for index, tile in enumerate(pages):
+              sheet.paste(tile, ((index % columns) * 760, (index // columns) * 570))
+          sheet.save(output / "contact-sheet.jpg", quality=88)
+          (output / "extracted-text.txt").write_text("\n".join(text_parts), encoding="utf-8")
+          (output / "metadata.txt").write_text(f"pages={len(document)}\n", encoding="utf-8")
+          print(f"Rendered {len(document)} pages")
+          PY
+      - name: Upload rendered reference
+        uses: actions/upload-artifact@v4
+        with:
+          name: design-pdf-preview
+          path: design-preview/
+          if-no-files-found: error
+          retention-days: 1
