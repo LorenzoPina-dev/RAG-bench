@@ -33,10 +33,16 @@ execute the exact selected configuration IDs. Dataset revision, subset and seed 
 match. The selection ID includes the subset identity; legacy snapshots without
 a subset identity are rejected for a new confirmation run. The test experiment is stored separately and records the validation
 experiment and selection ID. Snapshots use schema version 2; their selection
-signature covers the selected IDs, subset identity and source metrics artifact
-IDs. Loading verifies provenance completeness and the signature. For branch-based experiments, the snapshot keeps
-the provenance of every selected phase/configuration artifact, including
-multiple branch artifacts that share a retrieval configuration ID.
+fingerprint is a deterministic SHA-256 digest binding the selected IDs, subset
+identity and source metrics artifact IDs. Loading verifies provenance completeness,
+reopens each source experiment, checks its protocol identity and completed metrics
+stage, recomputes the Parquet content hash, and confirms that the selected
+configuration still has a completed result. This checksum detects accidental
+or inconsistent edits; it is not a keyed digital signature and does not protect
+against an actor who can rewrite the metadata and recompute the digest. For
+branch-based experiments, the snapshot keeps the provenance of every selected
+phase/configuration artifact, including multiple branch artifacts that share
+a retrieval configuration ID.
 
 The dashboard exposes a Freeze action in Validation Lab and a source
 validation experiment ID in Experiment Studio. Confirmation runs use the
