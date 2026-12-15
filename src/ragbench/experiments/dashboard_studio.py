@@ -324,6 +324,66 @@ def _worker(args: dict[str, Any]) -> None:
             _ACTIVE[experiment_id]["finished"] = True
 
 
+
+
+
+def confirmation_run_rows(output_root: str | Path) -> list[dict[str, Any]]:
+    """Return real confirmation-split runs and their persisted completion metadata."""
+    root = Path(output_root)
+    if not root.is_dir():
+        return []
+    rows = []
+    for path in sorted(root.iterdir()):
+        if not path.is_dir():
+            continue
+        metadata = _metadata(path / "metadata.json")
+        if metadata.get("split_role") != "confirmation":
+            continue
+        stages = metadata.get("stages") or {}
+        completed_phases = [
+            phase for phase in PHASES
+            if (stages.get(f"{phase}/metrics") or {}).get("status") == "completed"
+        ]
+        rows.append({
+            "experiment_id": str(metadata.get("experiment_id") or path.name),
+            "dataset": metadata.get("subset") or metadata.get("dataset_id"),
+            "split": metadata.get("split"),
+            "status": metadata.get("status", "unknown"),
+            "validation_experiment_id": metadata.get("validation_experiment_id"),
+            "selection_id": metadata.get("validation_selection_id"),
+            "phases_completed": ", ".join(completed_phases),
+            "completed_phase_count": len(completed_phases),
+            "artifact_count": len(stages),
+            "completed_at": metadata.get("completed_at"),
+        })
+    return rows
+
+
+def artifact_catalog_rows(
+    output_root: str | Path,
+    experiment_id: str | None,
+) -> list[dict[str, Any]]:
+    """Build a compact catalog from actual artifact manifests, without loading payloads."""
+    if not experiment_id:
+        return []
+    rows = []
+    for store_path, metadata in _stores(Path(output_root), experiment_id):
+        for stage_key, stage in (metadata.get("stages") or {}).items():
+            phase, _, name = str(stage_key).partition("/")
+            rows.append({
+                "experiment_id": metadata.get("experiment_id") or store_path.name,
+                "phase": phase,
+                "artifact": name or stage_key,
+                "artifact_id": stage.get("artifact_id"),
+                "status": stage.get("status"),
+                "records": stage.get("records"),
+                "configuration_id": stage.get("configuration_id"),
+                "input_count": len(stage.get("input_artifact_ids") or []),
+                "format": Path(str(stage.get("artifact") or "")).suffix.lstrip(".").upper() or "REFERENCE",
+            })
+    return sorted(rows, key=lambda row: (row["phase"], row["artifact"], row["experiment_id"]))
+
+
 def create_app(output_root: str | Path = "results/experiments", config_dir: str | Path | None = None):
     try:
         from dash import Dash, Input, Output, State, dcc, html, dash_table, no_update
@@ -362,15 +422,118 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         phase: generate_phase_configs(config, phase)
         for phase in configurable_phases
     }
-    app = Dash(__name__, title="RAGBench · Experiment Studio")
+    assets_folder = Path(__file__).resolve().parents[3] / "assets"
+    app = Dash(
+        __name__,
+        title="RAGBench",
+        assets_folder=str(assets_folder),
+    )
 
+    navigation = [
+        ("Overview", "nav-overview", "overview"),
+        ("Experiment Studio", "nav-studio", "configuration"),
+        ("Validation Lab", "nav-validation", "metrics"),
+        ("Test Results", "nav-test", "test-results"),
+        ("Pipeline Explorer", "nav-explorer", "pipeline-explorer"),
+        ("DAG / Lineage", "nav-lineage", "lineage"),
+        ("Runs", "nav-runs", "progress"),
+        ("Artifacts", "nav-artifacts", "artifacts"),
+        ("Settings", "nav-settings", "settings"),
+    ]
     app.layout = html.Div([
-        html.H2("RAGBench · Experiment Studio"),
+        html.Aside([
+            html.Div([
+                html.Div("▧", className="bench-brand-mark"),
+                html.Div("RAG Bench", className="bench-brand-title"),
+            ], className="bench-brand"),
+            html.Div([
+                html.Span("AR", className="bench-workspace-mark"),
+                html.Span("Atlas Research", className="bench-workspace-name"),
+            ], className="bench-workspace"),
+            html.Div("WORKSPACE", className="bench-nav-label"),
+            *[
+                html.Button(
+                    label,
+                    id=button_id,
+                    n_clicks=0,
+                    className="bench-nav-button",
+                    type="button",
+                )
+                for label, button_id, _ in navigation[:6]
+            ],
+            html.Div("OPERAZIONI", className="bench-nav-label bench-nav-label-secondary"),
+            *[
+                html.Button(
+                    label,
+                    id=button_id,
+                    n_clicks=0,
+                    className="bench-nav-button",
+                    type="button",
+                )
+                for label, button_id, _ in navigation[6:]
+            ],
+            html.Div([
+                html.Div(className="bench-sidebar-divider"),
+                html.Div("◈  AMBIENTE LOCALE", className="bench-environment-label"),
+                html.Div("RAGBench / staged pipeline", className="bench-environment-detail"),
+            ], className="bench-environment"),
+        ], className="bench-sidebar"),
+        html.Div([
+            html.Header([
+                html.Div([
+                    html.Div("PROGETTO", className="bench-context-label"),
+                    html.Div("RAGBench", className="bench-context-value"),
+                ]),
+                html.Span("/", className="bench-context-separator"),
+                html.Div([
+                    html.Div("DATASET", className="bench-context-label"),
+                    html.Div(config.settings.dataset_id, className="bench-context-value"),
+                ]),
+                html.Span("/", className="bench-context-separator"),
+                html.Div([
+                    html.Div("ESPERIMENTO", className="bench-context-label"),
+                    html.Div("Selezione corrente", className="bench-context-value"),
+                ]),
+                html.Div("VALIDATION / TEST SEPARATI", className="bench-context-badge"),
+            ], className="bench-topbar"),
+            html.Main([
+                html.Div([
+                    html.Div("RAG BENCHMARK PLATFORM", className="bench-eyebrow"),
+                    html.H2("RAGBench · Experiment Studio"),
+                    html.P("Progetta gli esperimenti, verifica i risultati e ricostruisci ogni dipendenza della pipeline."),
+                ], className="bench-page-heading"),
         html.P("Configura gli esperimenti, controlla il DAG e osserva le metriche mentre gli artefatti vengono salvati."),
         dcc.Tabs(
             id="studio-tabs",
-            value="configuration",
+            value="overview",
+            className="bench-tabs",
             children=[
+                dcc.Tab(label="Overview", value="overview", children=[
+                    html.Div(id="overview-status", className="bench-run-banner"),
+                    html.Div(id="overview-kpis", className="bench-kpi-grid"),
+                    html.Div([
+                        html.Div([
+                            html.H3("Pipeline status"),
+                            html.P("Stato delle fasi e delle configurazioni registrate nel manifest."),
+                            dash_table.DataTable(
+                                id="overview-phase-table",
+                                columns=[
+                                    {"name": label, "id": key} for label, key in [
+                                        ("Fase", "phase"), ("Stato", "status"),
+                                        ("Completate", "completed"), ("Totali", "total"),
+                                        ("Avanzamento %", "percent"),
+                                    ]
+                                ],
+                                data=[], page_size=10,
+                                style_table={"overflowX": "auto"},
+                            ),
+                        ], className="bench-panel"),
+                        html.Div([
+                            html.H3("Attività e diagnostica"),
+                            html.Div(id="overview-diagnostics"),
+                        ], className="bench-panel"),
+                    ], className="bench-two-column"),
+                ]),
                 dcc.Tab(label="Configurazione run", value="configuration", children=[
                     html.H3("Dataset e campionamento"),
                     html.Div([
@@ -518,7 +681,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         "maxHeight": "420px", "overflowY": "auto",
                     }),
                 ]),
-                dcc.Tab(label="Metriche e grafici", value="metrics", children=[
+                dcc.Tab(label="Validation Lab", value="metrics", children=[
                     html.P(
                         "I grafici si aggiornano a ogni polling quando una configurazione salva i propri artefatti. "
                         "Le varianti di annotazione gold restano separate."
@@ -568,16 +731,91 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     ], style={"maxWidth": "360px", "margin": "12px 0"}),
                     dcc.Graph(id="phase-primary-graph", style={"height": "480px"}),
                 ]),
+                dcc.Tab(label="Test Results", value="test-results", children=[
+                    html.Div([
+                        html.H3("Confirmation / test runs"),
+                        html.P(
+                            "Sono elencate soltanto esecuzioni che dichiarano split_role=confirmation "
+                            "e che referenziano uno snapshot di selezione validation congelato."
+                        ),
+                        html.Div(id="test-results-summary", className="bench-inline-summary"),
+                        dash_table.DataTable(
+                            id="test-results-table",
+                            columns=[
+                                {"name": label, "id": key} for label, key in [
+                                    ("Experiment ID", "experiment_id"), ("Dataset", "dataset"),
+                                    ("Split", "split"), ("Stato", "status"),
+                                    ("Validation source", "validation_experiment_id"),
+                                    ("Selection ID", "selection_id"),
+                                    ("Fasi completate", "phases_completed"),
+                                    ("Artefatti", "artifact_count"), ("Completato", "completed_at"),
+                                ]
+                            ],
+                            data=[], page_size=15, sort_action="native", filter_action="native",
+                            style_table={"overflowX": "auto"},
+                        ),
+                    ], className="bench-panel"),
+                ]),
+                dcc.Tab(label="Pipeline Explorer", value="pipeline-explorer", children=[
+                    html.Div([
+                        html.H3("Query-level pipeline trace"),
+                        html.P(
+                            "Seleziona un nodo e un task nella sezione DAG / Lineage per ispezionare "
+                            "gli input, gli output e le metriche persistite per quella query."
+                        ),
+                        html.Pre(id="pipeline-node-detail", className="bench-code-panel"),
+                        html.Pre(id="pipeline-task-detail", className="bench-code-panel"),
+                    ], className="bench-panel"),
+                ]),
+                dcc.Tab(label="Artifacts", value="artifacts", children=[
+                    html.Div([
+                        html.H3("Artifact catalog"),
+                        html.P("Catalogo basato sui manifest effettivi della run selezionata e dei suoi branch."),
+                        dash_table.DataTable(
+                            id="artifact-catalog-table",
+                            columns=[
+                                {"name": label, "id": key} for label, key in [
+                                    ("Esperimento", "experiment_id"), ("Fase", "phase"),
+                                    ("Artefatto", "artifact"), ("ID", "artifact_id"),
+                                    ("Stato", "status"), ("Record", "records"),
+                                    ("Configurazione", "configuration_id"),
+                                    ("Input", "input_count"), ("Formato", "format"),
+                                ]
+                            ],
+                            data=[], page_size=20, sort_action="native", filter_action="native",
+                            style_table={"overflowX": "auto"},
+                        ),
+                    ], className="bench-panel"),
+                ]),
+                dcc.Tab(label="Settings", value="settings", children=[
+                    html.Div([
+                        html.H3("Benchmark settings"),
+                        html.P("Configurazione e conteggio preflight caricati dai file YAML del progetto."),
+                        html.Pre(
+                            json.dumps({
+                                "dataset_id": config.settings.dataset_id,
+                                "dataset_revision": config.settings.revision,
+                                "subsets": list(config.settings.subsets),
+                                "split_roles": dict(config.settings.split_roles),
+                                "seed": config.settings.seed,
+                                "embedding_model": config.settings.embedding_model,
+                                "llm": config.settings.llm,
+                                "preflight": __import__(
+                                    "ragbench.core.configuration",
+                                    fromlist=["preflight"],
+                                ).preflight(config),
+                            }, ensure_ascii=False, indent=2, default=str),
+                            className="bench-code-panel",
+                        ),
+                    ], className="bench-panel"),
+                ]),
             ],
         ),
         dcc.Store(id="active-experiment"),
         dcc.Interval(id="poll", interval=2000, n_intervals=0),
-    ], style={
-        "fontFamily": "system-ui,sans-serif",
-        "maxWidth": "1600px",
-        "margin": "auto",
-        "padding": "20px",
-    })
+            ], className="bench-content"),
+        ], className="bench-main"),
+    ], className="bench-shell")
 
     @app.callback(
         Output("config-selection-summary", "children"),
