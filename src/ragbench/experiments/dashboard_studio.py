@@ -1677,7 +1677,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     html.Div("01 / MONITORAGGIO", id="workspace-page-eyebrow", className="bench-eyebrow"),
                     html.H2("Overview", id="workspace-page-title"),
                     html.P(
-                        "Monitora qualità, costi e avanzamento della pipeline RAG.",
+                        "Monitora lo stato delle fasi, le configurazioni e gli artefatti persistiti.",
                         id="workspace-page-description",
                     ),
                 ], className="bench-page-heading"),
@@ -2513,7 +2513,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         page_context = {
             "overview": (
                 "Overview", "01 / MONITORAGGIO",
-                "Monitora qualità, costi e avanzamento della pipeline RAG.",
+                "Monitora lo stato delle fasi, le configurazioni e gli artefatti persistiti.",
             ),
             "configuration": (
                 "Configurazione run", "02 / PROGETTAZIONE",
@@ -2521,7 +2521,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             ),
             "progress": (
                 "Avanzamento", "03 / OPERAZIONI",
-                "Controlla la coda, lo stato delle fasi e gli artefatti prodotti.",
+                "Controlla avanzamento delle fasi, stati dei nodi e attività recenti.",
             ),
             "lineage": (
                 "DAG / Lineage", "04 / PROVENIENZA",
@@ -2537,11 +2537,11 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             ),
             "pipeline-explorer": (
                 "Pipeline Explorer", "07 / DIAGNOSTICA PER QUERY",
-                "Ispeziona metriche, input e output collegati ai task della pipeline.",
+                "Ispeziona metadati dei nodi, input, output e metriche collegati ai task.",
             ),
             "artifacts": (
                 "Artifacts", "08 / OUTPUT",
-                "Cerca e ispeziona gli artefatti derivati dalle esecuzioni.",
+                "Cerca artefatti nei manifest e ispeziona i metadati effettivamente persistiti.",
             ),
             "settings": (
                 "Settings", "09 / CONFIGURAZIONE",
