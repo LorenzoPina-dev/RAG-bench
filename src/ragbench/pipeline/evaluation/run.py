@@ -289,7 +289,7 @@ def valuta_su_dataset(
                 or f"annotator_{variant_index + 1}"
             )
             variant_alignment = pipeline._engine.align_index(
-                idx, alignment.chunks, gold_variant=variant
+                idx, [chunk.as_dict() for chunk in alignment.chunks], gold_variant=variant
             )
             variant_retrieval = valuta_retrieval(
                 retrieved_ids, variant_alignment, k, cfg.retrieval_mode
