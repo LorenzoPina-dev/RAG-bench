@@ -1275,31 +1275,34 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     @app.callback(
         Output("dag-node-detail", "children"),
         Output("dag-task-table", "data"),
+        Output("pipeline-node-detail", "children"),
         Input("dag-table", "active_cell"),
         State("dag-table", "data"),
         State("active-experiment", "data"),
     )
     def show_dag_node(active_cell, rows, active):
         if not active_cell or not rows or not active:
-            return (
-                "Seleziona un nodo nella tabella per ispezionare gli artefatti e le dipendenze.",
-                [],
-            )
+            message = "Seleziona un nodo nella tabella DAG / Lineage per ispezionare input, output e dipendenze."
+            return message, [], message
         index = int(active_cell.get("row", -1))
         if not 0 <= index < len(rows):
-            return "Nodo non disponibile.", []
+            message = "Nodo non disponibile."
+            return message, [], message
         node = rows[index]
         tasks = load_node_task_records(root, active["experiment_id"], str(node["node_id"]))
+        detail = json.dumps(node, ensure_ascii=False, indent=2, default=str)
         return (
-            json.dumps(node, ensure_ascii=False, indent=2, default=str),
+            detail,
             [
                 {key: value for key, value in task.items() if key != "_record"}
                 for task in tasks
             ],
+            detail,
         )
 
     @app.callback(
         Output("dag-task-detail", "children"),
+        Output("pipeline-task-detail", "children"),
         Input("dag-task-table", "active_cell"),
         State("dag-task-table", "data"),
         State("dag-table", "active_cell"),
@@ -1310,11 +1313,12 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         if (
             not task_cell or not task_rows or not node_cell or not node_rows or not active
         ):
-            return "Seleziona un task per visualizzare le metriche complete."
+            message = "Seleziona un task per visualizzare le metriche e gli artefatti collegati."
+            return message, message
         task_index = int(task_cell.get("row", -1))
         node_index = int(node_cell.get("row", -1))
         if not 0 <= task_index < len(task_rows) or not 0 <= node_index < len(node_rows):
-            return "Task o nodo non disponibile."
+            return "Task o nodo non disponibile.", "Task o nodo non disponibile."
         node_id = str(node_rows[node_index]["node_id"])
         tasks = load_node_task_records(root, active["experiment_id"], node_id)
         selected_id = task_rows[task_index].get("task_id")
@@ -1322,10 +1326,11 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             (task for task in tasks if task.get("task_id") == selected_id),
             None,
         )
-        return json.dumps(
+        detail = json.dumps(
             selected.get("_record") if selected else {},
             ensure_ascii=False, indent=2, default=str,
         )
+        return detail, detail
 
     return app
 
