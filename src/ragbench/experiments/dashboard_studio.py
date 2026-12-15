@@ -695,6 +695,23 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         snapshot = progress_snapshot(root, experiment_id)
         analytics = build_live_analytics(root, experiment_id, stores)
         figures = chunking_figures(analytics["chunking"])
+        chunking_by_node = {
+            str(row.get("node_id")): row for row in analytics["chunking"]
+        }
+        visual_nodes = []
+        for original_node in snapshot["nodes"]:
+            node = dict(original_node)
+            analytics_row = chunking_by_node.get(str(node.get("node_id")))
+            if analytics_row:
+                node.setdefault("skip_reason", analytics_row.get("skip_reason"))
+                node["minimum_chunks_per_question"] = analytics_row.get(
+                    "minimum_chunks_per_question"
+                )
+                node["required_minimum"] = analytics_row.get("required_minimum")
+                node["under_minimum_task_count"] = analytics_row.get(
+                    "under_minimum_task_count"
+                )
+            visual_nodes.append(node)
         with _LOCK:
             runtime = dict(_ACTIVE.get(experiment_id) or {})
         status = snapshot["metadata"].get("status", "starting")
@@ -705,7 +722,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             message += " · worker terminato"
 
         counts = {
-            status: sum(1 for node in snapshot["nodes"] if node.get("status") == status)
+            status: sum(1 for node in visual_nodes if node.get("status") == status)
             for status in ("completed", "running", "skipped", "failed", "pending")
         }
         status_cards = [
@@ -723,7 +740,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             ]
         ]
         dag_rows = []
-        for node in snapshot["nodes"]:
+        for node in visual_nodes:
             timestamps = node.get("timestamps") or {}
             configuration = node.get("configuration") or {}
             dag_rows.append({
@@ -733,6 +750,9 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 "configuration": json.dumps(configuration, ensure_ascii=False, default=str),
                 "status": node.get("status"),
                 "skip_reason": node.get("skip_reason") or node.get("failure_reason"),
+                "min_chunks_per_task": node.get("minimum_chunks_per_question"),
+                "required_minimum": node.get("required_minimum"),
+                "under_minimum_tasks": node.get("under_minimum_task_count"),
                 "parents": ", ".join(node.get("parent_node_ids") or []),
                 "input_artifacts": len(node.get("input_artifact_ids") or []),
                 "output_artifacts": len(node.get("output_artifact_ids") or []),
@@ -744,7 +764,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             message,
             snapshot["rows"],
             dag_rows,
-            lineage_figure(snapshot["nodes"]),
+            lineage_figure(visual_nodes),
             phase_progress_figure(snapshot["rows"]),
             status_cards,
             figures["rank"],
