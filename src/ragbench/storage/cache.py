@@ -31,20 +31,24 @@ def chiave_indice(
     split: str,
     sample_ids: Optional[Iterable[str]] = None,
 ) -> str:
-    testi = []
+    document_fingerprints = []
     for doc in documents:
         testo = doc.get_content() if hasattr(doc, "get_content") else str(doc)
-        metadata = getattr(doc, "metadata", {}) or {}
-        testi.append(
-            [
-                metadata.get("question_id"),
-                metadata.get("doc_idx"),
-                testo,
-            ]
+        metadata = dict(getattr(doc, "metadata", {}) or {})
+        document_fingerprints.append(
+            {
+                # Preserve all provenance/filter fields, not just qid/doc_idx.
+                # A collection with identical text but different task IDs must
+                # never be reused: Qdrant payloads contain those identifiers.
+                "metadata": metadata,
+                "text": testo,
+            }
         )
     config = {
         "kind": "vector_index",
-        "documents": testi,
+        "index_cache_schema": 3,
+        "qdrant_sparse_model": "Qdrant/bm25",
+        "documents": document_fingerprints,
         "chunker_type": chunker_type,
         "chunker_params": chunker_params,
         "embed_model": embed_model,
