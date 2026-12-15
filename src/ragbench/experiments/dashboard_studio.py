@@ -2260,13 +2260,19 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("studio-tabs", "value"),
         *[Output(button_id, "className") for _, button_id, _ in navigation],
         *[Input(button_id, "n_clicks") for _, button_id, _ in navigation],
+        Input("overview-open-lineage", "n_clicks"),
+        Input("overview-open-runs", "n_clicks"),
         prevent_initial_call=True,
     )
     def navigate_workspace(*_clicks):
         import dash
 
         triggered = dash.callback_context.triggered_id
-        selected_page = next(
+        shortcut_pages = {
+            "overview-open-lineage": "lineage",
+            "overview-open-runs": "progress",
+        }
+        selected_page = shortcut_pages.get(triggered) or next(
             (page for _, button_id, page in navigation if button_id == triggered),
             "overview",
         )
