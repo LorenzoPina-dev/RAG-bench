@@ -334,3 +334,32 @@ def test_semantic_sentence_embedding_cache_is_buffer_specific():
     )._sentence_groups(sentences)
 
     assert len(model.calls) == 2
+
+def test_hierarchical_chunking_ignores_long_metadata_until_after_splitting():
+    """Large provenance metadata must not consume the smallest hierarchical leaf budget."""
+    from ragbench.chunking.tokenizer import count_tokens
+
+    source = " ".join(f"sourceword{index}" for index in range(600))
+    long_metadata = " ".join(f"provenance{index}" for index in range(120))
+    document = Document(
+        text=source,
+        metadata={
+            "task_id": "task-with-long-provenance",
+            "question_id": 0,
+            "document_id": "document-1",
+            "provenance_blob": long_metadata,
+        },
+    )
+    splitter = crea_splitter(
+        "hierarchical",
+        chunk_sizes=[128, 64],
+        chunk_overlap=0,
+    )
+
+    nodes = splitter.get_nodes_from_documents([document])
+
+    assert nodes
+    assert all(node.metadata["task_id"] == "task-with-long-provenance" for node in nodes)
+    assert all(node.metadata["provenance_blob"] == long_metadata for node in nodes)
+    assert all(count_tokens(node.get_content()) <= 64 for node in nodes)
+
