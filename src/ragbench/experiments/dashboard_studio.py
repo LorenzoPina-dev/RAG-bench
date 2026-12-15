@@ -1691,23 +1691,35 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     html.Div(id="overview-kpis", className="bench-kpi-grid"),
                     html.Div([
                         html.Div([
-                            html.H3("Pipeline status"),
-                            html.P("Stato delle fasi e delle configurazioni registrate nel manifest."),
-                            dash_table.DataTable(
-                                id="overview-phase-table",
-                                columns=[
-                                    {"name": label, "id": key} for label, key in [
-                                        ("Fase", "phase"), ("Stato", "status"),
-                                        ("Completate", "completed"), ("Totali", "total"),
-                                        ("Avanzamento %", "percent"),
-                                    ]
-                                ],
-                                data=[], page_size=10,
-                                style_table={"overflowX": "auto"},
-                            ),
+                            html.Div([
+                                html.Div([
+                                    html.H3("Pipeline end-to-end"),
+                                    html.P("Stato delle fasi e delle configurazioni registrate nei manifest persistiti."),
+                                ]),
+                                html.Button(
+                                    "Apri DAG / Lineage  →", id="overview-open-lineage",
+                                    n_clicks=0, className="bench-button-secondary",
+                                ),
+                            ], className="bench-panel-header"),
+                            html.Div(id="overview-phase-table", className="bench-pipeline-strip"),
+                        ], className="bench-panel"),
+                    ], className="bench-pipeline-scroll"),
+                    html.Div([
+                        html.Div([
+                            html.Div([
+                                html.H3("Attività recente"),
+                                html.Button(
+                                    "Apri avanzamento  →", id="overview-open-runs",
+                                    n_clicks=0, className="bench-button-secondary",
+                                ),
+                            ], className="bench-panel-header"),
+                            html.Div(id="overview-recent-activity"),
                         ], className="bench-panel"),
                         html.Div([
-                            html.H3("Attività e diagnostica"),
+                            html.Div([
+                                html.H3("Diagnostica"),
+                                html.Span("STATO RUN", className="bench-panel-tag"),
+                            ], className="bench-panel-header"),
                             html.Div(id="overview-diagnostics"),
                         ], className="bench-panel"),
                     ], className="bench-two-column"),
@@ -2267,32 +2279,52 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     @app.callback(
         Output("overview-status", "children"),
         Output("overview-kpis", "children"),
-        Output("overview-phase-table", "data"),
+        Output("overview-phase-table", "children"),
+        Output("overview-recent-activity", "children"),
         Output("overview-diagnostics", "children"),
         Input("poll", "n_intervals"),
         Input("active-experiment", "data"),
     )
     def refresh_overview(_tick, active):
         if not active:
-            return (
+            empty_banner = html.Div([
+                html.Div("NESSUNA RUN SELEZIONATA", className="bench-banner-label"),
+                html.Div(
+                    "Avvia un esperimento per visualizzare metriche e avanzamento reali.",
+                    className="bench-banner-title",
+                ),
+                html.Div(
+                    "I valori compariranno dopo la persistenza dei primi manifest.",
+                    className="bench-banner-foot",
+                ),
+            ], className="bench-run-banner-inner")
+            empty_cards = [
                 html.Div([
-                    html.Div("NESSUNA RUN SELEZIONATA", className="bench-banner-label"),
-                    html.Div("Avvia un esperimento per visualizzare metriche e avanzamento reali.", className="bench-banner-title"),
-                ], className="bench-run-banner-inner"),
-                [
-                    html.Div([html.Div("Esperimenti", className="bench-kpi-label"), html.Div("—", className="bench-kpi-value"), html.Div("Nessuna run selezionata", className="bench-kpi-foot")], className="bench-kpi-card"),
-                    html.Div([html.Div("Configurazioni", className="bench-kpi-label"), html.Div("—", className="bench-kpi-value"), html.Div("Non disponibile", className="bench-kpi-foot")], className="bench-kpi-card"),
-                    html.Div([html.Div("Completate", className="bench-kpi-label"), html.Div("—", className="bench-kpi-value"), html.Div("Non disponibile", className="bench-kpi-foot")], className="bench-kpi-card"),
-                    html.Div([html.Div("Artefatti", className="bench-kpi-label"), html.Div("—", className="bench-kpi-value"), html.Div("Non disponibile", className="bench-kpi-foot")], className="bench-kpi-card"),
-                ],
-                [],
-                html.Div("Non sono ancora presenti dati di esecuzione per questa sessione.", className="bench-empty-state"),
+                    html.Div(label, className="bench-kpi-label"),
+                    html.Div("—", className="bench-kpi-value"),
+                    html.Div("Non disponibile senza una run selezionata", className="bench-kpi-foot"),
+                ], className="bench-kpi-card")
+                for label in ("Configurazioni", "Completate", "In esecuzione", "Artefatti")
+            ]
+            return (
+                empty_banner,
+                empty_cards,
+                [html.Div("In attesa di un esperimento.", className="bench-empty-state")],
+                html.Div("Nessuna attività persistita.", className="bench-empty-state"),
+                html.Div(
+                    "Non sono ancora presenti dati di esecuzione per questa sessione.",
+                    className="bench-empty-state",
+                ),
             )
+
         experiment_id = str(active.get("experiment_id") or "")
         if not experiment_id:
-            return "ID esperimento non valido.", [], [], "Metadati non disponibili."
+            message = html.Div("ID esperimento non valido.", className="bench-empty-state")
+            return message, [], [], message, "Metadati non disponibili."
+
         snapshot = progress_snapshot(root, experiment_id)
         nodes = snapshot.get("nodes") or []
+        phase_rows = snapshot.get("rows") or []
         metadata = snapshot.get("metadata") or {}
         statuses = {
             key: sum(1 for node in nodes if node.get("status") == key)
@@ -2304,42 +2336,108 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             for _, store_meta in _stores(root, experiment_id)
         )
         status = str(metadata.get("status") or "starting")
+        completed_pct = round(100 * statuses["completed"] / total_configs) if total_configs else 0
         banner = html.Div([
-            html.Div(f"{status.upper()}  /  {experiment_id}", className="bench-banner-label"),
-            html.Div(
-                f"{metadata.get('subset', 'dataset non specificato')} · {metadata.get('split_role', 'split non specificato')} · seed {metadata.get('seed', '—')}",
-                className="bench-banner-title",
-            ),
-            html.Div(
-                f"{statuses['completed']} configurazioni completate · {statuses['running']} in esecuzione · {statuses['failed']} fallite",
-                className="bench-banner-foot",
-            ),
+            html.Div([
+                html.Div(f"{status.upper()}  /  {experiment_id}", className="bench-banner-label"),
+                html.Div(
+                    f"{metadata.get('subset', 'dataset non specificato')}  /  "
+                    f"{metadata.get('split_role', 'split non specificato')}  /  "
+                    f"seed {metadata.get('seed', '—')}",
+                    className="bench-banner-title",
+                ),
+                html.Div(
+                    f"{statuses['completed']} configurazioni completate  ·  "
+                    f"{statuses['pending']} in attesa  ·  {statuses['running']} in corso  ·  "
+                    f"{statuses['failed']} errori",
+                    className="bench-banner-foot",
+                ),
+            ]),
+            html.Div([
+                html.Div([
+                    html.Span("Configurazioni completate"),
+                    html.Strong(f"{completed_pct}%"),
+                ], className="bench-banner-progress-head"),
+                html.Div([
+                    html.Div(
+                        style={"width": f"{completed_pct}%"},
+                        className="bench-progress-fill",
+                    ),
+                ], className="bench-progress-track"),
+            ], className="bench-banner-progress"),
         ], className="bench-run-banner-inner")
-        kpis = [
-            ("Configurazioni", total_configs, "Nodi reali nel lineage"),
-            ("Completate", statuses["completed"], "Configurazioni terminali riuscite"),
-            ("In esecuzione", statuses["running"], "Stato registrato dal backend"),
-            ("Artefatti", artifact_count, "Voci presenti nei manifest"),
-        ]
+
         cards = [
             html.Div([
                 html.Div(label, className="bench-kpi-label"),
                 html.Div(str(value), className="bench-kpi-value"),
                 html.Div(foot, className="bench-kpi-foot"),
             ], className="bench-kpi-card")
-            for label, value, foot in kpis
+            for label, value, foot in [
+                ("Configurazioni", total_configs, "Nodi reali nel lineage"),
+                ("Completate", statuses["completed"], "Configurazioni terminali riuscite"),
+                ("In esecuzione", statuses["running"], "Stato registrato dal backend"),
+                ("Artefatti", artifact_count, "Voci presenti nei manifest"),
+            ]
         ]
+
+        phase_names = {
+            "chunking": "Chunking",
+            "embedding": "Embedding",
+            "query_processing": "Query Processing",
+            "retrieval": "Retrieval",
+            "reranking": "Reranking",
+            "prompting": "Prompting",
+        }
+        phase_cards = []
+        for index, phase in enumerate(PHASES, start=1):
+            rows_for_phase = [row for row in phase_rows if row.get("phase") == phase]
+            nodes_for_phase = [node for node in nodes if node.get("phase") == phase]
+            if not rows_for_phase and not nodes_for_phase:
+                continue
+            total = sum(int(row.get("total") or 0) for row in rows_for_phase)
+            completed = sum(int(row.get("completed") or 0) for row in rows_for_phase)
+            observed_statuses = {str(node.get("status") or "pending") for node in nodes_for_phase}
+            if "failed" in observed_statuses:
+                phase_status = "failed"
+            elif "running" in observed_statuses:
+                phase_status = "running"
+            elif total and completed >= total:
+                phase_status = "completed"
+            elif observed_statuses and observed_statuses.issubset({"skipped"}):
+                phase_status = "skipped"
+            else:
+                phase_status = "pending"
+            status_labels = {
+                "completed": "✓ Completato",
+                "running": "● In corso",
+                "failed": "! Errore",
+                "skipped": "Saltata",
+                "pending": "In attesa",
+            }
+            phase_cards.append(html.Div([
+                html.Div(f"{index:02d}", className="bench-phase-index"),
+                html.Div(
+                    phase_names.get(phase, phase.replace("_", " ").title()),
+                    className="bench-phase-name",
+                ),
+                html.Div(
+                    status_labels.get(phase_status, phase_status),
+                    className=f"bench-phase-status is-{phase_status}",
+                ),
+            ], className=f"bench-phase-card is-{phase_status}"))
+
         diagnostics = [
             html.Div([
                 html.Span(str(statuses[key]), className=f"bench-status-count bench-status-{key}"),
                 html.Span(label),
             ], className="bench-diagnostic-row")
             for key, label in [
-                ("completed", "Completed"),
-                ("running", "Running"),
-                ("pending", "Pending / queued"),
-                ("skipped", "Skipped / not eligible"),
-                ("failed", "Failed"),
+                ("completed", "Completate"),
+                ("running", "In corso"),
+                ("pending", "In coda / in attesa"),
+                ("skipped", "Non idonee / skipped"),
+                ("failed", "Errori"),
             ]
         ]
         failures = [
@@ -2351,7 +2449,10 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             diagnostics.append(html.H4("Motivi registrati"))
             diagnostics.extend(
                 html.Div([
-                    html.Strong(f"{node.get('phase')} · {node.get('configuration_id')}"),
+                    html.Strong(
+                        f"{node.get('phase')}  ·  "
+                        f"{node.get('configuration_id') or node.get('node_id')}"
+                    ),
                     html.Div(
                         str(node.get("failure_reason") or node.get("skip_reason")),
                         className="bench-diagnostic-reason",
@@ -2360,8 +2461,47 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 for node in failures[:6]
             )
         else:
-            diagnostics.append(html.Div("Nessun errore o motivo di skip registrato.", className="bench-empty-state"))
-        return banner, cards, snapshot.get("rows") or [], diagnostics
+            diagnostics.append(
+                html.Div(
+                    "Nessun errore o motivo di skip registrato.",
+                    className="bench-empty-state",
+                )
+            )
+
+        def timestamp_for(node):
+            timestamps = node.get("timestamps") or {}
+            return str(timestamps.get("completed_at") or timestamps.get("started_at") or "")
+
+        recent_nodes = sorted(nodes, key=timestamp_for, reverse=True)[:4]
+        if recent_nodes:
+            recent_activity = [
+                html.Div([
+                    html.Div([
+                        html.Div(
+                            f"{node.get('phase', 'Fase')}  ·  "
+                            f"{node.get('configuration_id') or node.get('node_id')}",
+                            className="bench-activity-main",
+                        ),
+                        html.Div(
+                            str(node.get("branch") or node.get("experiment") or experiment_id)
+                            + (f"  ·  {timestamp_for(node)}" if timestamp_for(node) else ""),
+                            className="bench-activity-meta",
+                        ),
+                    ]),
+                    html.Span(
+                        str(node.get("status") or "unknown").replace("_", " ").title(),
+                        className=f"bench-status-pill {node.get('status') or 'pending'}",
+                    ),
+                ], className="bench-activity-row")
+                for node in recent_nodes
+            ]
+        else:
+            recent_activity = html.Div(
+                "Non ci sono ancora nodi persistiti per questa esecuzione.",
+                className="bench-empty-state",
+            )
+
+        return banner, cards, phase_cards, recent_activity, diagnostics
 
     @app.callback(
         Output("phases", "value", allow_duplicate=True),
