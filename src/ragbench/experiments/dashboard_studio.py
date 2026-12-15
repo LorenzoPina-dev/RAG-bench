@@ -3681,7 +3681,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("dag-task-table", "data"),
         Output("pipeline-node-detail", "children"),
         Input("dag-table", "active_cell"),
-        State("dag-table", "data"),
+        State("dag-table", "derived_viewport_data"),
         State("active-experiment", "data"),
     )
     def show_dag_node(active_cell, rows, active):
@@ -3786,9 +3786,9 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("dag-task-detail", "children"),
         Output("pipeline-task-detail", "children"),
         Input("dag-task-table", "active_cell"),
-        State("dag-task-table", "data"),
+        State("dag-task-table", "derived_viewport_data"),
         State("dag-table", "active_cell"),
-        State("dag-table", "data"),
+        State("dag-table", "derived_viewport_data"),
         State("active-experiment", "data"),
     )
     def show_dag_task(task_cell, task_rows, node_cell, node_rows, active):
