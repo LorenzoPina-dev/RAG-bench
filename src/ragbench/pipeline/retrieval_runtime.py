@@ -12,7 +12,9 @@ from llama_index.core.vector_stores import (
     MetadataFilters,
 )
 
-from ragbench.framework import costruisci_retriever
+from ragbench.retrieval.bm25 import build_bm25_retriever, nodes_for_question
+from ragbench.retrieval.dense import build_dense_retriever
+from ragbench.retrieval.hybrid import WeightedHybridRetriever
 
 
 class RetrievalRuntime:
@@ -41,6 +43,9 @@ class RetrievalRuntime:
     def nodes_for_question(self, question_id: int) -> List[Any]:
         return self._nodes_by_question.get(question_id, [])
 
+    def _all_nodes(self) -> List[Any]:
+        return [node for nodes in self._nodes_by_question.values() for node in nodes]
+
     def verify_task_isolation(self, nodes: List[Any], question_id: int) -> None:
         """Fail closed if any candidate/result belongs to another task."""
         expected_task = self._task_ids.get(question_id)
@@ -60,17 +65,32 @@ class RetrievalRuntime:
                     f"the active task ({expected_task}); got {actual_task!r}."
                 )
 
-    def _build(self, *, filters=None, index=None):
-        return costruisci_retriever(
-            index or self.indice,
-            strategy=self.cfg.retrieval,
-            top_k=self.cfg.pool_size,
-            sparse_top_k=self.cfg.sparse_top_k or self.cfg.pool_size,
-            filters=filters,
-            fusion=self.cfg.hybrid_fusion,
-            dense_weight=self.cfg.dense_weight,
-            weighted_fusion_method=self.cfg.weighted_fusion_method,
-        )
+    def _build(self, *, filters=None, index=None, nodes=None):
+        """Build a retriever from the strategy's actual, explicitly scoped inputs."""
+        target = index or self.indice
+        scoped_nodes = list(nodes if nodes is not None else getattr(target, "nodes", []))
+        if self.cfg.retrieval == "sparse":
+            return build_bm25_retriever(scoped_nodes, self.cfg.pool_size)
+        if target is None or getattr(target, "index", None) is None:
+            raise ValueError(
+                f"{self.cfg.retrieval} retrieval requires a vector index built from persisted embeddings."
+            )
+        dense = build_dense_retriever(target.index, self.cfg.pool_size, filters)
+        if self.cfg.retrieval == "dense":
+            return dense
+        if self.cfg.retrieval == "hybrid":
+            sparse = build_bm25_retriever(
+                scoped_nodes, self.cfg.sparse_top_k or self.cfg.pool_size
+            )
+            use_rrf = str(self.cfg.hybrid_fusion).lower() == "rrf"
+            return WeightedHybridRetriever(
+                dense,
+                sparse,
+                top_k=self.cfg.pool_size,
+                dense_weight=0.5 if use_rrf else self.cfg.dense_weight,
+                method="weighted_rrf" if use_rrf else self.cfg.weighted_fusion_method,
+            )
+        raise ValueError(f"Unknown retrieval strategy: {self.cfg.retrieval!r}")
 
     def retriever_for_question_controlled(self, question_id: int):
         if not self.nodes_for_question(question_id):
@@ -82,23 +102,29 @@ class RetrievalRuntime:
             self.cfg.retrieval,
             question_id,
             self.cfg.pool_size,
+            self.cfg.sparse_top_k,
             self.cfg.hybrid_fusion,
             self.cfg.dense_weight,
             self.cfg.weighted_fusion_method,
         )
         if key in self._retrievers:
             return self._retrievers[key]
-        retriever = self._build(filters=self.filters(question_id))
+        retriever = self._build(
+            filters=self.filters(question_id),
+            nodes=nodes_for_question(self._all_nodes(), question_id),
+        )
         self._retrievers[key] = retriever
         return retriever
 
     def retriever_for_question_isolated(self, question_id: int):
         """Temporary index with only this question's nodes."""
-        from ragbench.framework import costruisci_indice_da_nodi
-
         nodi = self.nodes_for_question(question_id)
         if not nodi:
             raise ValueError(f"Nessun nodo per la domanda {question_id}")
+        if self.cfg.retrieval == "sparse":
+            return self._build(nodes=nodi)
+        from ragbench.framework import costruisci_indice_da_nodi
+
         indice = costruisci_indice_da_nodi(
             nodi,
             alignment_engine=self._engine,
@@ -106,7 +132,7 @@ class RetrievalRuntime:
             vector_similarity=self.cfg.retrieval_similarity,
         )
         self._temp_indices[question_id] = indice
-        return self._build(filters=None, index=indice)
+        return self._build(filters=None, index=indice, nodes=nodi)
 
     def close_temp_index(self, question_id: int) -> None:
         indice = self._temp_indices.pop(question_id, None)
@@ -123,13 +149,14 @@ class RetrievalRuntime:
             "global",
             self.cfg.retrieval,
             self.cfg.pool_size,
+            self.cfg.sparse_top_k,
             self.cfg.hybrid_fusion,
             self.cfg.dense_weight,
             self.cfg.weighted_fusion_method,
         )
         if key in self._retrievers:
             return self._retrievers[key]
-        retriever = self._build(filters=None)
+        retriever = self._build(filters=None, nodes=self._all_nodes())
         self._retrievers[key] = retriever
         return retriever
 

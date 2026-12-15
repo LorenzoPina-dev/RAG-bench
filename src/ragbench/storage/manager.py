@@ -162,6 +162,50 @@ class ExperimentStore:
             raise ValueError("Artifact name must be a simple name without extension.")
         return self.phase_dir(phase) / f"{name}.parquet"
 
+    def _referenced_artifact_path(self, stage: Mapping[str, Any]) -> Path:
+        reference = stage.get("artifact_ref")
+        if not isinstance(reference, Mapping):
+            return self.root / str(stage.get("artifact") or "")
+        experiment_id = str(reference.get("experiment_id") or "")
+        relative = Path(str(reference.get("artifact") or ""))
+        if (
+            not experiment_id or Path(experiment_id).name != experiment_id
+            or relative.is_absolute() or ".." in relative.parts or not relative.parts
+        ):
+            raise ValueError("Invalid artifact reference in experiment metadata.")
+        base = (self.root.parent / experiment_id).resolve()
+        target = (base / relative).resolve()
+        if base not in target.parents:
+            raise ValueError("Artifact reference escapes its source experiment.")
+        return target
+
+    def register_artifact_reference(
+        self, source_store: "ExperimentStore", phase: str, name: str
+    ) -> str:
+        """Register a read-only reference to an immutable artifact in an ancestor store."""
+        stage_key = f"{phase}/{name}"
+        source_stage = source_store.metadata.get("stages", {}).get(stage_key)
+        if not isinstance(source_stage, Mapping) or source_stage.get("status") != "completed":
+            raise ValueError(f"Cannot reference incomplete or missing artifact {stage_key}.")
+        source_path = source_store._referenced_artifact_path(source_stage)
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Referenced artifact is missing: {source_path}")
+        reference = source_stage.get("artifact_ref")
+        artifact_ref = dict(reference) if isinstance(reference, Mapping) else {
+            "experiment_id": source_store.experiment_id,
+            "artifact": str(source_stage.get("artifact") or ""),
+        }
+        previous = self.metadata["stages"].get(stage_key)
+        if previous:
+            if previous.get("artifact_id") == source_stage.get("artifact_id") and previous.get("artifact_ref") == artifact_ref:
+                return str(previous["artifact_id"])
+            raise FileExistsError(f"Refusing to replace existing stage reference {stage_key}.")
+        self.metadata["stages"][stage_key] = {
+            **dict(source_stage), "artifact_ref": artifact_ref, "read_only_reference": True,
+        }
+        self._save_metadata()
+        return str(source_stage["artifact_id"])
+
     def write_parquet(
         self,
         phase: str,
@@ -185,6 +229,8 @@ class ExperimentStore:
         artifact_id = f"sha256:{payload_hash}"
         stage_key = f"{phase}/{name}"
         previous = self.metadata["stages"].get(stage_key)
+        if previous and previous.get("read_only_reference"):
+            raise FileExistsError(f"Refusing to overwrite read-only referenced artifact {stage_key}.")
         if path.exists():
             if previous and previous.get("artifact_id") == artifact_id:
                 return artifact_id
@@ -207,7 +253,12 @@ class ExperimentStore:
         return artifact_id
 
     def read_parquet(self, phase: str, name: str) -> list[dict[str, Any]]:
-        path = self.artifact_path(phase, name)
+        stage = self.metadata.get("stages", {}).get(f"{phase}/{name}")
+        path = (
+            self._referenced_artifact_path(stage)
+            if isinstance(stage, Mapping) and stage.get("artifact_ref")
+            else self.artifact_path(phase, name)
+        )
         return read_records(path)
 
     def reusable_artifact(
@@ -219,8 +270,12 @@ class ExperimentStore:
         input_artifact_ids: Sequence[str],
     ) -> str | None:
         """Return the existing artifact ID only when its inputs still match."""
-        path = self.artifact_path(phase, name)
         stage = self.metadata["stages"].get(f"{phase}/{name}", {})
+        path = (
+            self._referenced_artifact_path(stage)
+            if stage.get("artifact_ref")
+            else self.artifact_path(phase, name)
+        )
         if (
             path.is_file()
             and stage.get("status") == "completed"

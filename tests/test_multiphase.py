@@ -33,6 +33,9 @@ def test_branch_copy_preserves_artifact_ids_and_does_not_copy_sibling_links(tmp_
     assert child.read_parquet("chunking", "chunks") == [
         {"configuration_id": "chunk-a", "text": "source chunk"}
     ]
+    assert child.metadata["stages"]["chunking/chunks"]["read_only_reference"] is True
+    assert child.metadata["stages"]["chunking/chunks"]["artifact_ref"]["experiment_id"] == "parent"
+    assert not child.artifact_path("chunking", "chunks").exists()
     assert child.metadata["parent_experiment_id"] == "parent"
     assert child.metadata["branch_configuration_id"] == "chunk-a"
     assert "branch_experiments" not in child.metadata
@@ -48,13 +51,16 @@ def test_dashboard_phase_dependencies_are_validated():
     import pytest
     from ragbench.experiments.dashboard_studio import validate_phase_dependencies
 
+    assert validate_phase_dependencies(["chunking", "retrieval"]) == (
+        "chunking", "retrieval"
+    )
     assert validate_phase_dependencies(["chunking", "embedding", "retrieval"]) == (
         "chunking", "embedding", "retrieval"
     )
     with pytest.raises(ValueError, match="embedding richiede chunking"):
         validate_phase_dependencies(["embedding"])
     with pytest.raises(ValueError, match="reranking richiede"):
-        validate_phase_dependencies(["chunking", "embedding", "reranking"])
+        validate_phase_dependencies(["chunking", "reranking"])
 
 
 def test_dashboard_progress_reads_incremental_chunk_artifacts(tmp_path):

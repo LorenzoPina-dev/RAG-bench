@@ -1,33 +1,67 @@
-"""Deterministic selection of upstream phase configurations.
+"""Deterministic, metric-aware upstream configuration selection.
 
-Ranking follows the primary metric declared by the shared metric contract.
-Only completed configurations with at least one finite primary-metric value are
-eligible; ties are resolved by configuration_id for reproducibility.
+Chunking candidates are compared on a common task cohort using independent
+quality dimensions. Gold annotators remain separate observations and are
+macro-averaged per task; their spans are never unioned. Query processing is
+never selected on transform success: every transform configuration must be
+evaluated by downstream retrieval.
 """
 from __future__ import annotations
 
 import math
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from ragbench.evaluation.metric_contract import extract_metric, primary_metric_key, primary_metric_path
+
+
+DEFAULT_CHUNKING_WEIGHTS: dict[str, float] = {
+    "gold_single_chunk_integrity": 0.30,
+    "gold_span_coverage": 0.20,
+    "sentence_boundary_preservation": 0.15,
+    "gold_fragmentation": 0.15,
+    "word_redundancy": 0.10,
+    "source_word_coverage": 0.10,
+}
+_CHUNKING_PATHS: dict[str, tuple[str, ...]] = {
+    "gold_single_chunk_integrity": ("gold", "gold_span_integrity_single_chunk"),
+    "gold_span_coverage": ("gold", "gold_span_coverage"),
+    "sentence_boundary_preservation": ("integrity", "sentence_boundary_preservation_rate"),
+    "gold_fragmentation": ("gold", "gold_sentence_fragmentation_rate"),
+    "word_redundancy": ("overlap_redundancy", "word_duplication_rate"),
+    "source_word_coverage": ("overlap_redundancy", "unique_source_word_coverage"),
+}
+_MINIMIZE_CHUNKING_METRICS = {"gold_fragmentation", "word_redundancy"}
 
 
 @dataclass(frozen=True)
 class SelectionPolicy:
     mode: str = "top"
     k: int = 3
+    metric_weights: Mapping[str, float] = field(default_factory=lambda: dict(DEFAULT_CHUNKING_WEIGHTS))
+    pareto: bool = True
 
     def __post_init__(self) -> None:
         if self.mode not in {"top", "best_k", "all"}:
             raise ValueError("Selection mode must be 'top', 'best_k' or 'all'.")
         if self.k < 1:
             raise ValueError("Selection k must be >= 1.")
+        weights = dict(self.metric_weights)
+        if any(
+            key not in _CHUNKING_PATHS
+            or isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or float(value) <= 0
+            for key, value in weights.items()
+        ):
+            raise ValueError("Chunking metric weights must be positive finite values with known keys.")
+        if not weights:
+            raise ValueError("At least one chunking metric weight is required.")
 
 
 def _primary_metric_path(phase: str) -> tuple[str, ...]:
-    # Backward-compatible name; contract owns the mapping.
     return primary_metric_path(phase)
 
 
@@ -40,15 +74,185 @@ def _nested_value(value: Mapping[str, Any], path: Sequence[str]) -> Any:
     return current
 
 
-def rank_upstream_configurations(
-    records: Sequence[Mapping[str, Any]], phase: str
-) -> list[dict[str, Any]]:
-    """Rank configurations on the same evaluable task cohort.
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
 
-    A per-configuration mean over different task sets is not a fair comparison.
-    The ranking therefore uses the intersection of task IDs with a finite
-    primary metric for every eligible configuration.
-    """
+
+def _chunking_metric_value(record: Mapping[str, Any], metric: str) -> float | None:
+    metrics = record.get("metrics") or {}
+    chunking = metrics.get("chunking") or metrics.get("chunking_metrics") or {}
+    path = _CHUNKING_PATHS[metric]
+    # Gold variants are independently measured; only their scalar scores are
+    # macro-averaged, never their spans or source offsets.
+    if path[0] == "gold":
+        annotators = metrics.get("by_annotator") or {}
+        values = [
+            _finite(_nested_value(value.get("gold") or {}, path[1:]))
+            for value in annotators.values()
+            if isinstance(value, Mapping)
+        ]
+        values = [value for value in values if value is not None]
+        if values:
+            return sum(values) / len(values)
+    value = _finite(_nested_value(chunking, path))
+    if metric == "source_word_coverage" and value is None:
+        value = _finite((chunking.get("overlap_redundancy") or {}).get("source_word_coverage_lower_bound"))
+    return value
+
+
+def _rank_chunking(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    metric_weights: Mapping[str, float] | None = None,
+    pareto: bool = True,
+) -> list[dict[str, Any]]:
+    weights = dict(metric_weights or DEFAULT_CHUNKING_WEIGHTS)
+    values: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+    for record in records:
+        if record.get("status", "completed") != "completed":
+            continue
+        config_id = str(record.get("configuration_id") or "")
+        task_id = str(record.get("example_id") or record.get("task_id") or "")
+        if not config_id or not task_id:
+            continue
+        for metric in weights:
+            score = _chunking_metric_value(record, metric)
+            if score is not None:
+                if task_id in values[config_id][metric]:
+                    raise ValueError(f"Duplicate chunking metric for {config_id}/{task_id}/{metric}.")
+                values[config_id][metric][task_id] = score
+    if not values:
+        return []
+
+    common_by_metric: dict[str, set[str]] = {}
+    metric_means: dict[str, dict[str, float]] = defaultdict(dict)
+    metric_counts: dict[str, int] = {}
+    for metric in weights:
+        config_sets = [
+            set(by_task[metric]) for by_task in values.values()
+            if metric in by_task and by_task[metric]
+        ]
+        if len(config_sets) != len(values):
+            continue
+        common = set.intersection(*config_sets) if config_sets else set()
+        if common:
+            common_by_metric[metric] = common
+
+    # Composite scores must use exactly the same task cohort for every
+    # dimension. Do not mix metric means computed on different populations.
+    available = list(common_by_metric)
+    common_tasks = (
+        set.intersection(*common_by_metric.values()) if common_by_metric else set()
+    )
+    if not available or not common_tasks:
+        return []
+    for metric in available:
+        metric_counts[metric] = len(common_tasks)
+        for config_id, by_metric in values.items():
+            task_values = by_metric[metric]
+            metric_means[config_id][metric] = (
+                sum(task_values[task_id] for task_id in common_tasks)
+                / len(common_tasks)
+            )
+    total_weight = sum(float(weights[metric]) for metric in available)
+    oriented: dict[str, dict[str, float]] = defaultdict(dict)
+    for config_id in values:
+        for metric in available:
+            raw = metric_means[config_id][metric]
+            oriented[config_id][metric] = 1.0 - raw if metric in _MINIMIZE_CHUNKING_METRICS else raw
+    composite = {
+        config_id: sum(oriented[config_id][metric] * float(weights[metric]) for metric in available) / total_weight
+        for config_id in values
+    }
+
+    fronts = {config_id: 0 for config_id in values}
+    remaining = set(values)
+    if pareto:
+        front = 1
+        while remaining:
+            current = [
+                candidate for candidate in remaining
+                if not any(
+                    other != candidate
+                    and all(oriented[other][metric] >= oriented[candidate][metric] for metric in available)
+                    and any(oriented[other][metric] > oriented[candidate][metric] for metric in available)
+                    for other in remaining
+                )
+            ]
+            if not current:
+                break
+            for config_id in current:
+                fronts[config_id] = front
+            remaining.difference_update(current)
+            front += 1
+
+    common_tasks = sorted(common_tasks)
+    ranked = []
+    for config_id in values:
+        ranked.append({
+            "configuration_id": config_id,
+            "primary_metric": "chunking.multi_metric_composite",
+            "metric_path": "metrics.chunking",
+            "direction": "max",
+            "mean": composite[config_id],
+            "composite_score": composite[config_id],
+            "metric_scores": {
+                metric: {
+                    "raw_mean": metric_means[config_id][metric],
+                    "oriented_score": oriented[config_id][metric],
+                    "weight": float(weights[metric]),
+                    "n": metric_counts[metric],
+                }
+                for metric in available
+            },
+            "pareto_front": fronts[config_id] if pareto else None,
+            "n": len(common_tasks),
+            "common_task_ids": common_tasks,
+        })
+    ranked.sort(key=lambda row: (
+        row["pareto_front"] if pareto else 1,
+        -row["composite_score"],
+        row["configuration_id"],
+    ))
+    for rank, row in enumerate(ranked, start=1):
+        row["rank"] = rank
+    return ranked
+
+
+def rank_upstream_configurations(
+    records: Sequence[Mapping[str, Any]],
+    phase: str,
+    *,
+    metric_weights: Mapping[str, float] | None = None,
+    pareto: bool = True,
+) -> list[dict[str, Any]]:
+    """Rank eligible configurations on identical task populations."""
+    if phase == "query_processing":
+        config_ids = sorted({
+            str(record.get("configuration_id") or "")
+            for record in records
+            if record.get("configuration_id") and record.get("status", "completed") == "completed"
+        })
+        return [
+            {
+                "configuration_id": config_id,
+                "primary_metric": None,
+                "metric_path": None,
+                "direction": "none",
+                "mean": None,
+                "selection_reason": "all_configurations_required_for_downstream_evaluation",
+                "rank": index,
+                "n": None,
+                "common_task_ids": [],
+            }
+            for index, config_id in enumerate(config_ids, start=1)
+        ]
+    if phase == "chunking":
+        return _rank_chunking(records, metric_weights=metric_weights, pareto=pareto)
+
     from ragbench.reporting.phase_report import CATALOG
 
     path = _primary_metric_path(phase)
@@ -65,24 +269,17 @@ def rank_upstream_configurations(
         raw = extract_metric(record, phase)
         if raw is None:
             raw = _nested_value(record.get("metrics") or {}, path)
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-            continue
-        number = float(raw)
-        if not math.isfinite(number):
+        number = _finite(raw)
+        if number is None:
             continue
         if task_id in values[config_id]:
-            raise ValueError(
-                f"Duplicate primary-metric record for {phase}/{config_id}/{task_id}."
-            )
+            raise ValueError(f"Duplicate primary-metric record for {phase}/{config_id}/{task_id}.")
         values[config_id][task_id] = number
-
     if not values:
         return []
     common_tasks = set.intersection(*(set(task_values) for task_values in values.values()))
     if not common_tasks:
-        raise ValueError(
-            f"No common evaluable task cohort is shared by the {phase} configurations."
-        )
+        raise ValueError(f"No common evaluable task cohort is shared by the {phase} configurations.")
     ranked = [
         {
             "configuration_id": config_id,
@@ -95,15 +292,14 @@ def rank_upstream_configurations(
         }
         for config_id, task_values in values.items()
     ]
-    ranked.sort(
-        key=lambda row: (
-            -row["mean"] if direction == "max" else row["mean"],
-            row["configuration_id"],
-        )
-    )
+    ranked.sort(key=lambda row: (
+        -row["mean"] if direction == "max" else row["mean"],
+        row["configuration_id"],
+    ))
     for rank, row in enumerate(ranked, start=1):
         row["rank"] = rank
     return ranked
+
 
 def select_upstream_configurations(
     records: Sequence[Mapping[str, Any]],
@@ -119,14 +315,16 @@ def select_upstream_configurations(
         resolved = SelectionPolicy(
             mode=str(policy.get("mode", "top")),
             k=int(policy.get("k", 3)),
+            metric_weights=dict(policy.get("metric_weights") or DEFAULT_CHUNKING_WEIGHTS),
+            pareto=bool(policy.get("pareto", True)),
         )
-    ranked = rank_upstream_configurations(records, phase)
+    ranked = rank_upstream_configurations(
+        records, phase, metric_weights=resolved.metric_weights, pareto=resolved.pareto
+    )
     if not ranked:
-        raise ValueError(
-            f"No eligible {phase} configuration has a finite primary metric."
-        )
+        raise ValueError(f"No eligible {phase} configuration has sufficient finite evaluation metrics.")
+    if phase == "query_processing" or resolved.mode == "all":
+        return ranked
     if resolved.mode == "top":
         return ranked[:1]
-    if resolved.mode == "best_k":
-        return ranked[: resolved.k]
-    return ranked
+    return ranked[: resolved.k]

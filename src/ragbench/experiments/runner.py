@@ -106,6 +106,13 @@ def _stage_config(
                 "similarity_threshold": values["similarity_threshold"],
                 "buffer_size": values["buffer_size"],
             }
+        elif strategy == "sentence_window":
+            cfg["chunker_kwargs"] = {"window_size": values["window_size"]}
+        elif strategy == "hierarchical":
+            cfg["chunker_kwargs"] = {
+                "chunk_sizes": list(values["chunk_sizes"]),
+                "chunk_overlap": values["chunk_overlap"],
+            }
     elif phase == "retrieval":
         cfg["retrieval"] = strategy
         cfg["top_k"] = values["top_k"]
@@ -158,6 +165,8 @@ def _chunk_record(node: Any, configuration_id: str) -> dict[str, Any]:
         "document_id": metadata.get("document_id"),
         "doc_idx": metadata.get("doc_idx"),
         "text": node.get_content() if hasattr(node, "get_content") else str(node),
+        "start_offset": metadata.get("start_offset"),
+        "end_offset": metadata.get("end_offset"),
         "sentence_ids": list(metadata.get("sentence_ids") or []),
         "metadata": metadata,
     }
@@ -454,6 +463,17 @@ def _write_stage(
         configuration_id=configuration_id,
         input_artifact_ids=artifact_inputs,
     )
+    from .lineage import record_phase_configuration_nodes
+    phase_artifact_names = {
+        "retrieval": ("candidate_pool", "retrieved_chunks", "rankings"),
+        "reranking": ("rankings_before", "rankings_after"),
+        "prompting": ("prompts", "generated_answers"),
+    }.get(phase, ())
+    phase_artifacts = {name: store.read_parquet(phase, name) for name in phase_artifact_names}
+    record_phase_configuration_nodes(
+        store, phase=phase, rows=rows, input_artifact_ids=artifact_inputs,
+        artifact_records=phase_artifacts, metrics_records=all_records,
+    )
     if phase in {"retrieval", "reranking"}:
         evaluable = sum(
             bool(
@@ -713,10 +733,6 @@ def run_benchmark_phase(
         raise ValueError(
             f"{phase} requires the selected persisted chunk artifact and its ID."
         )
-    if not embedding_records or not embedding_artifact_id:
-        raise ValueError(
-            f"{phase} requires persisted vectors from the embedding phase."
-        )
     if phase == "reranking" and (
         not stage_inputs or any("candidate_ids" not in row for row in stage_inputs.values())
     ):
@@ -733,6 +749,13 @@ def run_benchmark_phase(
         configuration_ids=configuration_ids,
         retrieval_mode="controlled",
     )
+    requires_embeddings = phase == "retrieval" and any(
+        cfg.retrieval in {"dense", "hybrid"} for cfg in configs
+    )
+    if requires_embeddings and (not embedding_records or not embedding_artifact_id):
+        raise ValueError(
+            "Dense/hybrid retrieval requires persisted vectors; pure BM25 does not."
+        )
     profile = profilo_subset(subset)
     selected_chunk_id = None
     selected_chunks = None
@@ -767,8 +790,14 @@ def run_benchmark_phase(
                 chunker_kwargs=selected_chunker_kwargs,
                 collection_prefix=f"ragbench_{store.experiment_id}_{phase}",
                 similarity=cfg.retrieval_similarity,
-                embedding_records=embedding_records,
-                build_vector_index=(phase == "retrieval"),
+                embedding_records=(
+                    embedding_records
+                    if phase == "retrieval" and cfg.retrieval in {"dense", "hybrid"}
+                    else None
+                ),
+                build_vector_index=(
+                    phase == "retrieval" and cfg.retrieval in {"dense", "hybrid"}
+                ),
             )
     else:
         index_factory = None
@@ -1132,13 +1161,19 @@ def prepare_chunk_input(
         preferred_size=int(profilo_subset(subset)["chunk_size"]),
         configuration_id=configuration_id,
     )
-    artifact_id = store.write_parquet(
-        "chunking",
-        f"selected_chunks_{selected_id}",
-        selected_records,
-        configuration_id=selected_id,
-        input_artifact_ids=[str(chunk_stage["artifact_id"])],
+    per_configuration_name = f"chunks_{selected_id}"
+    per_configuration_stage = store.metadata.get("stages", {}).get(
+        f"chunking/{per_configuration_name}"
     )
+    if per_configuration_stage and per_configuration_stage.get("status") == "completed":
+        selected_records = store.read_parquet("chunking", per_configuration_name)
+        artifact_id = str(per_configuration_stage["artifact_id"])
+    else:
+        artifact_id = store.write_parquet(
+            "chunking", f"selected_chunks_{selected_id}", selected_records,
+            configuration_id=selected_id,
+            input_artifact_ids=[str(chunk_stage["artifact_id"])],
+        )
     return {
         "configuration_id": selected_id,
         "artifact_id": artifact_id,
@@ -1437,6 +1472,20 @@ def run_benchmark(
     if split_role not in benchmark.settings.split_roles:
         raise ValueError(f"Unknown split role {split_role!r}.")
     requested = ordered_phases(tuple(phases or ()), benchmark.default_phases)
+    retrieval_rows = [
+        row for row in generate_phase_configs(benchmark, "retrieval")
+        if row.get("runnable")
+        and (
+            not (configuration_ids or {}).get("retrieval")
+            or row["configuration_id"] in set((configuration_ids or {}).get("retrieval") or [])
+        )
+    ]
+    if (
+        "retrieval" in requested
+        and any(row["strategy"] in {"dense", "hybrid"} for row in retrieval_rows)
+        and "embedding" not in requested
+    ):
+        requested = ordered_phases(tuple((*requested, "embedding")), benchmark.default_phases)
     if subset not in benchmark.settings.subsets:
         raise ValueError(f"Unsupported subset {subset!r}.")
     upstream_consumers = {
@@ -1513,14 +1562,28 @@ def run_benchmark(
                 upstream_configuration_ids,
             )
             embedding_input = None
-            if phase in {"retrieval", "reranking", "prompting"}:
+            if phase == "retrieval" and any(
+                row["strategy"] in {"dense", "hybrid"} for row in retrieval_rows
+            ):
                 if chunk_input is None:
-                    raise ValueError(f"{phase} requires completed chunking artifacts.")
+                    raise ValueError("Vector retrieval requires completed chunking artifacts.")
                 from .phase_engines import prepare_embedding_input
                 embedding_input = prepare_embedding_input(
                     store, samples, chunk_input,
                     configuration_id=upstream_ids.get("embedding"),
                 )
+            effective_upstream_ids = dict(upstream_ids)
+            if chunk_input:
+                effective_upstream_ids["chunking"] = str(chunk_input["configuration_id"])
+            stage_source = {
+                "retrieval": "query_processing",
+                "reranking": "retrieval",
+                "prompting": "reranking",
+            }.get(phase)
+            if stage_input and stage_source:
+                effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
+            store.metadata["upstream_configuration_ids"] = effective_upstream_ids
+            store._save_metadata()
             selection = (configuration_ids or {}).get(phase)
             outputs[phase] = run_benchmark_phase(
                 phase,

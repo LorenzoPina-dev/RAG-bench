@@ -247,6 +247,24 @@ def generate_phase_configs(
                     if not -1.0 <= threshold <= 1.0:
                         row["runnable"] = False
                         row["reason"] = "cosine_threshold_out_of_range"
+                elif strategy == "sentence_window":
+                    row["configuration"] = {"window_size": int(values["window_sizes"])}
+                    if int(values["window_sizes"]) < 1:
+                        row["runnable"] = False
+                        row["reason"] = "window_size_must_be_positive"
+                elif strategy == "hierarchical":
+                    sizes = [int(value) for value in values["chunk_sizes"]]
+                    overlap = int(values["chunk_overlaps"])
+                    row["configuration"] = {
+                        "chunk_sizes": sizes,
+                        "chunk_overlap": overlap,
+                    }
+                    if not sizes or any(value < 1 for value in sizes):
+                        row["runnable"] = False
+                        row["reason"] = "hierarchical_chunk_sizes_must_be_positive"
+                    elif overlap < 0 or overlap >= min(sizes):
+                        row["runnable"] = False
+                        row["reason"] = "hierarchical_overlap_must_be_less_than_min_chunk_size"
             row["configuration_id"] = _config_id(
                 phase, {"strategy": strategy, **row["configuration"]}
             )

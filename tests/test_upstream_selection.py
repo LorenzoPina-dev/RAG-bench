@@ -69,21 +69,33 @@ def test_ranking_uses_a_shared_evaluable_task_cohort():
 
 
 
-def test_chunking_selection_uses_gold_single_chunk_integrity():
+def test_chunking_selection_uses_composite_metric_and_pareto_front():
     records = [
         {
             "configuration_id": "fragmented",
             "example_id": "task-1",
-            "metrics": {"chunking": {"gold": {"gold_span_integrity_single_chunk": 0.4}}},
+            "metrics": {"chunking": {
+                "gold": {"gold_span_integrity_single_chunk": 0.4, "gold_span_coverage": 0.9,
+                         "gold_sentence_fragmentation_rate": 0.0},
+                "integrity": {"sentence_boundary_preservation_rate": 0.9},
+                "overlap_redundancy": {"word_duplication_rate": 0.0, "unique_source_word_coverage": 0.9},
+            }},
         },
         {
             "configuration_id": "preserved",
             "example_id": "task-1",
-            "metrics": {"chunking": {"gold": {"gold_span_integrity_single_chunk": 0.9}}},
+            "metrics": {"chunking": {
+                "gold": {"gold_span_integrity_single_chunk": 0.9, "gold_span_coverage": 0.9,
+                         "gold_sentence_fragmentation_rate": 0.1},
+                "integrity": {"sentence_boundary_preservation_rate": 0.9},
+                "overlap_redundancy": {"word_duplication_rate": 0.1, "unique_source_word_coverage": 0.9},
+            }},
         },
     ]
     ranked = rank_upstream_configurations(records, "chunking")
     assert [row["configuration_id"] for row in ranked] == ["preserved", "fragmented"]
+    assert ranked[0]["composite_score"] > ranked[1]["composite_score"]
+    assert ranked[0]["pareto_front"] == 1
 
 
 def test_embedding_selection_minimizes_invalid_vector_rate():
@@ -103,7 +115,7 @@ def test_embedding_selection_minimizes_invalid_vector_rate():
     assert [row["configuration_id"] for row in ranked] == ["valid-vectors", "bad-vectors"]
 
 
-def test_query_processing_selection_uses_transform_success_rate():
+def test_query_processing_selection_keeps_all_configurations_for_downstream_evaluation():
     records = [
         {
             "configuration_id": "intermittent",
@@ -117,4 +129,53 @@ def test_query_processing_selection_uses_transform_success_rate():
         },
     ]
     ranked = rank_upstream_configurations(records, "query_processing")
-    assert [row["configuration_id"] for row in ranked] == ["reliable", "intermittent"]
+    assert {row["configuration_id"] for row in ranked} == {"intermittent", "reliable"}
+    selected = select_upstream_configurations(records, "query_processing", SelectionPolicy("top"))
+    assert {row["configuration_id"] for row in selected} == {"intermittent", "reliable"}
+    assert all(row["selection_reason"] == "all_configurations_required_for_downstream_evaluation" for row in selected)
+
+
+def test_chunking_selection_policy_accepts_custom_weights_and_pareto_toggle():
+    policy = SelectionPolicy(
+        mode="best_k",
+        k=2,
+        metric_weights={"gold_single_chunk_integrity": 0.7, "word_redundancy": 0.3},
+        pareto=False,
+    )
+    assert policy.metric_weights["gold_single_chunk_integrity"] == 0.7
+    assert policy.pareto is False
+
+
+
+def test_chunking_composite_uses_one_shared_task_cohort_for_every_metric():
+    def chunk_record(config, task, integrity, redundancy):
+        return {
+            "configuration_id": config,
+            "example_id": task,
+            "metrics": {"chunking": {
+                "gold": {"gold_span_integrity_single_chunk": integrity},
+                "overlap_redundancy": {"word_duplication_rate": redundancy},
+            }},
+        }
+
+    records = [
+        chunk_record("a", "task-1", 0.8, 0.1),
+        chunk_record("a", "task-2", 0.4, 0.5),
+        chunk_record("b", "task-1", 0.7, 0.2),
+    ]
+    ranked = rank_upstream_configurations(
+        records,
+        "chunking",
+        metric_weights={
+            "gold_single_chunk_integrity": 0.5,
+            "word_redundancy": 0.5,
+        },
+        pareto=False,
+    )
+    assert all(row["common_task_ids"] == ["task-1"] for row in ranked)
+    assert all(row["n"] == 1 for row in ranked)
+    assert all(
+        details["n"] == 1
+        for row in ranked
+        for details in row["metric_scores"].values()
+    )

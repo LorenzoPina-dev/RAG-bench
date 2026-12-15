@@ -1,0 +1,101 @@
+from ragbench.experiments.lineage import record_configuration_node
+from ragbench.storage.manager import ExperimentStore
+
+
+def test_lineage_node_contract_and_parent_relationships(tmp_path):
+    store = ExperimentStore(tmp_path, "dag-test")
+
+    chunk = record_configuration_node(
+        store,
+        phase="chunking",
+        configuration_id="chunk-a",
+        configuration={"strategy": "recursive", "chunk_size": 256},
+        input_artifact_ids=["dataset-input"],
+        output_artifact_ids=["chunk-artifact"],
+        metrics_artifact_id="chunk-metrics",
+    )
+    store.metadata["upstream_configuration_ids"] = {"chunking": "chunk-a"}
+    store._save_metadata()
+
+    embedding = record_configuration_node(
+        store,
+        phase="embedding",
+        configuration_id="embedding-fixed",
+        configuration={"model": "one-local-model"},
+        input_artifact_ids=["chunk-artifact"],
+        output_artifact_ids=["embedding-artifact"],
+        metrics_artifact_id="embedding-metrics",
+    )
+    store.metadata["upstream_configuration_ids"] = {
+        "chunking": "chunk-a",
+        "embedding": "embedding-fixed",
+    }
+    store._save_metadata()
+
+    retrieval = record_configuration_node(
+        store,
+        phase="retrieval",
+        configuration_id="dense-top20",
+        configuration={"strategy": "dense", "top_k": 20},
+        input_artifact_ids=["chunk-artifact", "embedding-artifact"],
+        output_artifact_ids=["retrieval-artifact"],
+        metrics_artifact_id="retrieval-metrics",
+    )
+
+    assert set(retrieval["parent_node_ids"]) == {
+        chunk["node_id"],
+        embedding["node_id"],
+    }
+    assert set(retrieval) >= {
+        "node_id", "phase", "configuration_id", "parent_node_ids",
+        "input_artifact_ids", "output_artifact_ids", "metrics_artifact_id",
+        "status", "config_hash", "timestamps",
+    }
+    assert retrieval["status"] == "completed"
+    assert retrieval["timestamps"]["started_at"]
+    assert retrieval["timestamps"]["completed_at"]
+    assert store.metadata["lineage_nodes"][retrieval["node_id"]] == retrieval
+
+
+
+def test_single_model_embedding_nodes_reference_aggregate_vector_artifact(tmp_path):
+    from ragbench.experiments.lineage import record_phase_configuration_nodes
+
+    store = ExperimentStore(tmp_path, "embedding-dag")
+    configuration_id = "embedding-fixed"
+    row = {
+        "configuration_id": configuration_id,
+        "configuration": {"model": "one-local-model"},
+    }
+    vectors = [
+        {"configuration_id": configuration_id, "chunk_id": "chunk-1", "vector": [0.1, 0.2]}
+    ]
+    summaries = [{"configuration_id": configuration_id, "vector_count": 1}]
+    metrics = [{"configuration_id": configuration_id, "metrics": {"invalid_vector_rate": 0.0}}]
+    vectors_id = store.write_parquet(
+        "embedding", "vectors", vectors,
+        configuration_id="single-config-grid", input_artifact_ids=["chunk-input"],
+    )
+    store.write_parquet(
+        "embedding", "configuration_summary", summaries,
+        configuration_id="single-config-grid", input_artifact_ids=["chunk-input"],
+    )
+    metrics_id = store.write_parquet(
+        "embedding", "metrics", metrics,
+        configuration_id="single-config-grid", input_artifact_ids=["chunk-input"],
+    )
+
+    nodes = record_phase_configuration_nodes(
+        store,
+        phase="embedding",
+        rows=[row],
+        input_artifact_ids=["chunk-input"],
+        artifact_records={"vectors": vectors, "configuration_summary": summaries},
+        metrics_records=metrics,
+    )
+
+    assert len(nodes) == 1
+    assert vectors_id in nodes[0]["output_artifact_ids"]
+    assert metrics_id in nodes[0]["output_artifact_ids"]
+    assert "embedding/vectors_embedding-fixed" not in store.metadata["stages"]
+    assert "embedding/metrics_embedding-fixed" not in store.metadata["stages"]

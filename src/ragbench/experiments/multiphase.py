@@ -1,8 +1,8 @@
-﻿"""Branching multi-phase execution driven by measured upstream rankings.
+﻿"""Branching multi-phase execution with immutable artifact references.
 
-Each selected upstream configuration gets an isolated ExperimentStore branch.
-Artifacts from completed upstream phases are copied by content and retain their
-artifact IDs, so downstream branches remain reproducible and auditable.
+Each selected upstream configuration gets an isolated manifest. Completed
+Parquet artifacts stay in their originating experiment and are referenced
+read-only from downstream branches, avoiding duplicated files.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from ragbench.core import load_benchmark_config, preflight
+from ragbench.core import generate_phase_configs, load_benchmark_config, preflight
 from ragbench.experiments.scheduler import ordered_phases
 from ragbench.storage.manager import ExperimentStore
 from ragbench.utils.hashing import stable_hash
@@ -35,16 +35,10 @@ def _copy_completed_prefix(source: ExperimentStore, child_id: str, output_dir: s
     child = ExperimentStore(output_dir, child_id, metadata=inherited, resume=resume)
     for stage_key, stage in sorted(source.metadata.get("stages", {}).items()):
         phase, name = stage_key.split("/", 1)
-        records = source.read_parquet(phase, name)
-        child.write_parquet(
-            phase,
-            name,
-            records,
-            configuration_id=stage.get("configuration_id"),
-            input_artifact_ids=stage.get("input_artifact_ids") or [],
-        )
+        child.register_artifact_reference(source, phase, name)
         summary_path = source.phase_dir(phase) / "summary.json"
-        if summary_path.is_file():
+        child_summary_path = child.phase_dir(phase) / "summary.json"
+        if summary_path.is_file() and not child_summary_path.exists():
             child.write_summary(phase, json.loads(summary_path.read_text(encoding="utf-8")))
     return child
 
@@ -98,6 +92,20 @@ def run_benchmark_candidates(
     requested = ordered_phases(tuple(phases or ()), benchmark.default_phases)
     if not requested:
         raise ValueError("At least one phase must be selected.")
+    retrieval_rows = [
+        row for row in generate_phase_configs(benchmark, "retrieval")
+        if row.get("runnable")
+        and (
+            not (configuration_ids or {}).get("retrieval")
+            or row["configuration_id"] in set((configuration_ids or {}).get("retrieval") or [])
+        )
+    ]
+    retrieval_needs_embeddings = (
+        "retrieval" in requested
+        and any(row["strategy"] in {"dense", "hybrid"} for row in retrieval_rows)
+    )
+    if retrieval_needs_embeddings and "embedding" not in requested:
+        requested = ordered_phases(tuple((*requested, "embedding")), benchmark.default_phases)
     output_dir = output_root or benchmark.settings.output_dir
     split = benchmark.settings.split_roles[split_role]
     allowed_selection_phases = {"chunking", "embedding", "query_processing", "retrieval", "reranking"}
@@ -130,7 +138,11 @@ def run_benchmark_candidates(
         "mode": benchmark.settings.mode,
         "selection_policy": {
             phase: (dict(policy) if isinstance(policy, Mapping)
-                    else {"mode": policy.mode, "k": policy.k})
+                    else {
+                        "mode": policy.mode, "k": policy.k,
+                        "metric_weights": dict(policy.metric_weights),
+                        "pareto": policy.pareto,
+                    })
             for phase, policy in effective_selection.items()
         },
     }
@@ -151,20 +163,28 @@ def run_benchmark_candidates(
             chunk_input = prepare_chunk_input(
                 store, samples, subset, chunk_configuration_id
             )
-        embedding_input = None
-        if phase in {"retrieval", "reranking", "prompting"}:
-            if chunk_input is None:
-                raise ValueError(f"{phase} requires a completed chunking phase.")
-            from .phase_engines import prepare_embedding_input
-            embedding_input = prepare_embedding_input(
-                store,
-                samples,
-                chunk_input,
-                configuration_id=(upstream_ids or {}).get("embedding"),
-            )
         stage_input = prepare_stage_inputs(
             store, phase, samples, benchmark, subset, chunk_input, upstream_ids
         )
+        embedding_input = None
+        if phase == "retrieval" and retrieval_needs_embeddings:
+            if chunk_input is None:
+                raise ValueError("Vector retrieval requires a completed chunking phase.")
+            from .phase_engines import prepare_embedding_input
+            embedding_input = prepare_embedding_input(
+                store, samples, chunk_input,
+                configuration_id=(upstream_ids or {}).get("embedding"),
+            )
+        effective_upstream_ids = dict(upstream_ids or {})
+        stage_source = {
+            "retrieval": "query_processing",
+            "reranking": "retrieval",
+            "prompting": "reranking",
+        }.get(phase)
+        if stage_input and stage_source:
+            effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
+        store.metadata["upstream_configuration_ids"] = effective_upstream_ids
+        store._save_metadata()
         phase_output = run_benchmark_phase(
             phase,
             samples,
@@ -211,7 +231,7 @@ def run_benchmark_candidates(
         if len(selected) == 1:
             chosen_id = selected[0]["configuration_id"]
             next_chunk_id = chosen_id if phase == "chunking" else chunk_configuration_id
-            next_upstream = {phase: chosen_id}
+            next_upstream = {**dict(upstream_ids or {}), phase: chosen_id}
             result["next"] = execute(store, next_index, next_chunk_id, next_upstream)
             return result
 
@@ -227,14 +247,21 @@ def run_benchmark_candidates(
                     "branch_selection": dict(
                         effective_selection[phase]
                     ) if isinstance(effective_selection[phase], Mapping)
-                    else {"mode": effective_selection[phase].mode,
-                          "k": effective_selection[phase].k},
+                    else {
+                        "mode": effective_selection[phase].mode,
+                        "k": effective_selection[phase].k,
+                        "metric_weights": dict(effective_selection[phase].metric_weights),
+                        "pareto": effective_selection[phase].pareto,
+                    },
                 },
                 resume=resume,
             )
             next_chunk_id = chosen_id if phase == "chunking" else chunk_configuration_id
             try:
-                child_result = execute(child, next_index, next_chunk_id, {phase: chosen_id})
+                child_result = execute(
+                    child, next_index, next_chunk_id,
+                    {**dict(upstream_ids or {}), phase: chosen_id},
+                )
             except Exception:
                 child.finish("failed")
                 raise

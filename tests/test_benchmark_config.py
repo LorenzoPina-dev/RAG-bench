@@ -14,7 +14,7 @@ def test_default_grids_expand_with_stable_ids_and_invalid_configs_reported():
     summary = preflight(config)
 
     assert summary["phases"] == {
-        "chunking": {"total": 39, "runnable": 38, "invalid": 1},
+        "chunking": {"total": 44, "runnable": 43, "invalid": 1},
         "embedding": {"total": 1, "runnable": 1, "invalid": 0},
         "query_processing": {"total": 17, "runnable": 17, "invalid": 0},
         "retrieval": {"total": 35, "runnable": 35, "invalid": 0},
@@ -75,3 +75,13 @@ def test_config_rejects_reused_split_roles(tmp_path):
 def test_unknown_phase_is_rejected():
     with pytest.raises(ValueError, match="Unknown phase"):
         generate_phase_configs(load_benchmark_config(), "unknown")
+
+
+def test_chunking_grid_includes_hierarchical_and_sentence_window():
+    rows = generate_phase_configs(load_benchmark_config(), "chunking")
+    strategies = {row["strategy"] for row in rows}
+    assert {"hierarchical", "sentence_window"}.issubset(strategies)
+    assert all(
+        row["configuration"]["chunk_sizes"] == [2048, 512, 128]
+        for row in rows if row["strategy"] == "hierarchical"
+    )

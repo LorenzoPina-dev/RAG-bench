@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ragbench.core.configuration import PHASES, generate_phase_configs, load_benchmark_config
-from ragbench.experiments.upstream_selection import SelectionPolicy
+from ragbench.experiments.upstream_selection import DEFAULT_CHUNKING_WEIGHTS, SelectionPolicy
 from ragbench.storage.manager import ExperimentStore
 
 _ACTIVE: dict[str, dict[str, Any]] = {}
@@ -22,9 +22,9 @@ def validate_phase_dependencies(phases: Sequence[str]) -> tuple[str, ...]:
         raise ValueError(f"Unknown phases: {sorted(unknown)}")
     dependencies = {
         "embedding": {"chunking"},
-        "retrieval": {"chunking", "embedding"},
-        "reranking": {"chunking", "embedding", "retrieval"},
-        "prompting": {"chunking", "embedding", "retrieval", "reranking"},
+        "retrieval": {"chunking"},
+        "reranking": {"chunking", "retrieval"},
+        "prompting": {"chunking", "retrieval", "reranking"},
     }
     missing = {
         phase: sorted(required - selected)
@@ -70,10 +70,17 @@ def _stores(root: Path, experiment_id: str) -> list[tuple[Path, dict[str, Any]]]
 
 
 def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
-    """Read the progress persisted by the phase engines and ExperimentStore."""
+    """Read progress and configuration-level lineage from all experiment branches."""
     stores = _stores(Path(root), experiment_id)
     rows: list[dict[str, Any]] = []
+    dag_nodes: list[dict[str, Any]] = []
     for path, meta in stores:
+        for node in (meta.get("lineage_nodes") or {}).values():
+            dag_nodes.append({
+                **dict(node),
+                "experiment": meta.get("experiment_id", path.name),
+                "branch": meta.get("branch_configuration_id") or "root",
+            })
         progress = meta.get("phase_progress") or {}
         for phase in PHASES:
             item = progress.get(phase) or {}
@@ -100,7 +107,80 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
                     "configurations": ", ".join(sorted(completed_ids)),
                 })
     root_meta = next((meta for path, meta in stores if path.name == experiment_id), {})
-    return {"rows": rows, "metadata": root_meta, "stores": len(stores)}
+    dag_nodes.sort(key=lambda node: (
+        PHASES.index(node["phase"]) if node.get("phase") in PHASES else len(PHASES),
+        node.get("experiment", ""),
+        node.get("configuration_id", ""),
+    ))
+    return {"rows": rows, "metadata": root_meta, "stores": len(stores), "nodes": dag_nodes}
+
+
+def _lineage_figure(nodes):
+    """Render the saved phase/configuration dependency graph."""
+    import plotly.graph_objects as go
+
+    fig = go.Figure()
+    if not nodes:
+        fig.update_layout(
+            title="Nessun nodo DAG ancora disponibile",
+            xaxis={"visible": False}, yaxis={"visible": False},
+            template="plotly_white",
+        )
+        return fig
+    phase_x = {phase: index for index, phase in enumerate(PHASES)}
+    positions = {}
+    counters = {}
+    for node in nodes:
+        phase = str(node.get("phase") or "")
+        experiment = str(node.get("experiment") or "")
+        key = (phase, experiment)
+        counters[key] = counters.get(key, 0) + 1
+        positions[str(node["node_id"])] = (phase_x.get(phase, 0), -counters[key])
+    edge_x, edge_y = [], []
+    for node in nodes:
+        child_id = str(node.get("node_id"))
+        for parent_id in node.get("parent_node_ids") or []:
+            if parent_id not in positions:
+                continue
+            x0, y0 = positions[parent_id]
+            x1, y1 = positions[child_id]
+            edge_x.extend([x0, x1, None])
+            edge_y.extend([y0, y1, None])
+    if edge_x:
+        fig.add_trace(go.Scatter(
+            x=edge_x, y=edge_y, mode="lines",
+            line={"width": 1}, hoverinfo="skip", name="dipendenze",
+        ))
+    node_ids = [str(node.get("node_id")) for node in nodes]
+    fig.add_trace(go.Scatter(
+        x=[positions[node_id][0] for node_id in node_ids],
+        y=[positions[node_id][1] for node_id in node_ids],
+        mode="markers+text",
+        text=[str(node.get("configuration_id", ""))[:18] for node in nodes],
+        textposition="top center",
+        customdata=node_ids,
+        marker={"size": 14},
+        hovertext=[
+            str(node.get("phase")) + " / " + str(node.get("configuration_id"))
+            + "<br>status=" + str(node.get("status"))
+            + "<br>parents=" + str(len(node.get("parent_node_ids") or []))
+            for node in nodes
+        ],
+        hoverinfo="text", name="configurazioni",
+    ))
+    fig.update_layout(
+        title="DAG delle configurazioni e dipendenze tra fasi",
+        template="plotly_white",
+        xaxis={
+            "tickmode": "array", "tickvals": list(range(len(PHASES))),
+            "ticktext": [phase.replace("_", " ").title() for phase in PHASES],
+            "range": [-0.5, len(PHASES) - 0.5],
+        },
+        yaxis={"visible": False},
+        margin={"l": 10, "r": 10, "t": 45, "b": 60},
+        showlegend=False,
+    )
+    return fig
 
 
 def _worker(args: dict[str, Any]) -> None:
@@ -108,7 +188,12 @@ def _worker(args: dict[str, Any]) -> None:
     try:
         from ragbench.experiments.multiphase import run_benchmark_candidates
         policies = {
-            phase: SelectionPolicy(mode=args["selection_modes"][phase], k=args["selection_k"])
+            phase: SelectionPolicy(
+                mode=args["selection_modes"][phase],
+                k=args["selection_k"],
+                metric_weights=args["chunking_metric_weights"],
+                pareto=args["chunking_pareto"],
+            )
             for phase in _SELECTION_PHASES
         }
         run_benchmark_candidates(
@@ -164,18 +249,32 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         html.P(f"Embedding: configurazione unica, modello {embed_model}. Lo sweep multi-modello resta disattivato."),
         dcc.Store(id="config-selections", data={}), html.Pre(id="config-summary"),
         html.H3("Selezione upstream"),
+        html.P("Chunking: ranking multi-metrica con fronti Pareto e pesi configurabili tramite SelectionPolicy. Query Processing: tutte le configurazioni proseguono sempre verso Retrieval."),
         html.Div([
             html.Div([html.Label(label), dcc.Dropdown(id=component, options=[
                 {"label": "Top", "value": "top"}, {"label": "Best K", "value": "best_k"},
-                {"label": "Tutte", "value": "all"}], value=default, clearable=False)])
+                {"label": "Tutte", "value": "all"}], value=default, clearable=False,
+                disabled=(component == "select-query"))])
             for label, component, default in [
                 ("Dopo chunking", "select-chunking", "best_k"),
-                ("Dopo query processing", "select-query", "top"),
+                ("Dopo query processing (tutte)", "select-query", "all"),
                 ("Dopo retrieval", "select-retrieval", "top"),
                 ("Dopo reranking", "select-reranking", "top"),
             ]
         ] + [html.Div([html.Label("K"), dcc.Input(id="selection-k", type="number", min=1, value=3)])],
         style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(150px,1fr))", "gap": "10px"}),
+        html.Label("Pesi delle metriche chunking (JSON)"),
+        dcc.Textarea(
+            id="chunking-weights",
+            value=json.dumps(DEFAULT_CHUNKING_WEIGHTS, ensure_ascii=False, indent=2),
+            rows=6,
+            style={"width": "100%", "fontFamily": "monospace"},
+        ),
+        dcc.Checklist(
+            id="chunking-pareto",
+            options=[{"label": "Ordina prima per fronti Pareto", "value": "yes"}],
+            value=["yes"],
+        ),
         dcc.Checklist(id="disable-ragas", options=[{"label": "Disabilita RAGAS", "value": "yes"}], value=["yes"]),
         html.Button("Avvia benchmark", id="start-run"),
         html.Div(id="launch-message"), dcc.Store(id="active-experiment"),
@@ -189,6 +288,19 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 ("Avanzamento %", "percent"), ("Configurazioni completate", "configurations"),
             ]
         ], data=[], page_size=20, sort_action="native", style_table={"overflowX": "auto"}),
+        html.H3("DAG / lineage"),
+        dcc.Graph(id="lineage-graph"),
+        dash_table.DataTable(id="dag-table", columns=[
+            {"name": label, "id": key} for label, key in [
+                ("Nodo", "node_id"), ("Branch", "experiment"), ("Fase", "phase"),
+                ("Configurazione", "configuration_id"), ("Stato", "status"),
+                ("Padri", "parent_node_ids"), ("Input", "input_artifact_ids"),
+                ("Output", "output_artifact_ids"), ("Metriche", "metrics_artifact_id"),
+                ("Config hash", "config_hash"),
+            ]
+        ], data=[], page_size=15, sort_action="native",
+           style_table={"overflowX": "auto"}),
+        html.Pre(id="dag-node-detail", style={"whiteSpace": "pre-wrap", "overflowX": "auto"}),
     ], style={"fontFamily": "system-ui,sans-serif", "maxWidth": "1400px", "margin": "auto", "padding": "24px"})
 
     @app.callback(Output("config-ids", "options"), Output("config-ids", "value"),
@@ -220,12 +332,18 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                   State("config-selections", "data"), State("select-chunking", "value"),
                   State("select-query", "value"), State("select-retrieval", "value"),
                   State("select-reranking", "value"), State("selection-k", "value"),
+                  State("chunking-weights", "value"), State("chunking-pareto", "value"),
                   State("disable-ragas", "value"), prevent_initial_call=True)
     def start_run(_click, dataset, split_role, samples, phases, selections,
-                  chunking, query, retrieval, reranking, k, disable_ragas):
+                  chunking, query, retrieval, reranking, k, chunking_weights,
+                  chunking_pareto, disable_ragas):
         try:
             ordered = validate_phase_dependencies(phases or [])
-        except ValueError as exc:
+            metric_weights = json.loads(chunking_weights or "{}")
+            if not isinstance(metric_weights, dict):
+                raise ValueError("I pesi chunking devono essere un oggetto JSON.")
+            SelectionPolicy(metric_weights=metric_weights)
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
             return str(exc), no_update
         with _LOCK:
             if any(not state.get("finished") for state in _ACTIVE.values()):
@@ -238,18 +356,27 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             "configuration_ids": {p: ids for p, ids in (selections or {}).items() if p in ordered},
             "selection_modes": {"chunking": chunking, "query_processing": query,
                                 "retrieval": retrieval, "reranking": reranking},
-            "selection_k": max(1, int(k or 1)), "disable_ragas": "yes" in (disable_ragas or []),
+            "selection_k": max(1, int(k or 1)),
+            "chunking_metric_weights": metric_weights,
+            "chunking_pareto": "yes" in (chunking_pareto or []),
+            "disable_ragas": "yes" in (disable_ragas or []),
         }
         with _LOCK:
             _ACTIVE[experiment_id] = {"finished": False, "error": None}
         threading.Thread(target=_worker, args=(args,), daemon=True, name=f"ragbench-{experiment_id}").start()
         return f"Benchmark avviato: {experiment_id}", {"experiment_id": experiment_id}
 
-    @app.callback(Output("overview", "children"), Output("progress-table", "data"),
-                  Input("poll", "n_intervals"), Input("active-experiment", "data"))
+    @app.callback(
+        Output("overview", "children"),
+        Output("progress-table", "data"),
+        Output("dag-table", "data"),
+        Output("lineage-graph", "figure"),
+        Input("poll", "n_intervals"),
+        Input("active-experiment", "data"),
+    )
     def refresh(_tick, active):
         if not active:
-            return "Nessun benchmark avviato da questa dashboard.", []
+            return "Nessun benchmark avviato da questa dashboard.", [], [], _lineage_figure([])
         experiment_id = active["experiment_id"]
         snapshot = progress_snapshot(root, experiment_id)
         with _LOCK:
@@ -260,7 +387,21 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             message += " · " + runtime["error"]
         elif runtime.get("finished"):
             message += " · worker terminato"
-        return message, snapshot["rows"]
+        return message, snapshot["rows"], snapshot["nodes"], _lineage_figure(snapshot["nodes"])
+
+    @app.callback(
+        Output("dag-node-detail", "children"),
+        Input("dag-table", "active_cell"),
+        State("dag-table", "data"),
+    )
+    def show_dag_node(active_cell, rows):
+        if not active_cell or not rows:
+            return "Seleziona un nodo nella tabella per ispezionare gli artefatti e le dipendenze."
+        index = int(active_cell.get("row", -1))
+        if not 0 <= index < len(rows):
+            return "Nodo non disponibile."
+        node = rows[index]
+        return json.dumps(node, ensure_ascii=False, indent=2, default=str)
 
     return app
 

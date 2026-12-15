@@ -98,7 +98,10 @@ def _reusable(store: ExperimentStore, phase: str, names: Sequence[str],
 
 
 def _node_record(node: Any, configuration_id: str) -> dict[str, Any]:
+    from ragbench.chunking.tokenizer import count_tokens
+
     metadata = dict(getattr(node, "metadata", {}) or {})
+    text = node.get_content() if hasattr(node, "get_content") else str(node)
     return {
         "configuration_id": configuration_id,
         "chunk_id": str(metadata.get("chunk_id") or getattr(node, "node_id", "")),
@@ -106,7 +109,10 @@ def _node_record(node: Any, configuration_id: str) -> dict[str, Any]:
         "question_id": metadata.get("question_id"),
         "document_id": metadata.get("document_id"),
         "doc_idx": metadata.get("doc_idx"),
-        "text": node.get_content() if hasattr(node, "get_content") else str(node),
+        "text": text,
+        "start_offset": metadata.get("start_offset"),
+        "end_offset": metadata.get("end_offset"),
+        "token_count": count_tokens(text),
         "sentence_ids": list(metadata.get("sentence_ids") or []),
         "metadata": metadata,
     }
@@ -251,6 +257,12 @@ def _write_phase(store: ExperimentStore, phase: str,
         phase, "metrics", metrics,
         configuration_id=config_fingerprint,
         input_artifact_ids=input_artifact_ids,
+    )
+    from .lineage import record_phase_configuration_nodes
+    record_phase_configuration_nodes(
+        store, phase=phase, rows=rows,
+        input_artifact_ids=input_artifact_ids,
+        artifact_records=artifacts, metrics_records=metrics,
     )
     store.write_summary(
         phase,

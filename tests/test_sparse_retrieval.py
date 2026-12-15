@@ -1,0 +1,64 @@
+from types import SimpleNamespace
+
+import pytest
+
+import ragbench.pipeline.retrieval_runtime as retrieval_runtime
+from ragbench.pipeline.retrieval_runtime import RetrievalRuntime
+
+
+def _node(question_id, task_id, chunk_id):
+    return SimpleNamespace(
+        metadata={
+            "question_id": question_id,
+            "task_id": task_id,
+            "chunk_id": chunk_id,
+        }
+    )
+
+
+def _sparse_config(mode="controlled"):
+    return SimpleNamespace(
+        retrieval="sparse",
+        retrieval_mode=mode,
+        pool_size=5,
+        sparse_top_k=5,
+        hybrid_fusion="RRF",
+        dense_weight=0.5,
+        weighted_fusion_method="normalized_scores",
+        retrieval_similarity="cosine",
+    )
+
+
+@pytest.mark.parametrize("mode", ["controlled", "per_question"])
+def test_sparse_retrieval_uses_question_scoped_bm25_without_vector_index(
+    monkeypatch, mode
+):
+    question_a = _node(0, "task-a", "chunk-a")
+    question_b = _node(1, "task-b", "chunk-b")
+    shared_indice = SimpleNamespace(index=None, nodes=[question_a, question_b])
+    calls = []
+
+    def fake_bm25(nodes, top_k):
+        calls.append((list(nodes), top_k))
+        return {"scoped_chunk_ids": [node.metadata["chunk_id"] for node in nodes]}
+
+    monkeypatch.setattr(retrieval_runtime, "build_bm25_retriever", fake_bm25)
+    runtime = RetrievalRuntime(
+        shared_indice,
+        _sparse_config(mode),
+        nodes_by_question={0: [question_a], 1: [question_b]},
+        task_ids={0: "task-a", 1: "task-b"},
+        alignments={},
+    )
+
+    retriever = (
+        runtime.retriever_for_question_controlled(0)
+        if mode == "controlled"
+        else runtime.retriever_for_question_isolated(0)
+    )
+
+    assert retriever == {"scoped_chunk_ids": ["chunk-a"]}
+    assert len(calls) == 1
+    assert calls[0][1] == 5
+    assert [node.metadata["task_id"] for node in calls[0][0]] == ["task-a"]
+    assert runtime._temp_indices == {}
