@@ -10,6 +10,7 @@ from ragbench.experiments.protocol import (
     load_validation_selection,
 )
 from ragbench.storage.manager import ExperimentStore
+from ragbench.storage.parquet import write_records
 
 
 ROLES = {
@@ -306,3 +307,38 @@ def test_load_validation_selection_rejects_changed_source_artifact_id(tmp_path):
     store._save_metadata()
     with pytest.raises(ValueError, match="artifact is missing or has changed"):
         load_validation_selection(tmp_path, "validation-artifact-id-check")
+
+
+
+def test_load_validation_selection_rejects_modified_parquet_content(tmp_path):
+    store = ExperimentStore(
+        tmp_path,
+        "validation-parquet-content-check",
+        metadata={
+            "split_role": "comparison",
+            "split": "validation",
+            "dataset_id": "ragbench",
+            "dataset_revision": "rev-1",
+            "subset": "techqa",
+            "seed": 42,
+        },
+    )
+    store.write_parquet(
+        "chunking",
+        "metrics",
+        [{"configuration_id": "chunk-fixed", "status": "completed", "recall": 0.8}],
+        configuration_id="chunking-batch",
+    )
+    store.finish()
+    freeze_experiment_selection(
+        tmp_path,
+        "validation-parquet-content-check",
+        selected_configurations={"chunking": "chunk-fixed"},
+        primary_metric="recall_at_10",
+    )
+
+    records = store.read_parquet("chunking", "metrics")
+    records[0]["recall"] = 0.99
+    write_records(store.artifact_path("chunking", "metrics"), records)
+    with pytest.raises(ValueError, match="content hash does not match"):
+        load_validation_selection(tmp_path, "validation-parquet-content-check")
