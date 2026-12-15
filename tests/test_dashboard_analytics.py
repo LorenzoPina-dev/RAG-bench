@@ -141,7 +141,7 @@ def test_live_analytics_explains_skipped_chunking_and_keeps_gold_variants_separa
     assert skipped["annotator_metrics"]["Claude"]["gold_sentence_fragmentation_rate"] == 0.4
 
     table = chunking_table_rows(rows)
-    skipped_table_row = next(row for row in table if row["configurazione"].startswith("fixed"))
+    skipped_table_row = next(row for row in table if row["idonea"] is False)
     assert skipped_table_row["motivo"]
 
 
