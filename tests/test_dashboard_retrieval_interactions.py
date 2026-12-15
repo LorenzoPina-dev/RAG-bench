@@ -7,7 +7,7 @@ from ragbench.experiments.dashboard_studio import (
     chunking_panel_scores,
     retrieval_interaction_rows,
     retrieval_matrix_figure,
-    test_validation_comparison_rows,
+    validation_confirmation_comparison_rows,
 )
 from ragbench.experiments.protocol import freeze_experiment_selection
 from ragbench.storage.manager import ExperimentStore
@@ -116,7 +116,7 @@ def test_retrieval_matrix_leaves_unavailable_cells_empty(tmp_path):
 
     assert list(figure.data[0].x) == ["Dense", "BM25", "Hybrid"]
     assert figure.data[0].z[0][0] == 0.82
-    assert figure.data[0].z[0][1] == 0.77
+    assert figure.data[0].z[0][1] == pytest.approx(0.77)
     assert figure.data[0].z[0][2] is None
 
 
@@ -129,7 +129,7 @@ def test_validation_test_comparison_joins_same_frozen_configuration_ids(tmp_path
         recall=0.82,
         ndcg=0.73,
     )
-    freeze_experiment_selection(
+    snapshot = freeze_experiment_selection(
         tmp_path,
         "validation-exp",
         selected_configurations={
@@ -156,7 +156,7 @@ def test_validation_test_comparison_joins_same_frozen_configuration_ids(tmp_path
     )
     confirmation._save_metadata()
 
-    rows = test_validation_comparison_rows(tmp_path)
+    rows = validation_confirmation_comparison_rows(tmp_path)
 
     dense = next(row for row in rows if row["retriever"] == "Dense")
     assert dense["validation_recall"] == 0.82
