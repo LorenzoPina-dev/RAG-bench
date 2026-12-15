@@ -391,9 +391,12 @@ def valuta_retrieval_campione(
             n_available=len(alignment.chunks),
         )
         if not gold_chunks and alignment.gold_sentence_ids:
-            m.evaluable = False
+            # The annotation exists; failure to map it to a chunk is a measured
+            # chunker/alignment failure, not a missing-qrels exclusion. Keep the
+            # query in the denominator with zero retrieval quality at chunk level.
+            m.evaluable = True
             m.reason = "no_gold_chunk_mapped"
-            m.metrics = _vuote("no_gold_chunk_mapped")
+            m.metrics = {name: 0.0 for name in m.metrics}
         return m.as_dict()
 
     def _sentence_groups(policy: str) -> list[list[str]]:
