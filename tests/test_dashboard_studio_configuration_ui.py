@@ -52,6 +52,7 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
         "chunking-rank-graph",
         "chunking-fragmentation-graph",
         "chunking-runtime-graph",
+        "chunking-redundancy-graph",
         "phase-primary-graph",
     ):
         assert component_id in components
