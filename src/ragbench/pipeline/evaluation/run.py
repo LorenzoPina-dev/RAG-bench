@@ -207,6 +207,7 @@ def valuta_su_dataset(
 
     dettagli: List[Dict[str, Any]] = []
     valutazioni: List[Dict[str, Any]] = []
+    annotator_evaluations: Dict[str, Dict[str, Any]] = {}
     evidence_diagnostics_all: List[Dict[str, Any]] = []
     chunking_diagnostics_all: List[Dict[str, Any]] = []
     embedding_diagnostics_all: List[Dict[str, Any]] = []
@@ -252,6 +253,59 @@ def valuta_su_dataset(
             retrieved_ids, alignment, k, cfg.retrieval_mode
         )
         valutazioni.append(valutazione)
+
+        # The retrieval run is shared: each annotator evaluates the exact same
+        # ranked chunks against an independent gold set. Never union qrels.
+        gold_variants = list(
+            getattr(sample, "gold_variants", None)
+            or (sample.metadata or {}).get("gold_variants")
+            or []
+        )
+        if not gold_variants:
+            gold_variants = [{
+                "sample_id": sample.sample_id,
+                "annotating_model_name": (sample.metadata or {}).get("annotating_model_name"),
+                "relevant_sentence_ids": list(sample.relevant_sentence_ids or []),
+                "utilized_sentence_ids": list(sample.utilized_sentence_ids or []),
+            }]
+        annotator_details = []
+        for variant_index, variant in enumerate(gold_variants):
+            annotator = str(
+                variant.get("annotating_model_name")
+                or variant.get("sample_id")
+                or f"annotator_{variant_index + 1}"
+            )
+            variant_alignment = pipeline._engine.align_index(
+                idx, alignment.chunks, gold_variant=variant
+            )
+            variant_retrieval = valuta_retrieval(
+                retrieved_ids, variant_alignment, k, cfg.retrieval_mode
+            )
+            variant_evidence = diagnostiche_evidenza(
+                variant_alignment,
+                esito.retrieved,
+                source_documents=sample.documents,
+                requested_k=k,
+            )
+            bucket = annotator_evaluations.setdefault(
+                annotator, {"retrieval": [], "evidence": []}
+            )
+            bucket["retrieval"].append(variant_retrieval)
+            bucket["evidence"].append(variant_evidence)
+            annotator_details.append({
+                "annotator": annotator,
+                "source_sample_id": variant.get("sample_id"),
+                "gold_sentence_ids": list(variant_alignment.gold_sentence_ids),
+                "gold_chunk_ids": list(variant_alignment.gold_chunk_ids),
+                "evaluable": variant_alignment.evaluable,
+                "reason": variant_alignment.reason,
+                "unmapped_gold_sentence_ids": list(
+                    variant_alignment.unmapped_gold_sentence_ids
+                ),
+                "retrieval": variant_retrieval,
+                "evidence": variant_evidence,
+            })
+
         evidence_diagnostics = diagnostiche_evidenza(
             alignment,
             esito.retrieved,
@@ -327,6 +381,7 @@ def valuta_su_dataset(
             "source_record_ids": task_metadata.get("source_record_ids", [sample.sample_id]),
             "response_variants": task_metadata.get("response_variants", []),
             "annotation_conflict": bool(task_metadata.get("annotation_conflict", False)),
+            "gold_variants": annotator_details,
             "n_chunks_question": chunk_per_domanda.get(idx, 0),
             "context_budget": esito.context_budget,
             "context_budget_tokens": cfg.context_budget_tokens,
@@ -564,7 +619,28 @@ def valuta_su_dataset(
         retrieval_key = f"macro_{policy}"
         evidence_aggregate[retrieval_key] = summary
 
+    by_annotator = {}
+    for annotator, values in sorted(annotator_evaluations.items()):
+        by_annotator[annotator] = {
+            "n_gold_evaluations": len(values["retrieval"]),
+            "chunk": aggrega_metriche(values["retrieval"], "chunk"),
+            "sentence": aggrega_metriche(values["retrieval"], "sentence"),
+            "chunk_strict": aggrega_metriche(values["retrieval"], "chunk_strict"),
+            "chunk_inclusive": aggrega_metriche(values["retrieval"], "chunk_inclusive"),
+            "sentence_strict": aggrega_metriche(values["retrieval"], "sentence_strict"),
+            "sentence_inclusive": aggrega_metriche(values["retrieval"], "sentence_inclusive"),
+            "evidence": {
+                policy: _aggrega_strutture_metriche([
+                    (item.get(f"gold_evidence_{policy}") or {})
+                    for item in values["evidence"]
+                    if (item.get(f"gold_evidence_{policy}") or {}).get("evaluable")
+                ])
+                for policy in ("strict", "inclusive")
+            },
+        }
+
     retrieval_aggregato = {
+        "by_annotator": by_annotator,
         "evidence": evidence_aggregate,
         "chunk": aggrega_metriche(valutazioni, "chunk"),
         "sentence": aggrega_metriche(valutazioni, "sentence"),
