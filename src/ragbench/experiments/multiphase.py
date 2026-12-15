@@ -58,6 +58,33 @@ def _selection_policy(
     return (policies or {}).get(phase, SelectionPolicy(mode="top"))
 
 
+def _build_configuration_plan(
+    benchmark: Any,
+    phases: Sequence[str],
+    configuration_ids: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, list[str]]:
+    """Persist the complete runnable configuration set requested for each phase."""
+    plan: dict[str, list[str]] = {}
+    for phase in phases:
+        explicitly_selected = list((configuration_ids or {}).get(phase) or [])
+        explicitly_selected_set = set(map(str, explicitly_selected))
+        plan[phase] = [
+            str(row["configuration_id"])
+            for row in generate_phase_configs(benchmark, phase)
+            if row.get("runnable", True)
+            and (
+                not explicitly_selected_set
+                or str(row.get("configuration_id")) in explicitly_selected_set
+            )
+        ]
+        unknown_selected = explicitly_selected_set - set(plan[phase])
+        if unknown_selected:
+            raise ValueError(
+                f"Requested {phase} configurations are absent or non-runnable: {sorted(unknown_selected)}"
+            )
+    return plan
+
+
 def run_benchmark_candidates(
     *,
     subset: str = "techqa",
@@ -173,24 +200,9 @@ def run_benchmark_candidates(
         sampling="seeded", unique=True, dataset_id=benchmark.settings.dataset_id,
         revision=benchmark.settings.revision,
     )
-    configuration_plan = {}
-    for phase in requested:
-        explicitly_selected = list((configuration_ids or {}).get(phase) or [])
-        explicitly_selected_set = set(map(str, explicitly_selected))
-        configuration_plan[phase] = [
-            str(row["configuration_id"])
-            for row in generate_phase_configs(benchmark, phase)
-            if row.get("runnable", True)
-            and (
-                not explicitly_selected_set
-                or str(row.get("configuration_id")) in explicitly_selected_set
-            )
-        ]
-        unknown_selected = explicitly_selected_set - set(configuration_plan[phase])
-        if unknown_selected:
-            raise ValueError(
-                f"Requested {phase} configurations are absent or non-runnable: {sorted(unknown_selected)}"
-            )
+    configuration_plan = _build_configuration_plan(
+        benchmark, requested, configuration_ids
+    )
 
     metadata = {
         "experiment_name": benchmark.settings.name,
