@@ -134,7 +134,7 @@ The intended execution is:
 4. Dense, BM25 and Hybrid have equal weight (1/3 each). When more than one dataset is included, dataset scores are averaged with equal weight.
 5. Use **Congela i migliori 4 chunker per macro-media** only when all four families have complete panel scores and one common embedding configuration is used for Dense/Hybrid.
 
-The freeze operation stores the selected configuration IDs and source artifact provenance in the completed validation experiment metadata. To execute Test, enter that validation experiment ID in Experiment Studio and use **Carica snapshot congelato**. This preloads the exact configuration IDs and confirmation split. Confirmation runs are stored separately and use all frozen selections; they do not rank configurations again from test metrics.
+The runner persists the complete requested runnable configuration set in `configuration_plan` in the root manifest. Freeze compares the observed retrieval outputs with that plan and refuses to proceed if even one planned chunker configuration or one of the three retrieval baselines has no result. This prevents a partially executed panel from silently selecting winners. The freeze operation stores the selected configuration IDs and source artifact provenance in the completed validation experiment metadata. To execute Test, enter that validation experiment ID in Experiment Studio and use **Carica snapshot congelato**. This preloads the exact configuration IDs and confirmation split. Confirmation runs are stored separately and use all frozen selections; they do not rank configurations again from test metrics.
 
 The panel currently uses Recall@K or nDCG@K, not Evidence Recall. Do not interpret these as span-level evidence metrics. The score table exposes deterministic 95% query-bootstrap CIs on the common cohort; family-level scores use a hierarchical equal-dataset/query bootstrap. Test Results uses independent resampling for the validation-test delta and suppresses that CI when query IDs overlap or are duplicated. Paired candidate-vs-candidate delta intervals within validation, context-token budget normalization and Evidence Recall on aligned source offsets remain separate work.
 
@@ -157,7 +157,7 @@ snapshot = freeze_experiment_selection(
 )
 ```
 
-The test runner must reference the validation source experiment and pass exactly the frozen IDs for every requested phase. A different dataset revision, seed, phase set or configuration set is rejected. To change a method after observing confirmation results, create a new experiment version and repeat validation selection; do not modify the existing snapshot.
+The test runner must reference the validation source experiment and pass exactly the frozen IDs for every requested phase. A different dataset revision, dataset subset, seed, phase set or configuration set is rejected. Frozen IDs are rechecked against the current runnable configuration grid before execution; snapshots also carry a schema-versioned signature over their validation artifact provenance. To change a method after observing confirmation results, create a new experiment version and repeat validation selection; do not modify the existing snapshot.
 
 ## Current phase boundary
 
