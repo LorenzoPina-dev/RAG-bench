@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from ragbench.experiments.protocol import (
@@ -178,6 +180,14 @@ def test_freeze_validation_selection_reads_completed_comparison_artifacts(tmp_pa
     assert frozen["validation_run_ids"] == ["validation-exp", "validation-exp__retrieval"]
     assert frozen["configuration_provenance"]["retrieval"]["retrieval-dense"][0]["experiment_id"] == "validation-exp__retrieval"
     assert load_validation_selection(tmp_path, "validation-exp") == frozen
+
+    metadata_path = tmp_path / "validation-exp" / "metadata.json"
+    persisted_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    persisted_metadata["validation_selection"]["configuration_provenance"]["retrieval"]["retrieval-dense"][0]["metrics_artifact_id"] = "tampered-artifact"
+    metadata_path.write_text(json.dumps(persisted_metadata), encoding="utf-8")
+    with pytest.raises(ValueError, match="selection ID does not match"):
+        load_validation_selection(tmp_path, "validation-exp")
+
     with pytest.raises(ValueError, match="already frozen"):
         freeze_experiment_selection(
             tmp_path,
