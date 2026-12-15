@@ -301,10 +301,27 @@ def valuta_su_dataset(
                 requested_k=k,
             )
             bucket = annotator_evaluations.setdefault(
-                annotator, {"retrieval": [], "evidence": []}
+                annotator, {
+                    "retrieval": [], "evidence": [], "candidate_pool": [],
+                    "before_reranking": [], "before_budget": [],
+                    "before_budget_evidence": [], "reranking_deltas": [],
+                }
             )
             bucket["retrieval"].append(variant_retrieval)
             bucket["evidence"].append(variant_evidence)
+            variant_intermediate = valuta_retrieval_intermedio(
+                esito, variant_alignment, cfg, sample.documents, k
+            )
+            for source_key, target_key in (
+                ("candidate_pool", "candidate_pool"),
+                ("before_reranking", "before_reranking"),
+                ("before_budget", "before_budget"),
+                ("before_budget_evidence", "before_budget_evidence"),
+                ("reranking_delta", "reranking_deltas"),
+            ):
+                value = variant_intermediate.get(source_key)
+                if value is not None:
+                    bucket[target_key].append(value)
             annotator_details.append({
                 "annotator": annotator,
                 "source_sample_id": variant.get("sample_id"),
@@ -650,6 +667,25 @@ def valuta_su_dataset(
                 ])
                 for policy in ("strict", "inclusive")
             },
+            "candidate_pool": {
+                level: aggrega_metriche(values["candidate_pool"], level)
+                for level in ("chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                              "sentence_strict", "sentence_inclusive")
+            },
+            "before_reranking_top_k": {
+                level: aggrega_metriche(values["before_reranking"], level)
+                for level in ("chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                              "sentence_strict", "sentence_inclusive")
+            },
+            "before_context_budget": {
+                level: aggrega_metriche(values["before_budget"], level)
+                for level in ("chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                              "sentence_strict", "sentence_inclusive")
+            },
+            "before_context_budget_evidence": _aggrega_strutture_metriche(
+                values["before_budget_evidence"]
+            ),
+            "reranking_deltas": _aggrega_strutture_metriche(values["reranking_deltas"]),
         }
 
     retrieval_aggregato = {
