@@ -2080,29 +2080,49 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("frozen-selection-load-status", "children"),
         Input("load-frozen-selection", "n_clicks"),
         State("selection-experiment-id", "value"),
+        State("dataset", "value"),
         prevent_initial_call=True,
     )
-    def load_frozen_test_selection(_click, selection_experiment_id):
+    def load_frozen_test_selection(_click, selection_experiment_id, selected_dataset):
         if not selection_experiment_id:
             return (no_update,) * 13 + ("Inserisci l'ID dell'esperimento validation.",)
         try:
             from ragbench.experiments.protocol import load_validation_selection
 
             snapshot = load_validation_selection(root, str(selection_experiment_id).strip())
+            if snapshot.get("dataset_subset") != str(selected_dataset or ""):
+                raise ValueError(
+                    "Il sotto-dataset selezionato non coincide con quello della validation congelata."
+                )
             selected = {
                 phase: list(ids)
                 for phase, ids in (snapshot.get("selected_configurations") or {}).items()
             }
             phases = validate_phase_dependencies(tuple(selected))
+            available_by_phase = {
+                phase: {
+                    str(row["configuration_id"])
+                    for row in rows
+                    if row.get("runnable", True)
+                }
+                for phase, rows in configuration_rows.items()
+            }
+            available_by_phase["embedding"] = {
+                str(row["configuration_id"]) for row in embed_rows
+            }
+            for phase, config_ids in selected.items():
+                if phase not in available_by_phase:
+                    raise ValueError(f"Fase non supportata nello snapshot: {phase}.")
+                missing_ids = set(config_ids) - available_by_phase[phase]
+                if missing_ids:
+                    raise ValueError(
+                        f"Configurazioni {phase} non presenti nella griglia corrente: {sorted(missing_ids)}."
+                    )
             retrieval_ids = selected.get("retrieval") or []
             retrieval_by_id = {
                 str(row["configuration_id"]): row
-                for row in configuration_rows["retrieval"]
-            }
-            retrieval_by_id.update({
-                str(row["configuration_id"]): row
                 for row in generate_phase_configs(config, "retrieval")
-            })
+            }
             dense_or_hybrid = any(
                 retrieval_by_id.get(config_id, {}).get("strategy") in {"dense", "hybrid"}
                 for config_id in retrieval_ids
@@ -2111,8 +2131,6 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 raise ValueError(
                     "Lo snapshot contiene Dense/Hybrid ma non congela una configurazione embedding."
                 )
-            if any(config_id not in retrieval_by_id for config_id in retrieval_ids):
-                raise ValueError("Lo snapshot contiene un retrieval configuration ID non presente nella griglia corrente.")
             values = {
                 phase: selected.get(phase, [])
                 for phase in ("chunking", "query_processing", "retrieval", "reranking", "prompting")
