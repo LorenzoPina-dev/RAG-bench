@@ -408,6 +408,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             "non esiste uno sweep multi-modello. La fase viene aggiunta automaticamente "
             "quando una configurazione Dense/Hybrid di Retrieval richiede i vettori."
         ),
+        html.Div(id="config-selection-summary"),
         html.H3("Selezione upstream"),
         html.P("Chunking: ranking multi-metrica con fronti Pareto e pesi configurabili tramite SelectionPolicy. Query Processing: tutte le configurazioni proseguono sempre verso Retrieval."),
         html.Div([
@@ -471,6 +472,29 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
            style_table={"overflowX": "auto"}),
         html.Pre(id="dag-task-detail", style={"whiteSpace": "pre-wrap", "overflowX": "auto"}),
     ], style={"fontFamily": "system-ui,sans-serif", "maxWidth": "1400px", "margin": "auto", "padding": "24px"})
+
+    @app.callback(
+        Output("config-selection-summary", "children"),
+        Input("phases", "value"),
+        *[Input(f"config-ids-{phase}", "value") for phase in configurable_phases],
+    )
+    def update_configuration_selection_summary(phases, *selected_by_phase):
+        active_phases = set(phases or [])
+        parts = []
+        for phase, selected_ids in zip(configurable_phases, selected_by_phase):
+            if phase not in active_phases:
+                description = "fase non selezionata"
+            elif selected_ids:
+                description = f"{len(selected_ids)} selezionate"
+            else:
+                runnable_count = sum(
+                    bool(row["runnable"]) for row in configuration_rows[phase]
+                )
+                description = f"tutte ({runnable_count})"
+            parts.append(f"{phase_labels[phase]}: {description}")
+        if "embedding" in active_phases:
+            parts.append("Embedding: 1 configurazione fissa")
+        return "Configurazioni previste · " + " | ".join(parts)
 
     @app.callback(Output("launch-message", "children"), Output("active-experiment", "data"),
                   Input("start-run", "n_clicks"), State("dataset", "value"),
