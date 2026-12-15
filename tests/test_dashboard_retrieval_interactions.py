@@ -164,7 +164,7 @@ def test_validation_test_comparison_joins_same_frozen_configuration_ids(tmp_path
     dense = next(row for row in rows if row["retriever"] == "Dense")
     assert dense["validation_recall"] == 0.82
     assert dense["test_recall"] == 0.75
-    assert dense["delta_recall"] == -0.07
+    assert dense["delta_recall"] == pytest.approx(-0.07)
     assert dense["validation_ndcg"] == 0.73
     assert dense["test_ndcg"] == 0.68
 
