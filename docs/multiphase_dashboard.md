@@ -52,6 +52,32 @@ configuration aggregation, branch lineage and upstream-selection previews.
 Selection previews are shown per branch so that results from different
 upstream chunkers or retrieval configurations are not pooled together.
 
+## Launching runs from Experiment Studio
+
+Install the dashboard dependencies and start the interactive launcher:
+
+    uv sync --extra dashboard
+    uv run ragbench experiment-studio --results-dir results/experiments --config-dir configs --port 8050
+
+Open http://127.0.0.1:8050. The Studio has one independent multi-select for
+each configurable phase: chunking, query processing, retrieval, reranking and
+prompting. Select the exact configurations to run in each menu. The number of
+selected entries is the number of configurations scheduled for that phase.
+Leaving a menu empty means **all runnable configurations** for that phase;
+unchecking a phase in the phase checklist means that phase is not run.
+
+Embedding currently has one fixed model configuration and no model sweep. It
+is inserted automatically when the selected retrieval configurations include
+Dense or Hybrid and require vectors.
+
+The upstream controls are different from the per-phase selectors: Top,
+Best K and All decide how many *completed upstream configurations* are carried
+into the next phase as isolated branches. For example, selecting four retrieval
+configurations schedules all four for retrieval; choosing Top after Retrieval
+then forwards only the best eligible retrieval result to reranking. Query
+Processing does not filter downstream candidates: every selected and completed
+query-processing configuration proceeds to Retrieval.
+
 ## Scientific phase report
 
 Generate a phase report from one experiment store:
