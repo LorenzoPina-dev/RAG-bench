@@ -1,4 +1,9 @@
-from ragbench.experiments.multiphase import _branch_id, _copy_completed_prefix
+from ragbench.core.configuration import load_benchmark_config
+from ragbench.experiments.multiphase import (
+    _branch_id,
+    _build_configuration_plan,
+    _copy_completed_prefix,
+)
 from ragbench.storage.manager import ExperimentStore
 
 
@@ -219,3 +224,37 @@ def test_confirmation_run_catalog_aggregates_branch_artifacts_once(tmp_path):
     assert rows[0]["completed_phase_count"] == 2
     assert set(rows[0]["phases_completed"].split(", ")) == {"chunking", "retrieval"}
     assert rows[0]["artifact_count"] == 2
+
+
+
+def test_configuration_plan_persists_exact_runnable_ids_and_rejects_stale_ids():
+    import pytest
+
+    config = load_benchmark_config()
+    all_chunking_rows = [
+        row for row in config and __import__(
+            "ragbench.core.configuration",
+            fromlist=["generate_phase_configs"],
+        ).generate_phase_configs(config, "chunking")
+        if row.get("runnable", True)
+    ]
+    all_ids = {str(row["configuration_id"]) for row in all_chunking_rows}
+    assert all_ids
+
+    full_plan = _build_configuration_plan(config, ["chunking"], {})
+    assert set(full_plan["chunking"]) == all_ids
+
+    selected = sorted(all_ids)[:2]
+    selected_plan = _build_configuration_plan(
+        config,
+        ["chunking"],
+        {"chunking": selected},
+    )
+    assert selected_plan["chunking"] == selected
+
+    with pytest.raises(ValueError, match="absent or non-runnable"):
+        _build_configuration_plan(
+            config,
+            ["chunking"],
+            {"chunking": ["stale-configuration-id"]},
+        )
