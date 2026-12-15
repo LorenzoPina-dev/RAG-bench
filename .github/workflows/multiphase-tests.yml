@@ -26,6 +26,44 @@ jobs:
         run: uv python install 3.11
       - name: Install project and test dependencies
         run: uv sync --extra dev --extra dashboard
+      - name: Render design PDF reference
+        run: |
+          python -m pip install --quiet pymupdf pillow
+          python - <<'PY'
+          from pathlib import Path
+          import fitz
+          from PIL import Image, ImageDraw
+          output = Path("design-preview")
+          output.mkdir(exist_ok=True)
+          document = fitz.open("design.pdf")
+          tiles = []
+          text_parts = []
+          for index, page in enumerate(document):
+              pixmap = page.get_pixmap(matrix=fitz.Matrix(1.6, 1.6), alpha=False)
+              image_path = output / f"page-{index + 1:02d}.png"
+              pixmap.save(image_path)
+              image = Image.open(image_path).convert("RGB")
+              image.thumbnail((720, 520))
+              tile = Image.new("RGB", (760, 570), "white")
+              tile.paste(image, ((760 - image.width) // 2, 32))
+              ImageDraw.Draw(tile).text((18, 10), f"Page {index + 1} - {page.rect.width:.0f} x {page.rect.height:.0f} pt", fill="#111827")
+              tiles.append(tile)
+              text_parts.append(f"\\n===== PAGE {index + 1} =====\\n{page.get_text()}")
+          columns = 2
+          rows = (len(tiles) + columns - 1) // columns
+          sheet = Image.new("RGB", (columns * 760, rows * 570), "#e8edf4")
+          for index, tile in enumerate(tiles):
+              sheet.paste(tile, ((index % columns) * 760, (index // columns) * 570))
+          sheet.save(output / "contact-sheet.jpg", quality=88)
+          (output / "extracted-text.txt").write_text("\\n".join(text_parts), encoding="utf-8")
+          print(f"Rendered {len(document)} pages")
+          PY
+      - name: Upload design preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: design-pdf-preview
+          path: design-preview/
+          retention-days: 1
       - name: Run phase selection and report adapter tests
         run: >
           uv run pytest -q
