@@ -32,6 +32,7 @@ dev = [
 gpu-nvidia = ["pynvml>=11.5.0"]
 rerank-flashrank = ["llama-index-postprocessor-flashrank-rerank>=0.2.1"]
 plotly = ["plotly>=5.20.0"]
+dashboard = ["dash>=2.18.0", "plotly>=5.20.0"]
 
 [project.scripts]
 ragbench = "ragbench:run"

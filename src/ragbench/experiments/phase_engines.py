@@ -286,6 +286,7 @@ def run_chunking_phase(
 
     samples = list(samples)
     rows = _phase_rows(benchmark_config, "chunking", configuration_ids)
+    store.update_phase_progress("chunking", status="running", total_configurations=len(rows), completed_configuration_ids=[])
     input_id = input_artifact_id or _dataset_input_id(
         samples,
         dataset_id=benchmark_config.settings.dataset_id,
@@ -298,6 +299,10 @@ def run_chunking_phase(
     if resume:
         reusable = _reusable(store, "chunking", artifact_names, config_fingerprint, [input_id])
         if reusable:
+            store.update_phase_progress(
+                "chunking", status="completed", total_configurations=len(rows),
+                completed_configuration_ids=[str(item["configuration_id"]) for item in rows],
+            )
             return {
                 "experiment_id": store.experiment_id, "phase": "chunking",
                 "results": [], "artifact_id": reusable,
@@ -348,6 +353,10 @@ def run_chunking_phase(
                     store.read_parquet("chunking", per_config_names["configuration_summary"])
                 )
                 all_metrics.extend(store.read_parquet("chunking", per_config_names["metrics"]))
+                store.update_phase_progress(
+                    "chunking", status="running", total_configurations=len(rows),
+                    completed_configuration_ids=[str(item["configuration_id"]) for item in eligibility],
+                )
                 continue
 
         strategy = str(row["strategy"])
@@ -529,6 +538,10 @@ def run_chunking_phase(
             "chunking", per_config_names["metrics"], task_rows,
             configuration_id=configuration_id, input_artifact_ids=[input_id],
         )
+        store.update_phase_progress(
+            "chunking", status="running", total_configurations=len(rows),
+            completed_configuration_ids=[str(item["configuration_id"]) for item in eligibility],
+        )
         all_chunks.extend(config_chunk_records)
         all_metrics.extend(task_rows)
         configuration_summaries.append(config_summary)
@@ -574,12 +587,20 @@ def run_embedding_phase(
     if len(rows) != 1:
         raise ValueError("The embedding phase is intentionally fixed to one model.")
     row = rows[0]
+    store.update_phase_progress(
+        "embedding", status="running", total_configurations=1,
+        completed_configuration_ids=[],
+    )
     input_ids = [str(input_artifact_id)]
     config_fingerprint = _artifact_fingerprint(rows)
     artifact_names = ("vectors", "configuration_summary", "metrics")
     if resume:
         reusable = _reusable(store, "embedding", artifact_names, config_fingerprint, input_ids)
         if reusable:
+            store.update_phase_progress(
+                "embedding", status="completed", total_configurations=1,
+                completed_configuration_ids=[str(row["configuration_id"])],
+            )
             return {
                 "experiment_id": store.experiment_id, "phase": "embedding",
                 "results": [], "artifact_id": reusable,
@@ -809,6 +830,10 @@ def run_query_processing_phase(
 
     samples = list(samples)
     rows = _phase_rows(benchmark_config, "query_processing", configuration_ids)
+    store.update_phase_progress(
+        "query_processing", status="running", total_configurations=len(rows),
+        completed_configuration_ids=[],
+    )
     input_id = _dataset_input_id(
         samples,
         dataset_id=benchmark_config.settings.dataset_id,
@@ -821,6 +846,10 @@ def run_query_processing_phase(
     if resume:
         reusable = _reusable(store, "query_processing", artifact_names, config_fingerprint, [input_id])
         if reusable:
+            store.update_phase_progress(
+                "query_processing", status="completed", total_configurations=len(rows),
+                completed_configuration_ids=[str(item["configuration_id"]) for item in rows],
+            )
             return {
                 "experiment_id": store.experiment_id, "phase": "query_processing",
                 "results": [], "artifact_id": reusable,
@@ -954,6 +983,12 @@ def run_query_processing_phase(
             },
         )
         config_elapsed = sum(config_latencies)
+        store.update_phase_progress(
+            "query_processing", status="running", total_configurations=len(rows),
+            completed_configuration_ids=[
+                str(item["configuration_id"]) for item in summaries
+            ] + [configuration_id],
+        )
         summaries.append({
             "configuration_id": row["configuration_id"],
             "strategy": strategy,

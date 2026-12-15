@@ -207,6 +207,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_dashboard.add_argument("--port", type=int, default=8050)
     p_dashboard.set_defaults(func=cmd_dashboard)
 
+    p_studio = sub.add_parser(
+        "experiment-studio",
+        help="Configura, avvia e monitora esperimenti staged in tempo reale.",
+    )
+    p_studio.add_argument("--results-dir", default="results/experiments")
+    p_studio.add_argument("--config-dir", default=None)
+    p_studio.add_argument("--port", type=int, default=8050)
+    from .pipeline import cmd_experiment_studio
+    p_studio.set_defaults(func=cmd_experiment_studio)
+
     p_dash_pipe = sub.add_parser(
         "dashboard-pipeline",
         help="Ispeziona i log JSON della pipeline (chunking/embedding/retrieval/rerank/generation).",

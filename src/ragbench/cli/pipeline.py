@@ -85,3 +85,12 @@ def cmd_phase_report(args) -> int:
     )
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return 0
+
+
+def cmd_experiment_studio(args) -> int:
+    from ragbench.experiments.dashboard_studio import create_app
+
+    app = create_app(args.results_dir, args.config_dir)
+    print(f"RAGBench Experiment Studio: http://127.0.0.1:{args.port}")
+    app.run(debug=False, port=args.port)
+    return 0
