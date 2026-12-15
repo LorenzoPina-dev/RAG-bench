@@ -385,6 +385,239 @@ def artifact_catalog_rows(
     return sorted(rows, key=lambda row: (row["phase"], row["artifact"], row["experiment_id"]))
 
 
+
+
+def _finite_metric(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    import math
+    return number if math.isfinite(number) else None
+
+
+def _retrieval_metric(record: Mapping[str, Any], metric: str) -> float | None:
+    payload = record.get("metrics") or {}
+    retrieval = payload.get("retrieval") or {}
+    for level in ("sentence_strict", "sentence", "chunk", "document"):
+        section = retrieval.get(level) or {}
+        metrics = section.get("metrics") or section
+        value = _finite_metric(metrics.get(metric))
+        if value is not None:
+            return value
+    evidence = payload.get("evidence") or payload.get("evidence_diagnostics") or {}
+    if metric in {"evidence_recall", "evidence_coverage"}:
+        for key in ("evidence_recall_at_k", "evidence_coverage_at_k", "token_coverage_at_k"):
+            value = _finite_metric(evidence.get(key))
+            if value is not None:
+                return value
+    return None
+
+
+def retrieval_interaction_rows(
+    output_root: str | Path,
+    experiment_id: str,
+) -> list[dict[str, Any]]:
+    """Aggregate real query-level retrieval records by chunker/retriever configuration."""
+    from statistics import mean
+    from ragbench.storage.manager import ExperimentStore
+
+    rows: list[dict[str, Any]] = []
+    for store_path, metadata in _stores(Path(output_root), experiment_id):
+        stages = metadata.get("stages") or {}
+        retrieval_stage = stages.get("retrieval/metrics")
+        if not isinstance(retrieval_stage, Mapping) or retrieval_stage.get("status") != "completed":
+            continue
+        store_id = str(metadata.get("experiment_id") or store_path.name)
+        try:
+            store = ExperimentStore(output_root, store_id, resume=True)
+            retrieval_records = store.read_parquet("retrieval", "metrics")
+        except (OSError, ValueError, KeyError):
+            continue
+        upstream = metadata.get("upstream_configuration_ids") or {}
+        chunking_id = str(
+            upstream.get("chunking")
+            or (
+                metadata.get("branch_configuration_id")
+                if metadata.get("branch_from_phase") == "chunking"
+                else ""
+            )
+        )
+        chunker_strategy = ""
+        if chunking_id:
+            chunking_stage = stages.get("chunking/metrics")
+            if isinstance(chunking_stage, Mapping) and chunking_stage.get("status") == "completed":
+                try:
+                    chunking_records = store.read_parquet("chunking", "metrics")
+                    chunker_strategy = next(
+                        (
+                            str(record.get("strategy"))
+                            for record in chunking_records
+                            if str(record.get("configuration_id") or "") == chunking_id
+                        ),
+                        "",
+                    )
+                except (OSError, ValueError, KeyError):
+                    chunker_strategy = ""
+        grouped: dict[str, dict[str, list[float]]] = {}
+        for record in retrieval_records:
+            if record.get("status", "completed") != "completed":
+                continue
+            configuration_id = str(record.get("configuration_id") or "")
+            retriever = str(record.get("strategy") or "").lower()
+            if not configuration_id or not retriever:
+                continue
+            target = grouped.setdefault(
+                configuration_id,
+                {"recall": [], "ndcg": [], "latency": []},
+            )
+            for metric in ("recall", "ndcg"):
+                value = _retrieval_metric(record, metric)
+                if value is not None:
+                    target[metric].append(value)
+            timings = (record.get("metrics") or {}).get("timings") or {}
+            latency = _finite_metric(
+                timings.get("retrieval_s")
+                or timings.get("retrieval")
+                or record.get("execution_time")
+            )
+            if latency is not None:
+                target["latency"].append(latency)
+        by_config = {
+            str(record.get("configuration_id") or ""): record
+            for record in retrieval_records
+            if record.get("configuration_id")
+        }
+        for configuration_id, values in grouped.items():
+            source = by_config.get(configuration_id) or {}
+            strategy = str(source.get("strategy") or "").lower()
+            retriever = {
+                "sparse": "BM25",
+                "bm25": "BM25",
+                "dense": "Dense",
+                "hybrid": "Hybrid",
+            }.get(strategy, strategy.title())
+            rows.append({
+                "experiment_id": store_id,
+                "chunker": chunker_strategy or "Non identificato",
+                "chunking_configuration_id": chunking_id or None,
+                "retriever": retriever,
+                "retrieval_configuration_id": configuration_id,
+                "query_count": max(len(values["recall"]), len(values["ndcg"]), len(values["latency"])),
+                "recall": mean(values["recall"]) if values["recall"] else None,
+                "ndcg": mean(values["ndcg"]) if values["ndcg"] else None,
+                "latency_s": mean(values["latency"]) if values["latency"] else None,
+            })
+    return sorted(
+        rows,
+        key=lambda row: (
+            row.get("chunker") or "",
+            row.get("retriever") or "",
+            row.get("chunking_configuration_id") or "",
+            row.get("retrieval_configuration_id") or "",
+        ),
+    )
+
+
+def test_validation_comparison_rows(output_root: str | Path) -> list[dict[str, Any]]:
+    """Join frozen confirmation retrieval results to their validation counterpart."""
+    output: list[dict[str, Any]] = []
+    for test_run in confirmation_run_rows(output_root):
+        validation_id = str(test_run.get("validation_experiment_id") or "")
+        if not validation_id or not test_run.get("selection_id"):
+            continue
+        test_rows = retrieval_interaction_rows(output_root, str(test_run["experiment_id"]))
+        validation_rows = retrieval_interaction_rows(output_root, validation_id)
+        validation_by_key = {
+            (row.get("chunking_configuration_id"), row.get("retrieval_configuration_id")): row
+            for row in validation_rows
+        }
+        for row in test_rows:
+            validation = validation_by_key.get(
+                (row.get("chunking_configuration_id"), row.get("retrieval_configuration_id"))
+            ) or {}
+            val_recall = validation.get("recall")
+            test_recall = row.get("recall")
+            val_ndcg = validation.get("ndcg")
+            test_ndcg = row.get("ndcg")
+            output.append({
+                **row,
+                "validation_experiment_id": validation_id,
+                "test_experiment_id": test_run["experiment_id"],
+                "validation_recall": val_recall,
+                "test_recall": test_recall,
+                "delta_recall": (
+                    test_recall - val_recall
+                    if test_recall is not None and val_recall is not None else None
+                ),
+                "validation_ndcg": val_ndcg,
+                "test_ndcg": test_ndcg,
+                "delta_ndcg": (
+                    test_ndcg - val_ndcg
+                    if test_ndcg is not None and val_ndcg is not None else None
+                ),
+            })
+    return output
+
+
+def retrieval_matrix_figure(rows: Sequence[Mapping[str, Any]], metric: str = "recall"):
+    """Build a chunker × retriever heatmap from real aggregated retrieval records."""
+    import plotly.graph_objects as go
+
+    if not rows:
+        figure = go.Figure()
+        figure.update_layout(
+            title="Nessun artefatto retrieval disponibile per questa run",
+            paper_bgcolor="#ffffff",
+            plot_bgcolor="#ffffff",
+            font={"family": "Inter, sans-serif", "color": "#14223b"},
+        )
+        return figure
+    chunker_labels = sorted({
+        f"{row.get('chunker')} · {str(row.get('chunking_configuration_id') or '')[:12]}"
+        for row in rows
+    })
+    retrievers = ["Dense", "BM25", "Hybrid"]
+    values: list[list[float | None]] = []
+    for chunker_label in chunker_labels:
+        chunker_name, _, chunking_id = chunker_label.partition(" · ")
+        row_values = []
+        for retriever in retrievers:
+            candidates = [
+                _finite_metric(row.get(metric))
+                for row in rows
+                if row.get("chunker") == chunker_name
+                and str(row.get("chunking_configuration_id") or "").startswith(chunking_id)
+                and row.get("retriever") == retriever
+            ]
+            available = [value for value in candidates if value is not None]
+            row_values.append(max(available) if available else None)
+        values.append(row_values)
+    figure = go.Figure(data=go.Heatmap(
+        z=values,
+        x=retrievers,
+        y=chunker_labels,
+        zmin=0,
+        zmax=1,
+        colorscale="Blues",
+        colorbar={"title": metric.upper()},
+        hovertemplate="%{y}<br>%{x}: %{z:.3f}<extra></extra>",
+        connectgaps=False,
+    ))
+    figure.update_layout(
+        title=f"Chunker × retriever · {metric.upper()} disponibile",
+        paper_bgcolor="#ffffff",
+        plot_bgcolor="#ffffff",
+        margin={"l": 190, "r": 30, "t": 55, "b": 45},
+        font={"family": "Inter, sans-serif", "color": "#14223b"},
+        xaxis_title="Famiglia di retrieval",
+        yaxis_title="Configurazione di chunking",
+    )
+    return figure
+
+
 def create_app(output_root: str | Path = "results/experiments", config_dir: str | Path | None = None):
     try:
         from dash import Dash, Input, Output, State, dcc, html, dash_table, no_update
