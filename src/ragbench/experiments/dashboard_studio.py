@@ -3690,16 +3690,22 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         node = rows[index]
         tasks = load_node_task_records(root, active["experiment_id"], str(node["node_id"]))
         detail = json.dumps(node, ensure_ascii=False, indent=2, default=str)
-        timestamps = node.get("timestamps") or {}
         status = str(node.get("status") or "unknown")
         key_values = [
+            ("Node ID", node.get("node_id")),
             ("Fase", node.get("phase")),
-            ("Configurazione", node.get("configuration_id")),
-            ("Branch", node.get("branch") or node.get("experiment")),
+            ("Branch", node.get("branch")),
             ("Stato", status.replace("_", " ").title()),
-            ("Avvio", timestamps.get("started_at")),
-            ("Completamento", timestamps.get("completed_at")),
+            ("Artefatti input", node.get("input_artifacts")),
+            ("Artefatti output", node.get("output_artifacts")),
+            ("Artefatto metriche", node.get("metrics_artifact")),
+            ("Avvio", node.get("started_at")),
+            ("Completamento", node.get("completed_at")),
         ]
+        try:
+            configuration_detail = json.loads(node.get("configuration") or "{}")
+        except (TypeError, ValueError):
+            configuration_detail = node.get("configuration") or "Configurazione non disponibile"
         node_detail = html.Div([
             html.Div([
                 html.Div([
@@ -3725,31 +3731,36 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 html.Div([
                     html.H4("Dipendenze upstream"),
                     html.Pre(
-                        json.dumps(node.get("parent_node_ids") or [], ensure_ascii=False, indent=2),
+                        str(node.get("parents") or "Nessun genitore registrato"),
                         className="bench-code-inline",
                     ),
                 ], className="bench-resource-card"),
                 html.Div([
-                    html.H4("Artefatti di input"),
+                    html.H4("Configurazione effettiva"),
                     html.Pre(
-                        json.dumps(node.get("input_artifact_ids") or [], ensure_ascii=False, indent=2),
+                        json.dumps(configuration_detail, ensure_ascii=False, indent=2, default=str)
+                        if isinstance(configuration_detail, (dict, list))
+                        else str(configuration_detail),
                         className="bench-code-inline",
                     ),
                 ], className="bench-resource-card"),
                 html.Div([
-                    html.H4("Artefatti di output"),
+                    html.H4("Motivo / errore"),
                     html.Pre(
-                        json.dumps(node.get("output_artifact_ids") or [], ensure_ascii=False, indent=2),
+                        str(node.get("skip_reason") or "Nessun motivo di skip o errore registrato"),
                         className="bench-code-inline",
                     ),
                 ], className="bench-resource-card"),
             ], className="bench-three-column"),
             html.Div([
-                html.Strong("Motivo / errore"),
+                html.Strong("Dipendenze e artefatti"),
                 html.P(
-                    str(node.get("failure_reason") or node.get("skip_reason") or "Nessun errore registrato."),
+                    f"Genitori: {node.get('parents') or 'nessuno'} · "
+                    f"Input: {node.get('input_artifacts', 0)} · "
+                    f"Output: {node.get('output_artifacts', 0)} · "
+                    f"Metriche: {node.get('metrics_artifact') or 'non disponibili'}"
                 ),
-            ], className="bench-callout-danger" if status in {"failed", "skipped"} else "bench-callout"),
+            ], className="bench-callout"),
             html.P(
                 f"{len(tasks)} task leggibili dagli artefatti metriche collegati.",
                 className="bench-panel-subtitle",
@@ -3791,9 +3802,12 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             (task for task in tasks if task.get("task_id") == selected_id),
             None,
         )
-        record = selected.get("_record") if selected else {}
-        detail = json.dumps(record or {}, ensure_ascii=False, indent=2, default=str)
-        metrics = (record or {}).get("metrics") or {}
+        if selected is None:
+            message = "Task non presente negli artefatti metriche del nodo selezionato."
+            return message, html.Div(message, className="bench-empty-state")
+        record = selected.get("_record") or {}
+        detail = json.dumps(record, ensure_ascii=False, indent=2, default=str)
+        metrics = record.get("metrics") or {}
         artifacts = (record or {}).get("task_artifacts") or {}
         task_detail = html.Div([
             html.Div([
