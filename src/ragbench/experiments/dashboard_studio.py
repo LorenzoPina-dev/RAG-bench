@@ -818,6 +818,142 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     ], className="bench-shell")
 
     @app.callback(
+        Output("studio-tabs", "value"),
+        *[Input(button_id, "n_clicks") for _, button_id, _ in navigation],
+        prevent_initial_call=True,
+    )
+    def navigate_workspace(*_clicks):
+        import dash
+
+        triggered = dash.callback_context.triggered_id
+        return next(
+            (page for _, button_id, page in navigation if button_id == triggered),
+            no_update,
+        )
+
+    @app.callback(
+        Output("overview-status", "children"),
+        Output("overview-kpis", "children"),
+        Output("overview-phase-table", "data"),
+        Output("overview-diagnostics", "children"),
+        Input("poll", "n_intervals"),
+        Input("active-experiment", "data"),
+    )
+    def refresh_overview(_tick, active):
+        if not active:
+            return (
+                html.Div([
+                    html.Div("NESSUNA RUN SELEZIONATA", className="bench-banner-label"),
+                    html.Div("Avvia un esperimento per visualizzare metriche e avanzamento reali.", className="bench-banner-title"),
+                ], className="bench-run-banner-inner"),
+                [
+                    html.Div([html.Div("Esperimenti", className="bench-kpi-label"), html.Div("—", className="bench-kpi-value"), html.Div("Nessuna run selezionata", className="bench-kpi-foot")], className="bench-kpi-card"),
+                    html.Div([html.Div("Configurazioni", className="bench-kpi-label"), html.Div("—", className="bench-kpi-value"), html.Div("Non disponibile", className="bench-kpi-foot")], className="bench-kpi-card"),
+                    html.Div([html.Div("Completate", className="bench-kpi-label"), html.Div("—", className="bench-kpi-value"), html.Div("Non disponibile", className="bench-kpi-foot")], className="bench-kpi-card"),
+                    html.Div([html.Div("Artefatti", className="bench-kpi-label"), html.Div("—", className="bench-kpi-value"), html.Div("Non disponibile", className="bench-kpi-foot")], className="bench-kpi-card"),
+                ],
+                [],
+                html.Div("Non sono ancora presenti dati di esecuzione per questa sessione.", className="bench-empty-state"),
+            )
+        experiment_id = str(active.get("experiment_id") or "")
+        if not experiment_id:
+            return "ID esperimento non valido.", [], [], "Metadati non disponibili."
+        snapshot = progress_snapshot(root, experiment_id)
+        nodes = snapshot.get("nodes") or []
+        metadata = snapshot.get("metadata") or {}
+        statuses = {
+            key: sum(1 for node in nodes if node.get("status") == key)
+            for key in ("completed", "running", "failed", "skipped", "pending")
+        }
+        total_configs = len(nodes)
+        artifact_count = sum(
+            len((store_meta.get("stages") or {}))
+            for _, store_meta in _stores(root, experiment_id)
+        )
+        status = str(metadata.get("status") or "starting")
+        banner = html.Div([
+            html.Div(f"{status.upper()}  /  {experiment_id}", className="bench-banner-label"),
+            html.Div(
+                f"{metadata.get('subset', 'dataset non specificato')} · {metadata.get('split_role', 'split non specificato')} · seed {metadata.get('seed', '—')}",
+                className="bench-banner-title",
+            ),
+            html.Div(
+                f"{statuses['completed']} configurazioni completate · {statuses['running']} in esecuzione · {statuses['failed']} fallite",
+                className="bench-banner-foot",
+            ),
+        ], className="bench-run-banner-inner")
+        kpis = [
+            ("Configurazioni", total_configs, "Nodi reali nel lineage"),
+            ("Completate", statuses["completed"], "Configurazioni terminali riuscite"),
+            ("In esecuzione", statuses["running"], "Stato registrato dal backend"),
+            ("Artefatti", artifact_count, "Voci presenti nei manifest"),
+        ]
+        cards = [
+            html.Div([
+                html.Div(label, className="bench-kpi-label"),
+                html.Div(str(value), className="bench-kpi-value"),
+                html.Div(foot, className="bench-kpi-foot"),
+            ], className="bench-kpi-card")
+            for label, value, foot in kpis
+        ]
+        diagnostics = [
+            html.Div([
+                html.Span(str(statuses[key]), className=f"bench-status-count bench-status-{key}"),
+                html.Span(label),
+            ], className="bench-diagnostic-row")
+            for key, label in [
+                ("completed", "Completed"),
+                ("running", "Running"),
+                ("pending", "Pending / queued"),
+                ("skipped", "Skipped / not eligible"),
+                ("failed", "Failed"),
+            ]
+        ]
+        failures = [
+            node for node in nodes
+            if node.get("status") in {"failed", "skipped"}
+            and (node.get("failure_reason") or node.get("skip_reason"))
+        ]
+        if failures:
+            diagnostics.append(html.H4("Motivi registrati"))
+            diagnostics.extend(
+                html.Div([
+                    html.Strong(f"{node.get('phase')} · {node.get('configuration_id')}"),
+                    html.Div(
+                        str(node.get("failure_reason") or node.get("skip_reason")),
+                        className="bench-diagnostic-reason",
+                    ),
+                ], className="bench-diagnostic-item")
+                for node in failures[:6]
+            )
+        else:
+            diagnostics.append(html.Div("Nessun errore o motivo di skip registrato.", className="bench-empty-state"))
+        return banner, cards, snapshot.get("rows") or [], diagnostics
+
+    @app.callback(
+        Output("test-results-summary", "children"),
+        Output("test-results-table", "data"),
+        Input("poll", "n_intervals"),
+    )
+    def refresh_confirmation_results(_tick):
+        rows = confirmation_run_rows(root)
+        valid = sum(1 for row in rows if row.get("validation_experiment_id") and row.get("selection_id"))
+        return (
+            f"{len(rows)} esecuzioni confirmation registrate · {valid} con riferimento a uno snapshot validation",
+            rows,
+        )
+
+    @app.callback(
+        Output("artifact-catalog-table", "data"),
+        Input("poll", "n_intervals"),
+        Input("active-experiment", "data"),
+    )
+    def refresh_artifact_catalog(_tick, active):
+        if not active:
+            return []
+        return artifact_catalog_rows(root, str(active.get("experiment_id") or ""))
+
+    @app.callback(
         Output("config-selection-summary", "children"),
         Input("phases", "value"),
         *[Input(f"config-ids-{phase}", "value") for phase in configurable_phases],
