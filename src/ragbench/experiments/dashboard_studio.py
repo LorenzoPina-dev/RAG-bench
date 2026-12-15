@@ -1218,6 +1218,136 @@ def chunking_panel_family_winners(
     return winners
 
 
+def chunking_panel_pairwise_comparisons(
+    rows: Sequence[Mapping[str, Any]],
+    metric: str = "recall",
+) -> list[dict[str, Any]]:
+    """Compare chunker candidates with paired query-level bootstrap deltas.
+
+    Candidate differences are computed per identical query ID, then sampled
+    hierarchically: datasets receive equal weight and queries are resampled
+    within each dataset. These are exploratory pairwise intervals; no
+    multiple-comparison adjustment is applied.
+    """
+    if metric not in {"recall", "ndcg"}:
+        raise ValueError("Chunking panel metric must be 'recall' or 'ndcg'.")
+    scored = chunking_panel_scores(rows, metric)
+    all_datasets = sorted({
+        str(row.get("dataset") or "")
+        for row in scored
+        if row.get("dataset")
+    })
+    grouped: dict[str, dict[str, dict[str, Mapping[str, Any]]]] = {}
+    for row in scored:
+        if not row.get("complete_panel") or row.get("macro_score") is None:
+            continue
+        family = str(row.get("chunker") or "")
+        configuration_id = str(row.get("chunking_configuration_id") or "")
+        dataset = str(row.get("dataset") or "")
+        if family and configuration_id and dataset:
+            grouped.setdefault(family, {}).setdefault(configuration_id, {})[dataset] = row
+
+    output: list[dict[str, Any]] = []
+    for family, candidates in sorted(grouped.items()):
+        complete_candidates = {
+            configuration_id: by_dataset
+            for configuration_id, by_dataset in candidates.items()
+            if set(by_dataset) == set(all_datasets)
+        }
+        configuration_ids = sorted(complete_candidates)
+        for index, candidate_id in enumerate(configuration_ids):
+            for reference_id in configuration_ids[index + 1:]:
+                paired_by_dataset: dict[str, list[float]] = {}
+                query_counts: dict[str, int] = {}
+                cohort_mismatch_datasets: list[str] = []
+                too_small_datasets: list[str] = []
+                for dataset in all_datasets:
+                    candidate_queries = {
+                        str(query.get("query_id")): float(query["score"])
+                        for query in (
+                            complete_candidates[candidate_id][dataset].get("macro_query_metrics") or []
+                        )
+                        if query.get("query_id") and _finite_metric(query.get("score")) is not None
+                    }
+                    reference_queries = {
+                        str(query.get("query_id")): float(query["score"])
+                        for query in (
+                            complete_candidates[reference_id][dataset].get("macro_query_metrics") or []
+                        )
+                        if query.get("query_id") and _finite_metric(query.get("score")) is not None
+                    }
+                    if set(candidate_queries) != set(reference_queries):
+                        cohort_mismatch_datasets.append(dataset)
+                        continue
+                    query_ids = sorted(candidate_queries)
+                    query_counts[dataset] = len(query_ids)
+                    if len(query_ids) < 2:
+                        too_small_datasets.append(dataset)
+                        continue
+                    paired_by_dataset[dataset] = [
+                        candidate_queries[query_id] - reference_queries[query_id]
+                        for query_id in query_ids
+                    ]
+
+                valid = (
+                    bool(all_datasets)
+                    and len(paired_by_dataset) == len(all_datasets)
+                    and not cohort_mismatch_datasets
+                    and not too_small_datasets
+                )
+                delta = (
+                    sum(sum(values) / len(values) for values in paired_by_dataset.values())
+                    / len(paired_by_dataset)
+                    if valid else None
+                )
+                interval = (
+                    _bootstrap_hierarchical_ci(
+                        paired_by_dataset,
+                        seed_parts=(
+                            family, candidate_id, reference_id, metric,
+                            "paired-validation-candidate-delta",
+                        ),
+                    )
+                    if valid else (None, None)
+                )
+                notes = []
+                if cohort_mismatch_datasets:
+                    notes.append(
+                        "Query cohort differs: " + ", ".join(sorted(cohort_mismatch_datasets))
+                    )
+                if too_small_datasets:
+                    notes.append(
+                        "Fewer than two paired queries: " + ", ".join(sorted(too_small_datasets))
+                    )
+                if valid:
+                    notes.append(
+                        "Paired hierarchical bootstrap; no multiple-comparison correction."
+                    )
+                output.append({
+                    "chunker": family,
+                    "metric": metric,
+                    "candidate_configuration_id": candidate_id,
+                    "reference_configuration_id": reference_id,
+                    "delta_macro_score": delta,
+                    "delta_ci_low": interval[0],
+                    "delta_ci_high": interval[1],
+                    "ci_includes_zero": (
+                        interval[0] <= 0 <= interval[1]
+                        if interval[0] is not None and interval[1] is not None
+                        else None
+                    ),
+                    "dataset_count": len(paired_by_dataset),
+                    "paired_query_count": sum(query_counts.values()),
+                    "paired_query_count_by_dataset": query_counts,
+                    "comparison_valid": valid,
+                    "comparison_note": " ".join(notes) if notes else "No complete shared query cohort.",
+                    "bootstrap_method": "paired query bootstrap, equal dataset weights",
+                    "bootstrap_replicates": 1000,
+                    "multiple_comparison_adjustment": "none",
+                })
+    return output
+
+
 def validate_chunking_panel_coverage(
     configuration_plan: Mapping[str, Sequence[str]],
     rows: Sequence[Mapping[str, Any]],
@@ -1814,6 +1944,29 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             data=[], page_size=15, sort_action="native", filter_action="native",
                             style_table={"overflowX": "auto"},
                         ),
+                        html.H3("Confronto appaiato tra configurazioni"),
+                        html.P(
+                            "Differenza A − B calcolata sulle stesse query. La stima assegna peso uguale ai dataset e usa bootstrap gerarchico appaiato. Gli intervalli sono esplorativi: non è applicata una correzione per confronti multipli."
+                        ),
+                        dash_table.DataTable(
+                            id="chunking-paired-comparison-table",
+                            columns=[
+                                {"name": label, "id": key} for label, key in [
+                                    ("Famiglia", "chunker"),
+                                    ("Configurazione A", "candidate_configuration_id"),
+                                    ("Configurazione B", "reference_configuration_id"),
+                                    ("Δ macro A − B", "delta_macro_score"),
+                                    ("IC 95%", "delta_macro_ci"),
+                                    ("Dataset", "dataset_count"),
+                                    ("Query appaiate", "paired_query_count"),
+                                    ("IC include 0", "ci_includes_zero"),
+                                    ("Correzione multipli confronti", "multiple_comparison_adjustment"),
+                                    ("Validità / nota", "comparison_note"),
+                                ]
+                            ],
+                            data=[], page_size=12, sort_action="native", filter_action="native",
+                            style_table={"overflowX": "auto"},
+                        ),
                     ], className="bench-panel"),
                     html.Div([
                         html.H3("Interazione chunker × retriever"),
@@ -2327,6 +2480,38 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 "changed_baselines": row.get("changed_baselines"),
             })
         return chunking_panel_score_figure(rows, metric or "recall"), table
+
+    @app.callback(
+        Output("chunking-paired-comparison-table", "data"),
+        Input("poll", "n_intervals"),
+        Input("active-experiment", "data"),
+        Input("chunking-panel-metric", "value"),
+    )
+    def refresh_chunking_pairwise_comparisons(_tick, active, metric):
+        if not active or not active.get("experiment_id"):
+            return []
+        rows = retrieval_interaction_rows(root, str(active["experiment_id"]))
+        comparisons = chunking_panel_pairwise_comparisons(rows, metric or "recall")
+        return [
+            {
+                **row,
+                "delta_macro_score": (
+                    round(row["delta_macro_score"], 4)
+                    if row.get("delta_macro_score") is not None else None
+                ),
+                "delta_macro_ci": (
+                    f"[{row['delta_ci_low']:.4f}, {row['delta_ci_high']:.4f}]"
+                    if row.get("delta_ci_low") is not None and row.get("delta_ci_high") is not None
+                    else "n/a"
+                ),
+                "paired_query_count_by_dataset": json.dumps(
+                    row.get("paired_query_count_by_dataset") or {},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                ),
+            }
+            for row in comparisons
+        ]
 
     @app.callback(
         Output("chunking-panel-action-status", "children", allow_duplicate=True),
