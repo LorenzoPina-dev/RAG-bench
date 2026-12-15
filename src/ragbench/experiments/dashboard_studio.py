@@ -1,8 +1,11 @@
 """Interactive launcher and live progress monitor for staged RAGBench runs."""
 from __future__ import annotations
 
+import hashlib
 import json
+import random
 import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -403,6 +406,7 @@ def artifact_catalog_rows(
 
 
 
+
 def _finite_metric(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
@@ -412,6 +416,172 @@ def _finite_metric(value: Any) -> float | None:
         return None
     import math
     return number if math.isfinite(number) else None
+
+
+def _percentile(sorted_values: Sequence[float], probability: float) -> float:
+    if not sorted_values:
+        raise ValueError("Cannot calculate a percentile from an empty sample.")
+    if len(sorted_values) == 1:
+        return float(sorted_values[0])
+    position = (len(sorted_values) - 1) * probability
+    lower = int(position)
+    upper = min(lower + 1, len(sorted_values) - 1)
+    fraction = position - lower
+    return float(sorted_values[lower]) + (
+        float(sorted_values[upper]) - float(sorted_values[lower])
+    ) * fraction
+
+
+def _bootstrap_seed(*parts: Any) -> int:
+    payload = "|".join(str(part) for part in parts).encode("utf-8")
+    return int.from_bytes(hashlib.sha256(payload).digest()[:4], "big")
+
+
+@lru_cache(maxsize=8192)
+def _bootstrap_mean_interval_cached(
+    values: tuple[float, ...],
+    n_boot: int,
+    alpha: float,
+    seed: int,
+) -> tuple[float | None, float | None]:
+    """Deterministic percentile bootstrap CI for an independent sample mean."""
+    if len(values) < 2:
+        return None, None
+    rng = random.Random(seed)
+    size = len(values)
+    draws = [
+        sum(values[rng.randrange(size)] for _ in range(size)) / size
+        for _ in range(n_boot)
+    ]
+    draws.sort()
+    return _percentile(draws, alpha / 2), _percentile(draws, 1 - alpha / 2)
+
+
+@lru_cache(maxsize=8192)
+def _bootstrap_independent_delta_interval_cached(
+    validation_values: tuple[float, ...],
+    test_values: tuple[float, ...],
+    n_boot: int,
+    alpha: float,
+    seed: int,
+) -> tuple[float | None, float | None]:
+    """CI for test mean minus validation mean using independent resampling."""
+    if len(validation_values) < 2 or len(test_values) < 2:
+        return None, None
+    rng = random.Random(seed)
+    validation_size = len(validation_values)
+    test_size = len(test_values)
+    draws = []
+    for _ in range(n_boot):
+        validation_mean = sum(
+            validation_values[rng.randrange(validation_size)]
+            for _ in range(validation_size)
+        ) / validation_size
+        test_mean = sum(
+            test_values[rng.randrange(test_size)]
+            for _ in range(test_size)
+        ) / test_size
+        draws.append(test_mean - validation_mean)
+    draws.sort()
+    return _percentile(draws, alpha / 2), _percentile(draws, 1 - alpha / 2)
+
+
+@lru_cache(maxsize=4096)
+def _bootstrap_hierarchical_interval_cached(
+    dataset_values: tuple[tuple[str, tuple[float, ...]], ...],
+    n_boot: int,
+    alpha: float,
+    seed: int,
+) -> tuple[float | None, float | None]:
+    """Equal-dataset, within-dataset query bootstrap for a macro mean."""
+    if not dataset_values or any(len(values) < 2 for _, values in dataset_values):
+        return None, None
+    rng = random.Random(seed)
+    dataset_count = len(dataset_values)
+    draws = []
+    for _ in range(n_boot):
+        sampled_dataset_means = []
+        for _ in range(dataset_count):
+            _, values = dataset_values[rng.randrange(dataset_count)]
+            size = len(values)
+            sampled_dataset_means.append(
+                sum(values[rng.randrange(size)] for _ in range(size)) / size
+            )
+        draws.append(sum(sampled_dataset_means) / dataset_count)
+    draws.sort()
+    return _percentile(draws, alpha / 2), _percentile(draws, 1 - alpha / 2)
+
+
+def _bootstrap_mean_ci(
+    values: Sequence[float],
+    *,
+    seed_parts: Sequence[Any],
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+) -> tuple[float | None, float | None]:
+    clean = tuple(sorted(
+        value for item in values
+        if (value := _finite_metric(item)) is not None
+    ))
+    if len(clean) < 2:
+        return None, None
+    seed = _bootstrap_seed(*seed_parts)
+    return _bootstrap_mean_interval_cached(clean, n_boot, alpha, seed)
+
+
+def _bootstrap_independent_delta_ci(
+    validation_values: Sequence[float],
+    test_values: Sequence[float],
+    *,
+    seed_parts: Sequence[Any],
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+) -> tuple[float | None, float | None]:
+    validation = tuple(sorted(
+        value for item in validation_values
+        if (value := _finite_metric(item)) is not None
+    ))
+    test = tuple(sorted(
+        value for item in test_values
+        if (value := _finite_metric(item)) is not None
+    ))
+    if len(validation) < 2 or len(test) < 2:
+        return None, None
+    seed = _bootstrap_seed(*seed_parts)
+    return _bootstrap_independent_delta_interval_cached(
+        validation, test, n_boot, alpha, seed
+    )
+
+
+def _bootstrap_hierarchical_ci(
+    dataset_values: Mapping[str, Sequence[float]],
+    *,
+    seed_parts: Sequence[Any],
+    n_boot: int = 1000,
+    alpha: float = 0.05,
+) -> tuple[float | None, float | None]:
+    canonical = tuple(
+        (
+            str(dataset),
+            tuple(sorted(
+                value for item in values
+                if (value := _finite_metric(item)) is not None
+            )),
+        )
+        for dataset, values in sorted(dataset_values.items())
+    )
+    seed = _bootstrap_seed(*seed_parts)
+    return _bootstrap_hierarchical_interval_cached(canonical, n_boot, alpha, seed)
+
+
+def _query_metric_values(row: Mapping[str, Any], metric: str) -> dict[str, float]:
+    values: dict[str, float] = {}
+    for query in row.get("query_metrics") or []:
+        query_id = str(query.get("query_id") or "")
+        value = _finite_metric(query.get(metric))
+        if query_id and value is not None and query_id not in values:
+            values[query_id] = value
+    return values
 
 
 def _retrieval_metric(record: Mapping[str, Any], metric: str) -> float | None:
@@ -436,7 +606,7 @@ def retrieval_interaction_rows(
     output_root: str | Path,
     experiment_id: str,
 ) -> list[dict[str, Any]]:
-    """Aggregate real query-level retrieval records by chunker/retriever configuration."""
+    """Aggregate persisted per-query retrieval metrics and deterministic CIs."""
     from statistics import mean
     from ragbench.storage.manager import ExperimentStore
 
@@ -532,21 +702,46 @@ def retrieval_interaction_rows(
                 "dense": "Dense",
                 "hybrid": "Hybrid",
             }.get(strategy, strategy.title())
+            query_metrics = values["query_metrics"]
+            recall_values = [item["recall"] for item in query_metrics if item["recall"] is not None]
+            ndcg_values = [item["ndcg"] for item in query_metrics if item["ndcg"] is not None]
+            row_seed = (
+                str(metadata.get("dataset_id") or metadata.get("subset") or ""),
+                str(metadata.get("dataset_revision") or ""),
+                chunking_id,
+                configuration_id,
+                store_id,
+            )
+            recall_ci = _bootstrap_mean_ci(
+                recall_values, seed_parts=(*row_seed, "recall")
+            )
+            ndcg_ci = _bootstrap_mean_ci(
+                ndcg_values, seed_parts=(*row_seed, "ndcg")
+            )
             rows.append({
                 "experiment_id": store_id,
                 "chunker": chunker_strategy or "Non identificato",
                 "chunking_configuration_id": chunking_id or None,
                 "embedding_configuration_id": str(upstream.get("embedding") or "") or None,
                 "dataset": str(metadata.get("subset") or metadata.get("dataset_id") or ""),
+                "dataset_revision": metadata.get("dataset_revision"),
+                "split": metadata.get("split"),
+                "split_role": metadata.get("split_role"),
                 "retriever": retriever,
                 "retrieval_configuration_id": configuration_id,
-                "query_count": max(len(values["recall"]), len(values["ndcg"]), len(values["latency"])),
-                "recall": mean(values["recall"]) if values["recall"] else None,
-                "ndcg": mean(values["ndcg"]) if values["ndcg"] else None,
+                "query_count": len({str(item["query_id"]) for item in query_metrics}),
+                "recall_n": len(recall_values),
+                "ndcg_n": len(ndcg_values),
+                "recall": mean(recall_values) if recall_values else None,
+                "recall_ci_low": recall_ci[0],
+                "recall_ci_high": recall_ci[1],
+                "ndcg": mean(ndcg_values) if ndcg_values else None,
+                "ndcg_ci_low": ndcg_ci[0],
+                "ndcg_ci_high": ndcg_ci[1],
                 "latency_s": mean(values["latency"]) if values["latency"] else None,
-                # Kept for paired/common-cohort analysis; stripped from compact
-                # UI table rows to avoid materializing query traces in a grid.
-                "query_metrics": values["query_metrics"],
+                # Query traces are consumed by paired panel analysis and are
+                # intentionally omitted from the compact DataTable payload.
+                "query_metrics": query_metrics,
             })
     return sorted(
         rows,
@@ -561,7 +756,12 @@ def retrieval_interaction_rows(
 
 
 def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dict[str, Any]]:
-    """Join frozen confirmation retrieval results to their validation counterpart."""
+    """Compare frozen validation/test configs using independent query resampling.
+
+    Validation and test are distinct query splits, so their difference is not
+    treated as paired. Any query-ID overlap suppresses the delta interval and
+    is surfaced as a cohort-integrity warning.
+    """
     output: list[dict[str, Any]] = []
     for test_run in confirmation_run_rows(output_root):
         validation_id = str(test_run.get("validation_experiment_id") or "")
@@ -570,34 +770,98 @@ def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dic
         test_rows = retrieval_interaction_rows(output_root, str(test_run["experiment_id"]))
         validation_rows = retrieval_interaction_rows(output_root, validation_id)
         validation_by_key = {
-            (row.get("chunking_configuration_id"), row.get("retrieval_configuration_id")): row
+            (
+                row.get("dataset"),
+                row.get("dataset_revision"),
+                row.get("chunking_configuration_id"),
+                row.get("retrieval_configuration_id"),
+            ): row
             for row in validation_rows
         }
         for row in test_rows:
-            validation = validation_by_key.get(
-                (row.get("chunking_configuration_id"), row.get("retrieval_configuration_id"))
-            ) or {}
-            val_recall = validation.get("recall")
-            test_recall = row.get("recall")
-            val_ndcg = validation.get("ndcg")
-            test_ndcg = row.get("ndcg")
-            output.append({
+            key = (
+                row.get("dataset"),
+                row.get("dataset_revision"),
+                row.get("chunking_configuration_id"),
+                row.get("retrieval_configuration_id"),
+            )
+            validation = validation_by_key.get(key) or {}
+            validation_queries = {
+                "recall": _query_metric_values(validation, "recall"),
+                "ndcg": _query_metric_values(validation, "ndcg"),
+            }
+            test_queries = {
+                "recall": _query_metric_values(row, "recall"),
+                "ndcg": _query_metric_values(row, "ndcg"),
+            }
+            overlaps = {
+                metric: sorted(set(validation_queries[metric]).intersection(test_queries[metric]))
+                for metric in ("recall", "ndcg")
+            }
+            same_dataset_revision = bool(validation) and (
+                validation.get("dataset") == row.get("dataset")
+                and validation.get("dataset_revision") == row.get("dataset_revision")
+            )
+            item = {
                 **row,
                 "validation_experiment_id": validation_id,
                 "test_experiment_id": test_run["experiment_id"],
-                "validation_recall": val_recall,
-                "test_recall": test_recall,
-                "delta_recall": (
-                    test_recall - val_recall
-                    if test_recall is not None and val_recall is not None else None
-                ),
-                "validation_ndcg": val_ndcg,
-                "test_ndcg": test_ndcg,
-                "delta_ndcg": (
-                    test_ndcg - val_ndcg
-                    if test_ndcg is not None and val_ndcg is not None else None
-                ),
-            })
+                "validation_recall": validation.get("recall"),
+                "test_recall": row.get("recall"),
+                "delta_recall": None,
+                "validation_recall_n": len(validation_queries["recall"]),
+                "test_recall_n": len(test_queries["recall"]),
+                "validation_recall_ci_low": validation.get("recall_ci_low"),
+                "validation_recall_ci_high": validation.get("recall_ci_high"),
+                "test_recall_ci_low": row.get("recall_ci_low"),
+                "test_recall_ci_high": row.get("recall_ci_high"),
+                "delta_recall_ci_low": None,
+                "delta_recall_ci_high": None,
+                "recall_cohort_overlap_count": len(overlaps["recall"]),
+                "validation_ndcg": validation.get("ndcg"),
+                "test_ndcg": row.get("ndcg"),
+                "delta_ndcg": None,
+                "validation_ndcg_n": len(validation_queries["ndcg"]),
+                "test_ndcg_n": len(test_queries["ndcg"]),
+                "validation_ndcg_ci_low": validation.get("ndcg_ci_low"),
+                "validation_ndcg_ci_high": validation.get("ndcg_ci_high"),
+                "test_ndcg_ci_low": row.get("ndcg_ci_low"),
+                "test_ndcg_ci_high": row.get("ndcg_ci_high"),
+                "delta_ndcg_ci_low": None,
+                "delta_ndcg_ci_high": None,
+                "ndcg_cohort_overlap_count": len(overlaps["ndcg"]),
+                "independent_split_comparison_valid": same_dataset_revision,
+            }
+            if same_dataset_revision:
+                for metric in ("recall", "ndcg"):
+                    validation_mean = validation.get(metric)
+                    test_mean = row.get(metric)
+                    if validation_mean is not None and test_mean is not None:
+                        item[f"delta_{metric}"] = test_mean - validation_mean
+                    if not overlaps[metric]:
+                        ci = _bootstrap_independent_delta_ci(
+                            list(validation_queries[metric].values()),
+                            list(test_queries[metric].values()),
+                            seed_parts=(
+                                validation_id,
+                                test_run["experiment_id"],
+                                key,
+                                metric,
+                                "independent-validation-test",
+                            ),
+                        )
+                        item[f"delta_{metric}_ci_low"] = ci[0]
+                        item[f"delta_{metric}_ci_high"] = ci[1]
+            item["comparison_note"] = (
+                "Dataset/revision differ: delta suppressed."
+                if not same_dataset_revision
+                else (
+                    "Query IDs overlap across splits: independent delta CI suppressed."
+                    if any(overlaps.values())
+                    else "Independent split bootstrap; test minus validation."
+                )
+            )
+            output.append(item)
     return output
 
 
