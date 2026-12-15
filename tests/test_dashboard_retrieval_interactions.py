@@ -9,7 +9,10 @@ from ragbench.experiments.dashboard_studio import (
     retrieval_matrix_figure,
     validation_confirmation_comparison_rows,
 )
-from ragbench.experiments.protocol import freeze_experiment_selection
+from ragbench.experiments.protocol import (
+    freeze_experiment_selection,
+    load_validation_selection,
+)
 from ragbench.storage.manager import ExperimentStore
 
 
@@ -152,7 +155,7 @@ def test_validation_test_comparison_joins_same_frozen_configuration_ids(tmp_path
     confirmation = ExperimentStore(tmp_path, "confirmation-exp", resume=True)
     confirmation.metadata["validation_experiment_id"] = validation.experiment_id
     confirmation.metadata["validation_selection_id"] = (
-        validation.metadata["validation_selection"]["selection_id"]
+        load_validation_selection(tmp_path, "validation-exp")["selection_id"]
     )
     confirmation._save_metadata()
 
