@@ -191,6 +191,20 @@ def load_validation_selection(
     return deepcopy(snapshot)
 
 
+def assert_frozen_configuration_ids_available(
+    selected_configuration_ids: Mapping[str, Sequence[str]],
+    available_configuration_ids: Mapping[str, Sequence[str]],
+) -> None:
+    """Reject frozen IDs removed from, or no longer runnable in, the current grid."""
+    for phase, ids in selected_configuration_ids.items():
+        available = set(map(str, available_configuration_ids.get(phase) or []))
+        missing = sorted(set(map(str, ids or [])) - available)
+        if missing:
+            raise ValueError(
+                f"Frozen {phase} configurations are not runnable in the current grid: {missing}"
+            )
+
+
 def assert_split_role_allowed(
     *,
     split_role: str,
