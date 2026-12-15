@@ -3736,36 +3736,38 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 html.Div([
                     html.H4("Dipendenze upstream"),
                     html.Pre(
-                        str(node.get("parents") or "Nessun genitore registrato"),
+                        json.dumps(node.get("parent_node_ids") or [], ensure_ascii=False, indent=2),
                         className="bench-code-inline",
                     ),
                 ], className="bench-resource-card"),
                 html.Div([
-                    html.H4("Configurazione effettiva"),
+                    html.H4("Artefatti di input"),
                     html.Pre(
-                        json.dumps(configuration_detail, ensure_ascii=False, indent=2, default=str)
-                        if isinstance(configuration_detail, (dict, list))
-                        else str(configuration_detail),
+                        json.dumps(node.get("input_artifact_ids") or [], ensure_ascii=False, indent=2),
                         className="bench-code-inline",
                     ),
                 ], className="bench-resource-card"),
                 html.Div([
-                    html.H4("Motivo / errore"),
+                    html.H4("Artefatti di output"),
                     html.Pre(
-                        str(node.get("skip_reason") or "Nessun motivo di skip o errore registrato"),
+                        json.dumps(node.get("output_artifact_ids") or [], ensure_ascii=False, indent=2),
                         className="bench-code-inline",
                     ),
                 ], className="bench-resource-card"),
             ], className="bench-three-column"),
             html.Div([
-                html.Strong("Dipendenze e artefatti"),
-                html.P(
-                    f"Genitori: {node.get('parents') or 'nessuno'} · "
-                    f"Input: {node.get('input_artifacts', 0)} · "
-                    f"Output: {node.get('output_artifacts', 0)} · "
-                    f"Metriche: {node.get('metrics_artifact') or 'non disponibili'}"
+                html.H4("Configurazione effettiva"),
+                html.Pre(
+                    json.dumps(configuration_detail, ensure_ascii=False, indent=2, default=str)
+                    if isinstance(configuration_detail, (dict, list))
+                    else str(configuration_detail),
+                    className="bench-code-panel",
                 ),
-            ], className="bench-callout"),
+            ], className="bench-panel"),
+            html.Div([
+                html.Strong("Motivo / errore"),
+                html.P(str(node.get("skip_reason") or "Nessun motivo di skip o errore registrato.")),
+            ], className="bench-callout-danger" if node.get("skip_reason") else "bench-callout"),
             html.P(
                 f"{len(tasks)} task leggibili dagli artefatti metriche collegati.",
                 className="bench-panel-subtitle",
