@@ -245,6 +245,87 @@ def load_validation_selection(
     )
     if snapshot.get("selection_id") != expected_selection_id:
         raise ValueError("The frozen selection ID does not match its stored artifact provenance.")
+
+    # A signed artifact ID is not sufficient if its source file has been deleted,
+    # its manifest has changed, or it no longer contains the selected config.
+    # Re-open every source experiment and verify the referenced metrics stage.
+    from ragbench.storage.manager import ExperimentStore
+
+    validation_runs = set(map(str, snapshot.get("validation_run_ids") or []))
+    expected_source_identity = {
+        "dataset_id": snapshot.get("dataset_id"),
+        "dataset_revision": snapshot.get("dataset_revision"),
+        "subset": snapshot.get("dataset_subset"),
+        "seed": int(snapshot.get("seed", -1)),
+    }
+    if metadata.get("status") not in {"completed", "completed_with_warnings"}:
+        raise ValueError("The source validation experiment is no longer completed.")
+    root_identity = {
+        "dataset_id": metadata.get("dataset_id"),
+        "dataset_revision": metadata.get("dataset_revision"),
+        "subset": metadata.get("subset") or None,
+        "seed": int(metadata.get("seed", -1)),
+    }
+    if root_identity != expected_source_identity:
+        raise ValueError("The source validation experiment identity no longer matches the frozen selection.")
+
+    for phase, configuration_ids in selected.items():
+        phase_provenance = provenance.get(phase) or {}
+        if set(map(str, phase_provenance)) != set(map(str, configuration_ids)):
+            raise ValueError(f"The frozen selection provenance does not match selected IDs for phase {phase!r}.")
+        for configuration_id in configuration_ids:
+            sources = phase_provenance[configuration_id]
+            source_ids = [str(source.get("experiment_id") or "") for source in sources]
+            if len(source_ids) != len(set(source_ids)):
+                raise ValueError(f"Duplicate source experiment provenance for {phase}/{configuration_id}.")
+            for source in sources:
+                source_id = str(source["experiment_id"])
+                if Path(source_id).name != source_id or source_id not in validation_runs:
+                    raise ValueError(f"Invalid validation source experiment reference for {phase}/{configuration_id}.")
+                try:
+                    source_store = ExperimentStore(output_root, source_id, resume=True)
+                except (OSError, ValueError, TypeError) as exc:
+                    raise ValueError(
+                        f"Cannot reopen source validation experiment {source_id!r} for {phase}/{configuration_id}."
+                    ) from exc
+                source_metadata = source_store.metadata
+                source_identity = {
+                    "dataset_id": source_metadata.get("dataset_id"),
+                    "dataset_revision": source_metadata.get("dataset_revision"),
+                    "subset": source_metadata.get("subset") or None,
+                    "seed": int(source_metadata.get("seed", -1)),
+                }
+                if (
+                    source_metadata.get("split_role") != "comparison"
+                    or source_metadata.get("status") not in {"completed", "completed_with_warnings"}
+                    or source_identity != expected_source_identity
+                ):
+                    raise ValueError(
+                        f"Source validation experiment {source_id!r} no longer matches the frozen protocol identity."
+                    )
+                stage = (source_metadata.get("stages") or {}).get(f"{phase}/metrics")
+                if (
+                    not isinstance(stage, Mapping)
+                    or stage.get("status") != "completed"
+                    or stage.get("artifact_id") != source.get("metrics_artifact_id")
+                ):
+                    raise ValueError(
+                        f"Source metrics artifact for {phase}/{configuration_id} is missing or has changed."
+                    )
+                try:
+                    records = source_store.read_parquet(phase, "metrics")
+                except Exception as exc:
+                    raise ValueError(
+                        f"Cannot read source metrics artifact for {phase}/{configuration_id} from {source_id!r}."
+                    ) from exc
+                if not any(
+                    str(record.get("configuration_id")) == str(configuration_id)
+                    and record.get("status", "completed") == "completed"
+                    for record in records
+                ):
+                    raise ValueError(
+                        f"Source metrics artifact for {phase}/{configuration_id} no longer contains a completed result."
+                    )
     return deepcopy(snapshot)
 
 
