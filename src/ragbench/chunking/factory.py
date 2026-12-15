@@ -8,7 +8,7 @@ from llama_index.core.node_parser import HierarchicalNodeParser
 
 from ragbench.config import DATASET_DEFAULTS
 
-from .base import HierarchicalLeafChunker
+from .base import ContentSentenceSplitter, HierarchicalLeafChunker
 from .fixed import FixedChunker
 from .recursive import RecursiveChunker
 from .semantic import SemanticChunker, get_default_embed_model
@@ -68,12 +68,27 @@ def create_chunker(
             max_chunk_size=kwargs.get("max_chunk_size"),
         )
     if chunker_type == "hierarchical":
-        sizes = kwargs.get("chunk_sizes", [2048, 512, 128])
+        sizes = [int(value) for value in kwargs.get("chunk_sizes", [2048, 512, 128])]
         overlap = kwargs.get("chunk_overlap")
         if overlap is None:
             overlap = max(20, min(sizes) // 4)
+        overlap = int(overlap)
+        if not sizes or any(size < 1 for size in sizes):
+            raise ValueError("Hierarchical chunk sizes must be positive.")
+        if overlap < 0 or overlap >= min(sizes):
+            raise ValueError("Hierarchical chunk overlap must be less than the smallest chunk size.")
+        parser_ids = [f"chunk_size_{size}" for size in sizes]
+        parser_map = {
+            parser_id: ContentSentenceSplitter(
+                chunk_size=size,
+                chunk_overlap=overlap,
+                chunking_tokenizer_fn=split_sentences,
+            )
+            for parser_id, size in zip(parser_ids, sizes)
+        }
         parser = HierarchicalNodeParser.from_defaults(
-            chunk_sizes=sizes,
+            node_parser_ids=parser_ids,
+            node_parser_map=parser_map,
             chunk_overlap=overlap,
         )
         return HierarchicalLeafChunker(parser)
