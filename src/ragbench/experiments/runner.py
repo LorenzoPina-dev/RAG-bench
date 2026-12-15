@@ -824,6 +824,10 @@ def run_benchmark_phase(
         for name in artifact_names
         if name != "metrics"
     ):
+        store.update_phase_progress(
+            phase, status="completed", total_configurations=len(rows),
+            completed_configuration_ids=[str(row["configuration_id"]) for row in rows],
+        )
         return {
             "experiment_id": store.experiment_id,
             "phase": phase,
@@ -837,6 +841,10 @@ def run_benchmark_phase(
     chunks: list[dict[str, Any]] = []
     results: list[dict[str, Any]] = []
     completed_configuration_ids: list[str] = []
+    store.update_phase_progress(
+        phase, status="running", total_configurations=len(configs),
+        completed_configuration_ids=completed_configuration_ids,
+    )
     phase_split = split or benchmark_config.settings.split_roles["comparison"]
     sample_fingerprint = [
         {
