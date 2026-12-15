@@ -2229,54 +2229,76 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     dcc.Graph(id="phase-primary-graph", style={"height": "480px"}),
                 ]),
                 dcc.Tab(label="Test Results", value="test-results", children=[
+                    html.Div(id="test-results-summary", className="bench-inline-summary"),
+                    html.Div(id="test-results-kpis", className="bench-three-column"),
                     html.Div([
-                        html.H3("Esecuzioni di test"),
-                        html.P(
-                            "Sono elencate soltanto esecuzioni che dichiarano split_role=confirmation "
-                            "e che referenziano uno snapshot di selezione validation congelato."
-                        ),
-                        html.Div(id="test-results-summary", className="bench-inline-summary"),
                         html.Div([
-                            html.H3("Chunker × retriever · test"),
+                            html.Div([
+                                html.H3("Chunker × retriever · Test"),
+                                html.P("Valori derivati esclusivamente dagli artefatti dello split Test."),
+                            ], className="bench-panel-header"),
+                            dcc.Graph(id="test-retrieval-matrix", style={"height": "390px"}),
+                        ], className="bench-panel"),
+                        html.Div([
+                            html.H3("Protocollo di test"),
+                            html.Span("SPLIT ISOLATO", className="bench-panel-tag"),
                             html.P(
-                                "Valori derivati esclusivamente dai record retrieval del test. Cella vuota = combinazione non presente negli artefatti test."
+                                "Sono incluse soltanto run confirmation che referenziano uno snapshot "
+                                "Validation congelato. Nessuna selezione viene ripetuta sui risultati Test."
                             ),
-                            dcc.Graph(id="test-retrieval-matrix", style={"height": "420px"}),
-                            html.H3("Validation vs Test · configurazioni congelate"),
                             html.P(
-                                "Gli split validation e test hanno query distinte: gli intervalli del delta usano bootstrap indipendente. Se gli ID query si sovrappongono, il CI del delta viene soppresso e l'anomalia è mostrata."
+                                "Il delta Validation → Test usa bootstrap indipendente perché i due split "
+                                "contengono query distinte. Sovrapposizioni e ID duplicati invalidano il delta "
+                                "della metrica interessata."
                             ),
-                            dash_table.DataTable(
-                                id="test-validation-delta-table",
-                                columns=[
-                                    {"name": label, "id": key} for label, key in [
-                                        ("Chunker", "chunker"),
-                                        ("Retriever", "retriever"),
-                                        ("Chunk config", "chunking_configuration_id"),
-                                        ("Retrieval config", "retrieval_configuration_id"),
-                                        ("Validation Recall", "validation_recall"),
-                                        ("Val n", "validation_recall_n"),
-                                        ("Val 95% CI", "validation_recall_ci"),
-                                        ("Test Recall", "test_recall"),
-                                        ("Test n", "test_recall_n"),
-                                        ("Test 95% CI", "test_recall_ci"),
-                                        ("Δ Recall", "delta_recall"),
-                                        ("Δ 95% CI", "delta_recall_ci"),
-                                        ("Query overlap", "recall_cohort_overlap_count"),
-                                        ("Validation nDCG", "validation_ndcg"),
-                                        ("Val nDCG 95% CI", "validation_ndcg_ci"),
-                                        ("Test nDCG", "test_ndcg"),
-                                        ("Test nDCG 95% CI", "test_ndcg_ci"),
-                                        ("Δ nDCG", "delta_ndcg"),
-                                        ("Δ nDCG 95% CI", "delta_ndcg_ci"),
-                                        ("nDCG overlap", "ndcg_cohort_overlap_count"),
-                                        ("Nota", "comparison_note"),
-                                    ]
-                                ],
-                                data=[], page_size=12, sort_action="native", filter_action="native",
-                                style_table={"overflowX": "auto"},
+                            html.Button(
+                                "Apri Validation Lab  →", id="test-open-validation",
+                                n_clicks=0, className="bench-button-secondary",
                             ),
                         ], className="bench-panel"),
+                    ], className="bench-results-grid"),
+                    html.Div([
+                        html.Div([
+                            html.H3("Validation vs Test · configurazioni congelate"),
+                            html.P(
+                                "Confronto per configurazione e retriever. Gli intervalli sono soppressi "
+                                "quando l'integrità della coorte non consente una stima valida."
+                            ),
+                        ], className="bench-panel-header"),
+                        dash_table.DataTable(
+                            id="test-validation-delta-table",
+                            columns=[
+                                {"name": label, "id": key} for label, key in [
+                                    ("Chunker", "chunker"),
+                                    ("Retriever", "retriever"),
+                                    ("Chunk config", "chunking_configuration_id"),
+                                    ("Retrieval config", "retrieval_configuration_id"),
+                                    ("Validation Recall", "validation_recall"),
+                                    ("Val n", "validation_recall_n"),
+                                    ("Val 95% CI", "validation_recall_ci"),
+                                    ("Test Recall", "test_recall"),
+                                    ("Test n", "test_recall_n"),
+                                    ("Test 95% CI", "test_recall_ci"),
+                                    ("Δ Recall", "delta_recall"),
+                                    ("Δ 95% CI", "delta_recall_ci"),
+                                    ("Query overlap", "recall_cohort_overlap_count"),
+                                    ("Validation nDCG", "validation_ndcg"),
+                                    ("Val nDCG 95% CI", "validation_ndcg_ci"),
+                                    ("Test nDCG", "test_ndcg"),
+                                    ("Test nDCG 95% CI", "test_ndcg_ci"),
+                                    ("Δ nDCG", "delta_ndcg"),
+                                    ("Δ nDCG 95% CI", "delta_ndcg_ci"),
+                                    ("nDCG overlap", "ndcg_cohort_overlap_count"),
+                                    ("Nota", "comparison_note"),
+                                ]
+                            ],
+                            data=[], page_size=12, sort_action="native", filter_action="native",
+                            style_table={"overflowX": "auto"},
+                        ),
+                    ], className="bench-panel"),
+                    html.Div([
+                        html.H3("Run di test registrate"),
+                        html.P("Run confirmation e riferimenti agli snapshot Validation persistiti."),
                         dash_table.DataTable(
                             id="test-results-table",
                             columns=[
@@ -3019,14 +3041,38 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
 
     @app.callback(
         Output("test-results-summary", "children"),
+        Output("test-results-kpis", "children"),
         Output("test-results-table", "data"),
         Input("poll", "n_intervals"),
     )
     def refresh_confirmation_results(_tick):
         rows = confirmation_run_rows(root)
-        valid = sum(1 for row in rows if row.get("validation_experiment_id") and row.get("selection_id"))
+        valid_runs = [
+            row for row in rows
+            if row.get("validation_experiment_id") and row.get("selection_id")
+        ]
+        comparisons = validation_confirmation_comparison_rows(root)
+        valid_deltas = [
+            row for row in comparisons
+            if row.get("independent_split_comparison_valid")
+            and row.get("delta_recall") is not None
+        ]
+        kpis = [
+            ("Run Test", len(rows), "Run confirmation registrate"),
+            ("Confronti", len(comparisons), "Configurazioni/retriever osservati"),
+            ("Delta Recall validi", len(valid_deltas), "Coorti integre e confrontabili"),
+        ]
+        cards = [
+            html.Div([
+                html.Div(label, className="bench-kpi-label"),
+                html.Div(str(value), className="bench-kpi-value"),
+                html.Div(foot, className="bench-kpi-foot"),
+            ], className="bench-kpi-card")
+            for label, value, foot in kpis
+        ]
         return (
-            f"{len(rows)} esecuzioni confirmation registrate · {valid} con riferimento a uno snapshot validation",
+            f"{len(valid_runs)} di {len(rows)} run Test hanno uno snapshot Validation congelato.",
+            cards,
             rows,
         )
 
