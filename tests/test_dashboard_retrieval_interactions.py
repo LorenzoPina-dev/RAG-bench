@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from ragbench.experiments.dashboard_studio import (
+    chunking_panel_family_winners,
+    chunking_panel_scores,
     retrieval_interaction_rows,
     retrieval_matrix_figure,
     test_validation_comparison_rows,
@@ -160,3 +162,101 @@ def test_validation_test_comparison_joins_same_frozen_configuration_ids(tmp_path
     assert dense["delta_recall"] == -0.07
     assert dense["validation_ndcg"] == 0.73
     assert dense["test_ndcg"] == 0.68
+
+
+
+def _panel_row(
+    chunker: str,
+    chunking_id: str,
+    retriever: str,
+    retrieval_id: str,
+    query_values: dict[str, float],
+) -> dict:
+    return {
+        "dataset": "techqa",
+        "chunker": chunker,
+        "chunking_configuration_id": chunking_id,
+        "retriever": retriever,
+        "retrieval_configuration_id": retrieval_id,
+        "query_metrics": [
+            {"query_id": query_id, "recall": value}
+            for query_id, value in query_values.items()
+        ],
+    }
+
+
+def test_chunking_panel_uses_identical_baselines_and_common_query_cohort():
+    rows = []
+    panels = {
+        ("fixed", "fixed-1"): {
+            "Dense": {"q1": 0.8, "q2": 0.7},
+            "BM25": {"q1": 0.6},
+            "Hybrid": {"q1": 0.7, "q2": 0.5},
+        },
+        ("fixed", "fixed-2"): {
+            "Dense": {"q1": 0.9},
+            "BM25": {"q1": 0.7, "q2": 0.4},
+            "Hybrid": {"q1": 0.8},
+        },
+        ("recursive", "recursive-1"): {
+            "Dense": {"q1": 0.5, "q2": 0.4},
+            "BM25": {"q1": 0.4, "q2": 0.3},
+            "Hybrid": {"q1": 0.6, "q2": 0.4},
+        },
+        ("sentence", "sentence-1"): {
+            "Dense": {"q1": 0.7, "q2": 0.6},
+            "BM25": {"q1": 0.6, "q2": 0.5},
+            "Hybrid": {"q1": 0.8, "q2": 0.7},
+        },
+        ("semantic", "semantic-1"): {
+            "Dense": {"q1": 0.6, "q2": 0.5},
+            "BM25": {"q1": 0.7, "q2": 0.6},
+            "Hybrid": {"q1": 0.5, "q2": 0.4},
+        },
+    }
+    retrieval_ids = {"Dense": "dense-baseline", "BM25": "bm25-baseline", "Hybrid": "hybrid-baseline"}
+    for (chunker, chunking_id), methods in panels.items():
+        for retriever, query_values in methods.items():
+            rows.append(
+                _panel_row(
+                    chunker,
+                    chunking_id,
+                    retriever,
+                    retrieval_ids[retriever],
+                    query_values,
+                )
+            )
+
+    scores = chunking_panel_scores(rows, "recall")
+    fixed_one = next(row for row in scores if row["chunking_configuration_id"] == "fixed-1")
+    fixed_two = next(row for row in scores if row["chunking_configuration_id"] == "fixed-2")
+
+    # The common cohort across every candidate/retriever is q1 only.
+    assert fixed_one["common_query_count"] == 1
+    assert fixed_one["dense_score"] == 0.8
+    assert fixed_one["bm25_score"] == 0.6
+    assert fixed_one["hybrid_score"] == 0.7
+    assert fixed_one["macro_score"] == pytest.approx((0.8 + 0.6 + 0.7) / 3)
+    assert fixed_two["macro_score"] == pytest.approx((0.9 + 0.7 + 0.8) / 3)
+
+    winners = chunking_panel_family_winners(rows, "recall")
+    assert set(winners) == {"fixed", "recursive", "sentence", "semantic"}
+    assert winners["fixed"]["chunking_configuration_id"] == "fixed-2"
+
+
+def test_chunking_panel_refuses_changed_retriever_baselines():
+    rows = [
+        _panel_row("fixed", "fixed-1", "Dense", "dense-a", {"q1": 0.8}),
+        _panel_row("fixed", "fixed-1", "BM25", "bm25-a", {"q1": 0.6}),
+        _panel_row("fixed", "fixed-1", "Hybrid", "hybrid-a", {"q1": 0.7}),
+        _panel_row("recursive", "recursive-1", "Dense", "dense-b", {"q1": 0.9}),
+        _panel_row("recursive", "recursive-1", "BM25", "bm25-a", {"q1": 0.6}),
+        _panel_row("recursive", "recursive-1", "Hybrid", "hybrid-a", {"q1": 0.7}),
+    ]
+
+    scores = chunking_panel_scores(rows, "recall")
+
+    assert scores
+    assert all(not row["complete_panel"] for row in scores)
+    assert all(row["macro_score"] is None for row in scores)
+    assert chunking_panel_family_winners(rows, "recall") == {}
