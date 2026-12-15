@@ -81,7 +81,11 @@ def test_chunking_grid_includes_hierarchical_and_sentence_window():
     rows = generate_phase_configs(load_benchmark_config(), "chunking")
     strategies = {row["strategy"] for row in rows}
     assert {"hierarchical", "sentence_window"}.issubset(strategies)
-    assert all(
-        row["configuration"]["chunk_sizes"] == [2048, 512, 128]
+    hierarchical_sizes = {
+        tuple(row["configuration"]["chunk_sizes"])
         for row in rows if row["strategy"] == "hierarchical"
-    )
+    }
+    assert hierarchical_sizes == {
+        (2048, 512, 128),
+        (1024, 256, 64),
+    }

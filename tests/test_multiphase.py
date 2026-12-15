@@ -92,3 +92,72 @@ def test_dashboard_progress_reads_incremental_chunk_artifacts(tmp_path):
     assert row["completed"] == 2
     assert row["total"] == 3
     assert row["percent"] == 66.7
+
+
+
+def test_dashboard_deduplicates_inherited_lineage_and_finds_nested_branches(tmp_path):
+    import json
+    from ragbench.experiments.dashboard_studio import progress_snapshot
+
+    root_id = "dag-root"
+    child_id = f"{root_id}__chunking-a"
+    grandchild_id = f"{child_id}__query-b"
+    root_node = {
+        "node_id": "chunking:chunk-a:root",
+        "phase": "chunking",
+        "configuration_id": "chunk-a",
+        "parent_node_ids": [],
+        "status": "completed",
+    }
+    child_node = {
+        "node_id": "query_processing:query-b:child",
+        "phase": "query_processing",
+        "configuration_id": "query-b",
+        "parent_node_ids": [root_node["node_id"]],
+        "status": "completed",
+    }
+    grandchild_node = {
+        "node_id": "retrieval:retrieval-c:grandchild",
+        "phase": "retrieval",
+        "configuration_id": "retrieval-c",
+        "parent_node_ids": [root_node["node_id"], child_node["node_id"]],
+        "status": "completed",
+    }
+
+    def write_store(experiment_id, metadata):
+        folder = tmp_path / experiment_id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "metadata.json").write_text(
+            json.dumps({"experiment_id": experiment_id, **metadata}),
+            encoding="utf-8",
+        )
+
+    write_store(root_id, {
+        "branch_experiments": [child_id],
+        "lineage_nodes": {root_node["node_id"]: root_node},
+    })
+    write_store(child_id, {
+        "parent_experiment_id": root_id,
+        "lineage_nodes": {
+            root_node["node_id"]: root_node,
+            child_node["node_id"]: child_node,
+        },
+    })
+    write_store(grandchild_id, {
+        "parent_experiment_id": child_id,
+        "lineage_nodes": {
+            root_node["node_id"]: root_node,
+            child_node["node_id"]: child_node,
+            grandchild_node["node_id"]: grandchild_node,
+        },
+    })
+
+    snapshot = progress_snapshot(tmp_path, root_id)
+    node_ids = [node["node_id"] for node in snapshot["nodes"]]
+    assert set(node_ids) == {
+        root_node["node_id"],
+        child_node["node_id"],
+        grandchild_node["node_id"],
+    }
+    assert len(node_ids) == len(set(node_ids))
+    assert snapshot["stores"] == 3

@@ -62,9 +62,10 @@ def _stores(root: Path, experiment_id: str) -> list[tuple[Path, dict[str, Any]]]
         found[key] = (path, meta)
         pending.extend(root / str(child) for child in meta.get("branch_experiments") or [])
         # Branch stores are created before their parent records the branch link.
+        known_parent_ids = set(found)
         pending.extend(
             child for child in root.glob(f"{experiment_id}__*")
-            if _metadata(child / "metadata.json").get("parent_experiment_id") == experiment_id
+            if _metadata(child / "metadata.json").get("parent_experiment_id") in known_parent_ids
         )
     return list(found.values())
 
@@ -73,10 +74,10 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
     """Read progress and configuration-level lineage from all experiment branches."""
     stores = _stores(Path(root), experiment_id)
     rows: list[dict[str, Any]] = []
-    dag_nodes: list[dict[str, Any]] = []
+    dag_nodes_by_id: dict[str, dict[str, Any]] = {}
     for path, meta in stores:
-        for node in (meta.get("lineage_nodes") or {}).values():
-            dag_nodes.append({
+        for node_id, node in (meta.get("lineage_nodes") or {}).items():
+            dag_nodes_by_id.setdefault(str(node_id), {
                 **dict(node),
                 "experiment": meta.get("experiment_id", path.name),
                 "branch": meta.get("branch_configuration_id") or "root",
@@ -107,6 +108,7 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
                     "configurations": ", ".join(sorted(completed_ids)),
                 })
     root_meta = next((meta for path, meta in stores if path.name == experiment_id), {})
+    dag_nodes = list(dag_nodes_by_id.values())
     dag_nodes.sort(key=lambda node: (
         PHASES.index(node["phase"]) if node.get("phase") in PHASES else len(PHASES),
         node.get("experiment", ""),
