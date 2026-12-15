@@ -109,6 +109,11 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
         "nav-settings",
     )
     assert set(navigation_ids).issubset(components)
+    assert components["nav-overview"].className == "bench-nav-button is-active"
+    assert all(
+        components[component_id].className == "bench-nav-button"
+        for component_id in navigation_ids[1:]
+    )
     assert [components[component_id].children for component_id in navigation_ids] == [
         "Overview",
         "Configurazione run",
