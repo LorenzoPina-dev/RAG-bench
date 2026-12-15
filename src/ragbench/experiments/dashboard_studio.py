@@ -2145,17 +2145,29 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             return chunking_panel_score_figure([], metric or "recall"), []
         rows = retrieval_interaction_rows(root, str(active["experiment_id"]))
         scores = chunking_panel_scores(rows, metric or "recall")
-        table = [
-            {
-                **row,
-                **{
-                    key: round(value, 4) if isinstance(value, (int, float)) else value
-                    for key, value in row.items()
-                    if key in {"dense_score", "bm25_score", "hybrid_score", "macro_score"}
-                },
-            }
-            for row in scores
-        ]
+        def format_ci(low, high):
+            return f"[{low:.3f}, {high:.3f}]" if low is not None and high is not None else "n/a (n<2)"
+
+        table = []
+        for row in scores:
+            table.append({
+                "dataset": row.get("dataset"),
+                "chunker": row.get("chunker"),
+                "chunking_configuration_id": row.get("chunking_configuration_id"),
+                "dense_score": round(row["dense_score"], 4) if row.get("dense_score") is not None else None,
+                "dense_ci": format_ci(row.get("dense_ci_low"), row.get("dense_ci_high")),
+                "bm25_score": round(row["bm25_score"], 4) if row.get("bm25_score") is not None else None,
+                "bm25_ci": format_ci(row.get("bm25_ci_low"), row.get("bm25_ci_high")),
+                "hybrid_score": round(row["hybrid_score"], 4) if row.get("hybrid_score") is not None else None,
+                "hybrid_ci": format_ci(row.get("hybrid_ci_low"), row.get("hybrid_ci_high")),
+                "macro_score": round(row["macro_score"], 4) if row.get("macro_score") is not None else None,
+                "macro_ci": format_ci(row.get("macro_ci_low"), row.get("macro_ci_high")),
+                "common_query_count": row.get("common_query_count"),
+                "complete_panel": row.get("complete_panel"),
+                "missing_retrievers": row.get("missing_retrievers"),
+                "duplicate_retrievers": row.get("duplicate_retrievers"),
+                "changed_baselines": row.get("changed_baselines"),
+            })
         return chunking_panel_score_figure(rows, metric or "recall"), table
 
     @app.callback(
@@ -2240,6 +2252,9 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         if not active or not active.get("experiment_id"):
             return retrieval_matrix_figure([], metric or "recall"), []
         rows = retrieval_interaction_rows(root, str(active["experiment_id"]))
+        def format_ci(low, high):
+            return f"[{low:.3f}, {high:.3f}]" if low is not None and high is not None else "n/a (n<2)"
+
         table = [
             {
                 "chunker": row.get("chunker"),
@@ -2248,7 +2263,9 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 "retrieval_configuration_id": row.get("retrieval_configuration_id"),
                 "query_count": row.get("query_count"),
                 "recall": round(row["recall"], 4) if row.get("recall") is not None else None,
+                "recall_ci": format_ci(row.get("recall_ci_low"), row.get("recall_ci_high")),
                 "ndcg": round(row["ndcg"], 4) if row.get("ndcg") is not None else None,
+                "ndcg_ci": format_ci(row.get("ndcg_ci_low"), row.get("ndcg_ci_high")),
                 "latency_s": round(row["latency_s"], 4) if row.get("latency_s") is not None else None,
             }
             for row in rows
@@ -2273,20 +2290,34 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             }
             for row in rows
         ]
-        table = [
-            {
-                **row,
-                **{
-                    key: round(value, 4) if isinstance(value, (int, float)) else value
-                    for key, value in row.items()
-                    if key in {
-                        "validation_recall", "test_recall", "delta_recall",
-                        "validation_ndcg", "test_ndcg", "delta_ndcg",
-                    }
-                },
-            }
-            for row in rows
-        ]
+        def fmt_ci(low, high):
+            return f"[{low:.3f}, {high:.3f}]" if low is not None and high is not None else "n/a"
+
+        table = []
+        for row in rows:
+            table.append({
+                "chunker": row.get("chunker"),
+                "retriever": row.get("retriever"),
+                "chunking_configuration_id": row.get("chunking_configuration_id"),
+                "retrieval_configuration_id": row.get("retrieval_configuration_id"),
+                "validation_recall": round(row["validation_recall"], 4) if row.get("validation_recall") is not None else None,
+                "validation_recall_n": row.get("validation_recall_n"),
+                "validation_recall_ci": fmt_ci(row.get("validation_recall_ci_low"), row.get("validation_recall_ci_high")),
+                "test_recall": round(row["test_recall"], 4) if row.get("test_recall") is not None else None,
+                "test_recall_n": row.get("test_recall_n"),
+                "test_recall_ci": fmt_ci(row.get("test_recall_ci_low"), row.get("test_recall_ci_high")),
+                "delta_recall": round(row["delta_recall"], 4) if row.get("delta_recall") is not None else None,
+                "delta_recall_ci": fmt_ci(row.get("delta_recall_ci_low"), row.get("delta_recall_ci_high")),
+                "recall_cohort_overlap_count": row.get("recall_cohort_overlap_count"),
+                "validation_ndcg": round(row["validation_ndcg"], 4) if row.get("validation_ndcg") is not None else None,
+                "validation_ndcg_ci": fmt_ci(row.get("validation_ndcg_ci_low"), row.get("validation_ndcg_ci_high")),
+                "test_ndcg": round(row["test_ndcg"], 4) if row.get("test_ndcg") is not None else None,
+                "test_ndcg_ci": fmt_ci(row.get("test_ndcg_ci_low"), row.get("test_ndcg_ci_high")),
+                "delta_ndcg": round(row["delta_ndcg"], 4) if row.get("delta_ndcg") is not None else None,
+                "delta_ndcg_ci": fmt_ci(row.get("delta_ndcg_ci_low"), row.get("delta_ndcg_ci_high")),
+                "ndcg_cohort_overlap_count": row.get("ndcg_cohort_overlap_count"),
+                "comparison_note": row.get("comparison_note"),
+            })
         return retrieval_matrix_figure(test_rows, "recall"), table
 
     @app.callback(
