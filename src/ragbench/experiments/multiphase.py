@@ -134,6 +134,7 @@ def run_benchmark_candidates(
             selected_configuration_ids=requested_selection,
             dataset_id=benchmark.settings.dataset_id,
             dataset_revision=benchmark.settings.revision,
+            dataset_subset=subset,
             seed=benchmark.settings.seed,
         )
     elif selection_experiment_id:
