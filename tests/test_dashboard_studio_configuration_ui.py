@@ -78,6 +78,18 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
     ):
         assert component_id in components
     assert {f"nav-{key}" for key in ("overview", "studio", "validation", "test", "explorer", "lineage", "runs", "artifacts", "settings")}.issubset(components)
+    retrieval_columns = {column["id"] for column in components["retrieval-interaction-table"].columns}
+    assert {"recall_ci", "ndcg_ci"}.issubset(retrieval_columns)
+
+    panel_columns = {column["id"] for column in components["chunking-panel-score-table"].columns}
+    assert {"dense_ci", "bm25_ci", "hybrid_ci", "macro_ci", "common_query_count"}.issubset(panel_columns)
+
+    test_comparison_columns = {column["id"] for column in components["test-validation-delta-table"].columns}
+    assert {
+        "validation_recall_ci", "test_recall_ci", "delta_recall_ci",
+        "recall_cohort_overlap_count", "validation_ndcg_ci",
+        "test_ndcg_ci", "delta_ndcg_ci", "comparison_note",
+    }.issubset(test_comparison_columns)
     for component_id in (
         "phase-progress-graph",
         "lineage-graph",
