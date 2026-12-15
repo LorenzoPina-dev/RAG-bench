@@ -954,6 +954,41 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         ], className="bench-freeze-actions"),
                         html.Div(id="freeze-selection-result", className="bench-inline-summary"),
                     ], className="bench-panel bench-freeze-panel"),
+                    html.Div([
+                        html.H3("Interazione chunker × retriever"),
+                        html.P(
+                            "Aggregazione delle metriche per query realmente persistite. La heatmap mostra il miglior valore osservato per coppia; i dettagli per configurazione restano nella tabella. Non sostituisce la selezione multi-retriever con panel congelata."
+                        ),
+                        html.Div([
+                            html.Label("Metrica visualizzata"),
+                            dcc.Dropdown(
+                                id="retrieval-interaction-metric",
+                                options=[
+                                    {"label": "Recall", "value": "recall"},
+                                    {"label": "nDCG", "value": "ndcg"},
+                                ],
+                                value="recall", clearable=False,
+                            ),
+                        ], style={"maxWidth": "260px", "marginBottom": "8px"}),
+                        dcc.Graph(id="retrieval-interaction-matrix", style={"height": "420px"}),
+                        dash_table.DataTable(
+                            id="retrieval-interaction-table",
+                            columns=[
+                                {"name": label, "id": key} for label, key in [
+                                    ("Chunker", "chunker"),
+                                    ("Chunk config", "chunking_configuration_id"),
+                                    ("Retriever", "retriever"),
+                                    ("Retrieval config", "retrieval_configuration_id"),
+                                    ("Query", "query_count"),
+                                    ("Recall", "recall"),
+                                    ("nDCG", "ndcg"),
+                                    ("Latenza media (s)", "latency_s"),
+                                ]
+                            ],
+                            data=[], page_size=12, sort_action="native", filter_action="native",
+                            style_table={"overflowX": "auto"},
+                        ),
+                    ], className="bench-panel"),
                     html.H3("Chunking · qualità e ranking"),
                     dcc.Graph(id="chunking-rank-graph", style={"height": "500px"}),
                     html.Div([
@@ -1007,6 +1042,36 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             "e che referenziano uno snapshot di selezione validation congelato."
                         ),
                         html.Div(id="test-results-summary", className="bench-inline-summary"),
+                        html.Div([
+                            html.H3("Chunker × retriever · confirmation"),
+                            html.P(
+                                "Valori derivati esclusivamente dai record retrieval del test. Cella vuota = combinazione non presente negli artefatti test."
+                            ),
+                            dcc.Graph(id="test-retrieval-matrix", style={"height": "420px"}),
+                            html.H3("Validation vs Test · configurazioni congelate"),
+                            html.P(
+                                "Delta calcolato sulla stessa configurazione e sullo stesso identificatore di chunker/retriever. Gli intervalli di confidenza bootstrap non sono ancora implementati e non vengono simulati."
+                            ),
+                            dash_table.DataTable(
+                                id="test-validation-delta-table",
+                                columns=[
+                                    {"name": label, "id": key} for label, key in [
+                                        ("Chunker", "chunker"),
+                                        ("Retriever", "retriever"),
+                                        ("Chunk config", "chunking_configuration_id"),
+                                        ("Retrieval config", "retrieval_configuration_id"),
+                                        ("Validation Recall", "validation_recall"),
+                                        ("Test Recall", "test_recall"),
+                                        ("Δ Recall", "delta_recall"),
+                                        ("Validation nDCG", "validation_ndcg"),
+                                        ("Test nDCG", "test_ndcg"),
+                                        ("Δ nDCG", "delta_ndcg"),
+                                    ]
+                                ],
+                                data=[], page_size=12, sort_action="native", filter_action="native",
+                                style_table={"overflowX": "auto"},
+                            ),
+                        ], className="bench-panel"),
                         dash_table.DataTable(
                             id="test-results-table",
                             columns=[
@@ -1197,6 +1262,62 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         else:
             diagnostics.append(html.Div("Nessun errore o motivo di skip registrato.", className="bench-empty-state"))
         return banner, cards, snapshot.get("rows") or [], diagnostics
+
+    @app.callback(
+        Output("retrieval-interaction-matrix", "figure"),
+        Output("retrieval-interaction-table", "data"),
+        Input("poll", "n_intervals"),
+        Input("active-experiment", "data"),
+        Input("retrieval-interaction-metric", "value"),
+    )
+    def refresh_retrieval_interactions(_tick, active, metric):
+        if not active or not active.get("experiment_id"):
+            return retrieval_matrix_figure([], metric or "recall"), []
+        rows = retrieval_interaction_rows(root, str(active["experiment_id"]))
+        table = [
+            {
+                **row,
+                "recall": round(row["recall"], 4) if row.get("recall") is not None else None,
+                "ndcg": round(row["ndcg"], 4) if row.get("ndcg") is not None else None,
+                "latency_s": round(row["latency_s"], 4) if row.get("latency_s") is not None else None,
+            }
+            for row in rows
+        ]
+        return retrieval_matrix_figure(rows, metric or "recall"), table
+
+    @app.callback(
+        Output("test-retrieval-matrix", "figure"),
+        Output("test-validation-delta-table", "data"),
+        Input("poll", "n_intervals"),
+    )
+    def refresh_test_comparisons(_tick):
+        rows = test_validation_comparison_rows(root)
+        test_rows = [
+            {
+                "chunker": row.get("chunker"),
+                "chunking_configuration_id": row.get("chunking_configuration_id"),
+                "retriever": row.get("retriever"),
+                "retrieval_configuration_id": row.get("retrieval_configuration_id"),
+                "recall": row.get("test_recall"),
+                "ndcg": row.get("test_ndcg"),
+            }
+            for row in rows
+        ]
+        table = [
+            {
+                **row,
+                **{
+                    key: round(value, 4) if isinstance(value, (int, float)) else value
+                    for key, value in row.items()
+                    if key in {
+                        "validation_recall", "test_recall", "delta_recall",
+                        "validation_ndcg", "test_ndcg", "delta_ndcg",
+                    }
+                },
+            }
+            for row in rows
+        ]
+        return retrieval_matrix_figure(test_rows, "recall"), table
 
     @app.callback(
         Output("test-results-summary", "children"),
