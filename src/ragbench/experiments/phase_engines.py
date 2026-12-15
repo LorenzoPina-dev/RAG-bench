@@ -834,7 +834,6 @@ def run_query_processing_phase(
         configuration_id = str(row["configuration_id"])
         strategy = str(row["strategy"])
         params = dict(row["configuration"])
-        transform = costruisci_query_transform(strategy, get_llm, **params)
         checkpoint_fingerprint = stable_hash(
             {"input_artifact_id": input_id, "configuration_id": configuration_id}, 64
         )
@@ -850,6 +849,13 @@ def run_query_processing_phase(
             str(item.get("example_id") or "")
             for item in config_transformed_rows
         }
+        # Do not initialize (or load) the LLM transform for a configuration
+        # whose tasks have all been restored from the checkpoint.
+        transform = (
+            costruisci_query_transform(strategy, get_llm, **params)
+            if len(completed_tasks) < len(samples)
+            else None
+        )
         # Reconstitute the phase aggregate from the checkpoint before processing
         # only the tasks not already completed.
         transformed_rows.extend(config_transformed_rows)
