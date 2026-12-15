@@ -3302,7 +3302,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("artifact-detail-summary", "children"),
         Output("artifact-detail", "children"),
         Input("artifact-catalog-table", "active_cell"),
-        State("artifact-catalog-table", "data"),
+        Input("artifact-catalog-table", "derived_virtual_data"),
     )
     def show_artifact_detail(active_cell, rows):
         if not active_cell or not rows:
@@ -3414,7 +3414,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             row.get("strategy") in {"dense", "hybrid"}
             for row in retrieval_candidates
         )
-        if embedding_required and "embedding" not in active_phases:
+        if "embedding" in active_phases or embedding_required:
             configuration_count += len(embedding_ids)
         return (
             str(dataset or config.settings.dataset_id),
