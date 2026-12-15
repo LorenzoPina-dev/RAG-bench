@@ -1959,6 +1959,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                                     ("IC 95%", "delta_macro_ci"),
                                     ("Dataset", "dataset_count"),
                                     ("Query appaiate", "paired_query_count"),
+                                    ("Query per dataset", "paired_query_count_by_dataset"),
                                     ("IC include 0", "ci_includes_zero"),
                                     ("Correzione multipli confronti", "multiple_comparison_adjustment"),
                                     ("Validità / nota", "comparison_note"),
