@@ -1557,7 +1557,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("config-ids-retrieval", "value"),
         Output("select-chunking", "value"),
         Output("split-role", "value"),
-        Output("studio-tabs", "value"),
+        Output("studio-tabs", "value", allow_duplicate=True),
         Output("chunking-panel-action-status", "children"),
         Input("prepare-chunking-panel", "n_clicks"),
         prevent_initial_call=True,
