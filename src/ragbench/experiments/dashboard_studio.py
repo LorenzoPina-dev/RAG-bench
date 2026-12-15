@@ -544,7 +544,7 @@ def retrieval_interaction_rows(
     )
 
 
-def test_validation_comparison_rows(output_root: str | Path) -> list[dict[str, Any]]:
+def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dict[str, Any]]:
     """Join frozen confirmation retrieval results to their validation counterpart."""
     output: list[dict[str, Any]] = []
     for test_run in confirmation_run_rows(output_root):
@@ -1858,7 +1858,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Input("poll", "n_intervals"),
     )
     def refresh_test_comparisons(_tick):
-        rows = test_validation_comparison_rows(root)
+        rows = validation_confirmation_comparison_rows(root)
         test_rows = [
             {
                 "chunker": row.get("chunker"),
