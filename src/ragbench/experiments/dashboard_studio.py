@@ -1996,43 +1996,54 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     html.Div(id="overview", style={"display": "none"}),
                 ]),
                 dcc.Tab(label="DAG / Lineage", value="lineage", children=[
-                    html.Div(id="dag-status-summary", style={
-                        "display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(150px,1fr))",
-                        "gap": "10px", "margin": "12px 0",
-                    }),
-                    dcc.Graph(id="lineage-graph", style={"height": "650px"}),
-                    html.H4("Nodi e dipendenze"),
-                    dash_table.DataTable(id="dag-table", columns=[
-                        {"name": label, "id": key} for label, key in [
-                            ("Node ID", "node_id"), ("Branch", "branch"), ("Fase", "phase"),
-                            ("Configurazione", "configuration"),
-                            ("Stato", "status"), ("Motivo", "skip_reason"),
-                            ("Min chunk/task", "min_chunks_per_task"),
-                            ("Soglia", "required_minimum"),
-                            ("Task sotto soglia", "under_minimum_tasks"),
-                            ("Genitori", "parents"), ("Input", "input_artifacts"),
-                            ("Output", "output_artifacts"), ("Metriche", "metrics_artifact"),
-                            ("Avvio", "started_at"), ("Fine", "completed_at"),
-                        ]
-                    ], data=[], page_size=15, sort_action="native", filter_action="native",
-                       style_table={"overflowX": "auto"}),
-                    html.H4("Dettaglio nodo selezionato"),
-                    html.Pre(id="dag-node-detail", style={
-                        "whiteSpace": "pre-wrap", "overflowX": "auto",
-                        "maxHeight": "320px", "overflowY": "auto",
-                    }),
-                    html.H4("Task della configurazione selezionata"),
-                    dash_table.DataTable(id="dag-task-table", columns=[
-                        {"name": "Task ID", "id": "task_id"},
-                        {"name": "Stato", "id": "status"},
-                        {"name": "Tempo (s)", "id": "execution_time_s"},
-                        {"name": "Metriche", "id": "metrics"},
-                    ], data=[], page_size=10, sort_action="native",
-                       style_table={"overflowX": "auto"}),
-                    html.Pre(id="dag-task-detail", style={
-                        "whiteSpace": "pre-wrap", "overflowX": "auto",
-                        "maxHeight": "420px", "overflowY": "auto",
-                    }),
+                    html.Div(id="dag-status-summary", className="bench-kpi-grid"),
+                    html.Div([
+                        html.Div([
+                            html.Div([
+                                html.H3("Dipendenze dell'esperimento"),
+                                html.P("Percorso di provenienza tra fasi, configurazioni e artefatti."),
+                            ], className="bench-panel-header"),
+                            dcc.Graph(id="lineage-graph", style={"height": "590px"}),
+                        ], className="bench-panel"),
+                    ]),
+                    html.Div([
+                        html.Div([
+                            html.H3("Nodi e dipendenze"),
+                            html.P("Seleziona un nodo per caricare metriche, task e artefatti collegati."),
+                            dash_table.DataTable(id="dag-table", columns=[
+                                {"name": label, "id": key} for label, key in [
+                                    ("Node ID", "node_id"), ("Branch", "branch"), ("Fase", "phase"),
+                                    ("Configurazione", "configuration"),
+                                    ("Stato", "status"), ("Motivo", "skip_reason"),
+                                    ("Min chunk/task", "min_chunks_per_task"),
+                                    ("Soglia", "required_minimum"),
+                                    ("Task sotto soglia", "under_minimum_tasks"),
+                                    ("Genitori", "parents"), ("Input", "input_artifacts"),
+                                    ("Output", "output_artifacts"), ("Metriche", "metrics_artifact"),
+                                    ("Avvio", "started_at"), ("Fine", "completed_at"),
+                                ]
+                            ], data=[], page_size=15, sort_action="native", filter_action="native",
+                               style_table={"overflowX": "auto"}),
+                        ], className="bench-panel"),
+                    ]),
+                    html.Div([
+                        html.Div([
+                            html.H3("Nodo selezionato"),
+                            html.Pre(id="dag-node-detail", className="bench-code-panel"),
+                        ], className="bench-panel"),
+                        html.Div([
+                            html.H3("Task della configurazione"),
+                            dash_table.DataTable(id="dag-task-table", columns=[
+                                {"name": "Task ID", "id": "task_id"},
+                                {"name": "Stato", "id": "status"},
+                                {"name": "Tempo (s)", "id": "execution_time_s"},
+                                {"name": "Metriche", "id": "metrics"},
+                            ], data=[], page_size=10, sort_action="native",
+                               style_table={"overflowX": "auto"}),
+                            html.H4("Dettaglio task"),
+                            html.Pre(id="dag-task-detail", className="bench-code-panel"),
+                        ], className="bench-panel"),
+                    ], className="bench-two-column"),
                 ]),
                 dcc.Tab(label="Validation Lab", value="metrics", children=[
                     html.P("I risultati di questa sezione provengono dagli artefatti persistiti nello split comparison / validation."),
