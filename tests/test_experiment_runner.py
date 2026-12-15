@@ -9,6 +9,7 @@ import ragbench.experiments.runner as runner
 from ragbench.experiments.runner import (
     _prepare_chunk_input,
     _prepare_stage_inputs,
+    _write_stage,
     run_benchmark,
     run_benchmark_phase,
 )
@@ -29,58 +30,86 @@ def test_phase_runner_persists_results_and_skips_matching_completed_stage(
     store = ExperimentStore(tmp_path, "resume-test")
     calls = []
 
-    def fake_run(phase, samples, **kwargs):
-        calls.append(phase)
-        results = []
-        for configuration in kwargs["configurations"]:
-            kwargs["index_observer"](configuration, SimpleNamespace(nodes=[]))
-            results.append(
-                {
-                    "config": asdict(configuration),
-                    "dettagli": [
-                        {
-                            "task_id": "task-1",
-                            "question": "Question?",
-                            "n_chunks_question": 20,
-                            "total_latency_s": 0.1,
-                            "retrieved": [],
-                            "retrieval": {
-                                "sentence": {"evaluable": True},
-                                "coverage": 0.5,
-                            },
-                        }
-                    ],
-                }
+    def fake_chunking(samples, *, benchmark_config, configuration_ids, store,
+                      input_artifact_id=None, resume=False):
+        config_id = configuration_ids[0]
+        fingerprint = stable_hash([config_id], 64)
+        source_id = input_artifact_id or f"sha256:{stable_hash(['task-1'], 64)}"
+        artifact_names = {
+            "eligibility": f"eligibility_{config_id}",
+            "chunks": f"chunks_{config_id}",
+            "configuration_summary": f"summary_{config_id}",
+            "metrics": f"metrics_{config_id}",
+        }
+        reusable = {
+            key: store.reusable_artifact(
+                "chunking", name,
+                configuration_id=config_id,
+                input_artifact_ids=[source_id],
             )
-        return results
+            for key, name in artifact_names.items()
+        }
+        if resume and all(reusable.values()):
+            return {
+                "artifact_id": reusable["metrics"], "resumed": True,
+                "phase": "chunking", "directory": str(store.root), "results": [],
+            }
+        calls.append("chunking")
+        records = {
+            "eligibility": [{"configuration_id": config_id, "eligible": True}],
+            "chunks": [{
+                "configuration_id": config_id, "chunk_id": "chunk-1",
+                "task_id": "task-1", "question_id": 0, "text": "source chunk",
+                "metadata": {
+                    "chunker": "recursive",
+                    "chunker_params": {"chunk_size": 128, "chunk_overlap": 16},
+                    "task_id": "task-1", "question_id": 0,
+                },
+            }],
+            "configuration_summary": [{
+                "configuration_id": config_id, "eligible": True,
+                "mean_gold_span_integrity_single_chunk": 0.8,
+            }],
+            "metrics": [{
+                "phase": "chunking", "configuration_id": config_id,
+                "example_id": "task-1", "status": "completed",
+                "metrics": {"chunking": {"gold": {
+                    "gold_span_integrity_single_chunk": 0.8,
+                }}},
+            }],
+        }
+        artifact_ids = {}
+        for name, rows in records.items():
+            artifact_ids[name] = store.write_parquet(
+                "chunking", artifact_names[name], rows,
+                configuration_id=config_id, input_artifact_ids=[source_id],
+            )
+        store.write_summary("chunking", {
+            "phase": "chunking", "artifact_ids": artifact_ids,
+            "input_artifact_ids": [source_id],
+        })
+        return {
+            "artifact_id": artifact_ids["metrics"], "resumed": False,
+            "phase": "chunking", "directory": str(store.root), "results": [],
+        }
 
-    monkeypatch.setattr("ragbench.experiments.esegui_esperimento", fake_run)
+    monkeypatch.setattr(
+        "ragbench.experiments.phase_engines.run_chunking_phase", fake_chunking
+    )
     first = run_benchmark_phase(
-        "chunking",
-        [sample],
-        benchmark_config=benchmark,
-        configuration_ids=[configuration_id],
-        store=store,
+        "chunking", [sample], benchmark_config=benchmark,
+        configuration_ids=[configuration_id], store=store,
     )
     resumed_store = ExperimentStore(tmp_path, "resume-test", resume=True)
     second = run_benchmark_phase(
-        "chunking",
-        [sample],
-        benchmark_config=benchmark,
-        configuration_ids=[configuration_id],
-        store=resumed_store,
+        "chunking", [sample], benchmark_config=benchmark,
+        configuration_ids=[configuration_id], store=resumed_store, resume=True,
     )
 
     assert first["artifact_id"] == second["artifact_id"]
     assert second["resumed"] is True
     assert calls == ["chunking"]
-    assert (
-        resumed_store.read_parquet("chunking", "metrics")[0]["example_id"] == "task-1"
-    )
-    assert (
-        resumed_store.read_parquet("chunking", "configuration_summary")[0]["evaluable"]
-        == 1
-    )
+    assert resumed_store.read_parquet("chunking", f"metrics_{configuration_id}")[0]["example_id"] == "task-1"
 
 
 def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
@@ -151,6 +180,14 @@ def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
         input_artifact_id="sha256:selected-chunks",
         chunk_records=records,
         chunk_configuration_id="chunking-baseline",
+        embedding_records=[{
+            "configuration_id": "embedding-config",
+            "chunk_id": "chunk-1",
+            "task_id": "task-1",
+            "embedding_model": benchmark.settings.embedding_model,
+            "vector": [0.1, 0.2],
+        }],
+        embedding_artifact_id="sha256:embedding-artifact",
         stage_inputs={0: {"transformed_query": "persisted question"}},
         stage_input_artifact_ids=["sha256:query-output"],
         upstream_configuration_id="query-config",
@@ -161,12 +198,15 @@ def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
     assert built["samples"] == [sample]
     assert built["chunker"] == "recursive"
     assert built["chunker_kwargs"] == {"chunk_size": 128, "chunk_overlap": 16}
+    assert built["embedding_records"][0]["vector"] == [0.1, 0.2]
+    assert built["build_vector_index"] is True
     assert observed["stage_inputs"] == {0: {"transformed_query": "persisted question"}}
     assert store.read_parquet("retrieval", "metrics")[0]["input_artifact_id"] == (
         "sha256:selected-chunks"
     )
     assert store.metadata["stages"]["retrieval/metrics"]["input_artifact_ids"] == [
         "sha256:selected-chunks",
+        "sha256:embedding-artifact",
         "sha256:query-output",
     ]
 
@@ -273,7 +313,7 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
         "transformed_queries",
         query_artifacts,
         configuration_id="query-grid",
-        input_artifact_ids=[chunk_artifact_id],
+        input_artifact_ids=[input_id],
     )
     store.write_parquet(
         "query_processing",
@@ -283,18 +323,13 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
             for config_id in (query_id, alternate_query_id)
         ],
         configuration_id="query-grid",
-        input_artifact_ids=[chunk_artifact_id],
+        input_artifact_ids=[input_id],
     )
-    with pytest.raises(ValueError, match="different chunk artifact"):
-        _prepare_stage_inputs(
-            store,
-            "retrieval",
-            [sample],
-            benchmark,
-            "techqa",
-            {**chunk_input, "artifact_id": "sha256:different-chunks"},
-            {"query_processing": query_id},
-        )
+    independent_query_input = _prepare_stage_inputs(
+        store, "retrieval", [sample], benchmark, "techqa", None,
+        {"query_processing": query_id},
+    )
+    assert independent_query_input["records"][0]["transformed_query"] == "rewritten question"
     retrieval_input = _prepare_stage_inputs(
         store,
         "retrieval",
@@ -321,6 +356,26 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
         == "alternate rewritten question"
     )
 
+    embedding_id = generate_phase_configs(benchmark, "embedding")[0]["configuration_id"]
+    store.write_parquet(
+        "embedding", "vectors",
+        [{
+            "configuration_id": embedding_id, "chunk_id": "chunk-1",
+            "task_id": "task-1", "embedding_model": benchmark.settings.embedding_model,
+            "vector": [0.1, 0.2], "embedding_dimension": 2,
+        }],
+        configuration_id=embedding_id, input_artifact_ids=[chunk_artifact_id],
+    )
+    store.write_parquet(
+        "embedding", "metrics",
+        [{"configuration_id": embedding_id, "example_id": "task-1"}],
+        configuration_id=embedding_id, input_artifact_ids=[chunk_artifact_id],
+    )
+    from ragbench.experiments.phase_engines import prepare_embedding_input
+    embedding_input = prepare_embedding_input(
+        store, [sample], chunk_input, configuration_id=embedding_id
+    )
+
     retrieval_id = runner._default_upstream_configuration_id(
         "retrieval", benchmark, "techqa"
     )
@@ -338,14 +393,20 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
             }
         ],
         configuration_id="retrieval-grid",
-        input_artifact_ids=[chunk_artifact_id, retrieval_input["artifact_ids"][0]],
+        input_artifact_ids=[
+            chunk_artifact_id, embedding_input["artifact_id"],
+            retrieval_input["artifact_ids"][0],
+        ],
     )
     store.write_parquet(
         "retrieval",
         "metrics",
         [{"configuration_id": retrieval_id, "example_id": "task-1"}],
         configuration_id="retrieval-grid",
-        input_artifact_ids=[chunk_artifact_id, retrieval_input["artifact_ids"][0]],
+        input_artifact_ids=[
+            chunk_artifact_id, embedding_input["artifact_id"],
+            retrieval_input["artifact_ids"][0],
+        ],
     )
     reranking_input = _prepare_stage_inputs(
         store,
@@ -363,7 +424,9 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
     reranking_id = runner._default_upstream_configuration_id(
         "reranking", benchmark, "techqa"
     )
-    reranking_inputs = [chunk_artifact_id, rankings_artifact_id]
+    reranking_inputs = [
+        chunk_artifact_id, embedding_input["artifact_id"], rankings_artifact_id
+    ]
     for name, stage in (("rankings_before", "before"), ("rankings_after", "after")):
         store.write_parquet(
             "reranking",
@@ -401,7 +464,7 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
     assert prompting_input["records"][0]["selected_ids"] == [{"chunk_id": "chunk-1"}]
 
 
-def test_benchmark_passes_selected_chunk_artifact_to_later_phases(
+def test_benchmark_passes_chunk_embedding_and_query_artifacts_to_retrieval(
     tmp_path, monkeypatch
 ):
     sample = SimpleNamespace(task_id="task-1", sample_id="task-1")
@@ -409,103 +472,158 @@ def test_benchmark_passes_selected_chunk_artifact_to_later_phases(
     query_id = runner._default_upstream_configuration_id(
         "query_processing", benchmark, "techqa"
     )
+    embedding_id = generate_phase_configs(benchmark, "embedding")[0]["configuration_id"]
     monkeypatch.setattr(api, "load_samples", lambda *args, **kwargs: [sample])
     observed = {}
 
     def fake_phase(phase, samples, **kwargs):
         observed[phase] = kwargs
+        store = kwargs["store"]
+        dataset_input_id = f"sha256:{stable_hash(['task-1'], 64)}"
         if phase == "chunking":
-            input_id = f"sha256:{stable_hash(['task-1'], 64)}"
-            kwargs["store"].write_parquet(
-                "chunking",
-                "chunks",
-                [
-                    {
-                        "configuration_id": "recursive-base",
-                        "chunk_id": "chunk-1",
-                        "task_id": "task-1",
-                        "question_id": 0,
-                        "text": "Persisted chunk",
-                        "metadata": {
-                            "chunker": "recursive",
-                            "chunker_params": {
-                                "chunk_size": 128,
-                                "chunk_overlap": 32,
-                            },
-                        },
-                    }
-                ],
-                configuration_id="chunk-grid",
-                input_artifact_ids=[input_id],
+            store.write_parquet(
+                "chunking", "chunks",
+                [{
+                    "configuration_id": "recursive-base", "chunk_id": "chunk-1",
+                    "task_id": "task-1", "question_id": 0, "text": "Persisted chunk",
+                    "metadata": {
+                        "chunker": "recursive",
+                        "chunker_params": {"chunk_size": 128, "chunk_overlap": 32},
+                        "question_id": 0, "task_id": "task-1",
+                    },
+                }],
+                configuration_id="chunk-grid", input_artifact_ids=[dataset_input_id],
             )
+        elif phase == "embedding":
+            vectors = [{
+                "configuration_id": embedding_id, "chunk_id": "chunk-1",
+                "task_id": "task-1", "question_id": 0,
+                "embedding_model": benchmark.settings.embedding_model,
+                "vector": [0.1, 0.2], "embedding_dimension": 2,
+            }]
+            for name, records in (
+                ("vectors", vectors),
+                ("configuration_summary", [{"configuration_id": embedding_id, "chunks": 1}]),
+                ("metrics", [{
+                    "configuration_id": embedding_id, "example_id": "task-1",
+                    "status": "completed",
+                    "metrics": {"embedding": {"invalid_vector_rate": 0.0}},
+                }]),
+            ):
+                store.write_parquet(
+                    "embedding", name, records, configuration_id=embedding_id,
+                    input_artifact_ids=[kwargs["input_artifact_id"]],
+                )
         elif phase == "query_processing":
-            store = kwargs["store"]
-            chunk_artifact_id = kwargs["input_artifact_id"]
-            records = [
-                {
-                    "configuration_id": query_id,
-                    "example_id": "task-1",
-                    "transformed_query": "rewritten query",
-                }
-            ]
+            query_records = [{
+                "configuration_id": query_id, "example_id": "task-1",
+                "original_query": "original query", "transformed_query": "rewritten query",
+                "subquestions": None, "transform_success": True,
+            }]
             store.write_parquet(
-                phase,
-                "transformed_queries",
-                records,
-                configuration_id="query-grid",
-                input_artifact_ids=[chunk_artifact_id],
+                "query_processing", "transformed_queries", query_records,
+                configuration_id="query-grid", input_artifact_ids=[dataset_input_id],
             )
             store.write_parquet(
-                phase,
-                "metrics",
-                [{"configuration_id": query_id, "example_id": "task-1"}],
-                configuration_id="query-grid",
-                input_artifact_ids=[chunk_artifact_id],
+                "query_processing", "metrics",
+                [{
+                    "configuration_id": query_id, "example_id": "task-1",
+                    "status": "completed",
+                    "metrics": {"query_processing": {"transform_success": 1.0}},
+                }],
+                configuration_id="query-grid", input_artifact_ids=[dataset_input_id],
             )
         return {"phase": phase}
 
     monkeypatch.setattr(runner, "run_benchmark_phase", fake_phase)
     chunking_result = run_benchmark(
-        subset="techqa",
-        phases=("chunking",),
-        output_root=str(tmp_path),
+        subset="techqa", phases=("chunking",), output_root=str(tmp_path),
         configuration_ids={"chunking": ["recursive-base"]},
     )
     run_benchmark(
-        subset="techqa",
-        phases=("query_processing",),
-        output_root=str(tmp_path),
-        experiment_id=chunking_result["experiment_id"],
-        resume=True,
+        subset="techqa", phases=("embedding",), output_root=str(tmp_path),
+        experiment_id=chunking_result["experiment_id"], resume=True,
+        configuration_ids={"embedding": [embedding_id]},
+    )
+    run_benchmark(
+        subset="techqa", phases=("query_processing",), output_root=str(tmp_path),
+        experiment_id=chunking_result["experiment_id"], resume=True,
         configuration_ids={"query_processing": [query_id]},
     )
     retrieval_result = run_benchmark(
-        subset="techqa",
-        phases=("retrieval",),
-        output_root=str(tmp_path),
-        experiment_id=chunking_result["experiment_id"],
-        resume=True,
+        subset="techqa", phases=("retrieval",), output_root=str(tmp_path),
+        experiment_id=chunking_result["experiment_id"], resume=True,
         upstream_configuration_ids={"query_processing": query_id},
     )
 
     retrieval_call = observed["retrieval"]
     assert retrieval_call["chunk_configuration_id"] == "recursive-base"
     assert retrieval_call["chunk_records"][0]["chunk_id"] == "chunk-1"
+    assert retrieval_call["embedding_records"][0]["vector"] == [0.1, 0.2]
+    assert retrieval_call["embedding_artifact_id"] == retrieval_call["store"].metadata["stages"][
+        f"embedding/selected_vectors_{embedding_id}"
+    ]["artifact_id"]
     assert retrieval_call["stage_inputs"][0]["transformed_query"] == "rewritten query"
     assert retrieval_call["upstream_configuration_id"] == query_id
-    assert retrieval_call["stage_input_artifact_ids"] == [
-        retrieval_call["store"].metadata["stages"][
-            f"query_processing/selected_transformed_queries_{query_id}"
-        ]["artifact_id"]
-    ]
-    assert (
-        retrieval_call["input_artifact_id"]
-        == chunking_result["phases"]["chunking"]["selected_chunks_artifact_id"]
-    )
     assert retrieval_result["experiment_id"] == chunking_result["experiment_id"]
-    assert retrieval_result["phases"]["retrieval"]["upstream_configuration_id"] == (
-        query_id
+    assert retrieval_result["phases"]["retrieval"]["upstream_configuration_id"] == query_id
+
+
+def test_retrieval_persists_full_candidate_pool_separately_from_top_k(tmp_path):
+    benchmark = load_benchmark_config()
+    row = next(
+        item for item in generate_phase_configs(benchmark, "retrieval")
+        if item["runnable"]
     )
+    store = ExperimentStore(tmp_path, "candidate-pool")
+    candidate_pool = [
+        {
+            "chunk_id": "chunk-1", "document_id": "doc-1", "score": 0.9,
+            "rank": 1, "task_id": "task-1", "text": "first candidate",
+        },
+        {
+            "chunk_id": "chunk-2", "document_id": "doc-1", "score": 0.8,
+            "rank": 2, "task_id": "task-1", "text": "second candidate",
+        },
+    ]
+    selected = [candidate_pool[0]]
+    result = {
+        "config": {"nome": row["configuration_id"]},
+        "dettagli": [{
+            "task_id": "task-1",
+            "candidate_pool": candidate_pool,
+            "retrieved": selected,
+            "retrieval": {"sentence": {"evaluable": True}},
+            "candidate_pool_retrieval": {"sentence": {"evaluable": True}},
+            "evidence_diagnostics": {
+                "token_coverage_at_k": 0.5,
+                "requested_k": 1,
+            },
+            "timings": {"retrieval_s": 0.01},
+            "total_latency_s": 0.01,
+        }],
+    }
+    config_fingerprint = stable_hash([row["configuration_id"]], 64)
+    _write_stage(
+        store,
+        "retrieval",
+        [row],
+        [result],
+        input_artifact_id="selected-chunks",
+        configuration_id=config_fingerprint,
+        model_name=benchmark.settings.embedding_model,
+        input_artifact_ids=["selected-chunks", "selected-vectors"],
+    )
+
+    full_pool = store.read_parquet("retrieval", "candidate_pool")
+    rankings = store.read_parquet("retrieval", "rankings")
+    retrieved = store.read_parquet("retrieval", "retrieved_chunks")
+    assert [item["chunk_id"] for item in full_pool] == ["chunk-1", "chunk-2"]
+    assert [item["chunk_id"] for item in rankings] == ["chunk-1", "chunk-2"]
+    assert [item["chunk_id"] for item in retrieved] == ["chunk-1"]
+    assert store.metadata["stages"]["retrieval/rankings"]["input_artifact_ids"] == [
+        "selected-chunks", "selected-vectors"
+    ]
 
 
 def test_benchmark_rejects_unused_upstream_configuration_ids():

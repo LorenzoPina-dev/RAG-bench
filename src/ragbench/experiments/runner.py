@@ -109,6 +109,7 @@ def _stage_config(
     elif phase == "retrieval":
         cfg["retrieval"] = strategy
         cfg["top_k"] = values["top_k"]
+        cfg["candidate_k"] = values["candidate_k"]
         if strategy == "dense":
             cfg["retrieval_similarity"] = values["similarity"]
         elif strategy == "hybrid":
@@ -118,7 +119,6 @@ def _stage_config(
                 "weighted_method", "normalized_scores"
             )
     elif phase == "reranking":
-        cfg["candidate_k"] = values["candidate_k"]
         cfg["top_k"] = values["final_k"]
         cfg["rerank_top_n"] = values["final_k"]
         cfg["reranker"] = strategy
@@ -132,24 +132,16 @@ def _stage_config(
         cfg["query_transform"] = "hyde" if strategy == "hyde" else strategy
         cfg["query_processing_kwargs"] = dict(values)
     elif phase == "prompting":
-        if strategy == "query_decomposition":
-            cfg["query_transform"] = "decomposition"
-            cfg["query_processing_kwargs"] = {
-                "max_subqueries": values["max_subqueries"],
-                "aggregation": values["aggregation"],
-            }
-            cfg["prompting"] = "zero_shot"
-        else:
-            cfg["prompting"] = strategy
-            cfg["prompting_kwargs"] = {
-                key: value
-                for key, value in values.items()
-                if key in {"templates", "examples_count"}
-            }
-            if "templates" in values:
-                cfg["prompting_kwargs"]["template"] = values["templates"]
-            if "examples_count" in values:
-                cfg["prompting_kwargs"]["examples_count"] = values["examples_count"]
+        cfg["prompting"] = strategy
+        cfg["prompting_kwargs"] = {
+            key: value
+            for key, value in values.items()
+            if key in {"templates", "examples_count"}
+        }
+        if "templates" in values:
+            cfg["prompting_kwargs"]["template"] = values["templates"]
+        if "examples_count" in values:
+            cfg["prompting_kwargs"]["examples_count"] = values["examples_count"]
     else:
         raise ValueError(f"Unknown phase {phase!r}.")
 
@@ -184,23 +176,39 @@ def _phase_records(
     rankings = []
     for detail in result.get("dettagli") or []:
         example_id = str(detail.get("task_id") or detail.get("sample_id") or "")
-        metrics = {
-            "chunking": detail.get("chunking_metrics"),
-            "embedding": detail.get("embedding_metrics"),
-            "query_processing": detail.get("query_processing_metrics"),
-            "reranking": detail.get("reranking_metrics"),
-            "retrieval": detail.get("retrieval"),
-            "generation": detail.get("generation_metrics"),
-            "retrieval_before_reranking": detail.get("retrieval_before_reranking"),
-            "retrieval_deltas": detail.get("retrieval_deltas"),
-            "evidence": detail.get("evidence_diagnostics"),
-            "timings": detail.get("timings"),
-            "ragas": detail.get("ragas") or detail.get("ragas_metrics"),
-            "task_metadata": {
-                "contract_id": detail.get("contract_id"),
-                "question_template_id": detail.get("question_template_id"),
-            },
+        task_metadata = {
+            "contract_id": detail.get("contract_id"),
+            "question_template_id": detail.get("question_template_id"),
+            "gold_variants": detail.get("gold_variants"),
         }
+        # A phase record contains its own metrics and only the upstream
+        # diagnostics needed to explain its delta; earlier phases are linked
+        # by artifact IDs rather than recomputed here.
+        if phase == "retrieval":
+            metrics = {
+                "retrieval": detail.get("retrieval"),
+                "candidate_pool": detail.get("candidate_pool_retrieval"),
+                "evidence": detail.get("evidence_diagnostics"),
+                "timings": detail.get("timings"),
+                "task_metadata": task_metadata,
+            }
+        elif phase == "reranking":
+            metrics = {
+                "reranking": detail.get("reranking_metrics"),
+                "retrieval": detail.get("retrieval"),
+                "retrieval_before_reranking": detail.get("retrieval_before_reranking"),
+                "retrieval_deltas": detail.get("retrieval_deltas"),
+                "evidence": detail.get("evidence_diagnostics"),
+                "timings": detail.get("timings"),
+                "task_metadata": task_metadata,
+            }
+        else:
+            metrics = {
+                "generation": detail.get("generation_metrics"),
+                "ragas": detail.get("ragas") or detail.get("ragas_metrics"),
+                "timings": detail.get("timings"),
+                "task_metadata": task_metadata,
+            }
         record_output_id = stable_hash(
             {
                 "phase": phase,
@@ -227,7 +235,12 @@ def _phase_records(
         if isinstance(completed_at, str) and completed_at:
             record["timestamp"] = completed_at
         records.append(record)
-        for item in detail.get("retrieved") or []:
+        ranking_items = (
+            detail.get("candidate_pool")
+            if phase == "retrieval" and detail.get("candidate_pool") is not None
+            else detail.get("retrieved")
+        ) or []
+        for item in ranking_items:
             rankings.append(
                 {
                     "configuration_id": row["configuration_id"],
@@ -260,6 +273,7 @@ def _write_stage(
     by_name = {row["configuration_id"]: row for row in rows}
     all_records: list[dict[str, Any]] = []
     all_rankings: list[dict[str, Any]] = []
+    all_retrieved: list[dict[str, Any]] = []
     query_rows: list[dict[str, Any]] = []
     prompt_rows: list[dict[str, Any]] = []
     answer_rows: list[dict[str, Any]] = []
@@ -285,6 +299,16 @@ def _write_stage(
                     detail.get("task_id") or detail.get("sample_id") or ""
                 ),
             }
+            if phase == "retrieval":
+                all_retrieved.extend(
+                    {
+                        **common,
+                        "transformed_query": detail.get("transformed_query"),
+                        "subquestions": detail.get("subquestions"),
+                        **item,
+                    }
+                    for item in (detail.get("retrieved") or [])
+                )
             if phase == "query_processing":
                 query_rows.append(
                     {
@@ -374,8 +398,15 @@ def _write_stage(
     if phase == "retrieval":
         store.write_parquet(
             phase,
-            "retrieved_chunks",
+            "candidate_pool",
             all_rankings,
+            configuration_id=configuration_id,
+            input_artifact_ids=artifact_inputs,
+        )
+        store.write_parquet(
+            phase,
+            "retrieved_chunks",
+            all_retrieved,
             configuration_id=configuration_id,
             input_artifact_ids=artifact_inputs,
         )
@@ -423,71 +454,128 @@ def _write_stage(
         configuration_id=configuration_id,
         input_artifact_ids=artifact_inputs,
     )
-    evaluable = sum(
-        bool(
-            (record.get("metrics", {}).get("retrieval") or {})
-            .get("sentence", {})
-            .get("evaluable")
-        )
-        for record in all_records
-    )
-    coverage = [
-        (record.get("metrics", {}).get("evidence") or {}).get("token_coverage_at_k")
-        for record in all_records
-        if (record.get("metrics", {}).get("evidence") or {}).get("token_coverage_at_k")
-        is not None
-    ]
-    per_configuration: dict[str, dict[str, Any]] = {}
-    for record in all_records:
-        config_id = str(record["configuration_id"])
-        summary = per_configuration.setdefault(
-            config_id,
-            {
-                "configuration_id": config_id,
-                "strategy": record["strategy"],
-                "total": 0,
-                "evaluable": 0,
-                "non_evaluable": 0,
-                "coverage_values": [],
-                "requested_k_values": set(),
-            },
-        )
-        summary["total"] += 1
-        retrieval = record.get("metrics", {}).get("retrieval") or {}
-        sentence = retrieval.get("sentence") or {}
-        if sentence.get("evaluable"):
-            summary["evaluable"] += 1
-        else:
-            summary["non_evaluable"] += 1
-        evidence = record.get("metrics", {}).get("evidence") or {}
-        token_coverage = evidence.get("token_coverage_at_k")
-        if token_coverage is not None:
-            summary["coverage_values"].append(token_coverage)
-        if evidence.get("requested_k") is not None:
-            summary["requested_k_values"].add(evidence["requested_k"])
-    configuration_summaries = []
-    for summary in per_configuration.values():
-        coverage_values = summary.pop("coverage_values")
-        summary["requested_k_values"] = sorted(summary["requested_k_values"])
-        summary["mean_corpus_coverage_at_k"] = (
-            sum(coverage_values) / len(coverage_values) if coverage_values else None
-        )
-        configuration_summaries.append(summary)
-    store.write_parquet(
-        phase,
-        "configuration_summary",
-        configuration_summaries,
-        configuration_id=configuration_id,
-        input_artifact_ids=[input_artifact_id],
-    )
-    requested_ks = sorted(
-        {
-            evidence["requested_k"]
+    if phase in {"retrieval", "reranking"}:
+        evaluable = sum(
+            bool(
+                (record.get("metrics", {}).get("retrieval") or {})
+                .get("sentence", {})
+                .get("evaluable")
+            )
             for record in all_records
-            if (evidence := record.get("metrics", {}).get("evidence"))
-            and evidence.get("requested_k") is not None
+        )
+        coverage = [
+            (record.get("metrics", {}).get("evidence") or {}).get("token_coverage_at_k")
+            for record in all_records
+            if (record.get("metrics", {}).get("evidence") or {}).get("token_coverage_at_k")
+            is not None
+        ]
+        per_configuration: dict[str, dict[str, Any]] = {}
+        for record in all_records:
+            config_id = str(record["configuration_id"])
+            summary = per_configuration.setdefault(
+                config_id,
+                {
+                    "configuration_id": config_id,
+                    "strategy": record["strategy"],
+                    "total": 0,
+                    "evaluable": 0,
+                    "non_evaluable": 0,
+                    "coverage_values": [],
+                    "requested_k_values": set(),
+                },
+            )
+            summary["total"] += 1
+            retrieval_metrics = record.get("metrics", {}).get("retrieval") or {}
+            sentence = retrieval_metrics.get("sentence") or {}
+            if sentence.get("evaluable"):
+                summary["evaluable"] += 1
+            else:
+                summary["non_evaluable"] += 1
+            evidence = record.get("metrics", {}).get("evidence") or {}
+            token_coverage = evidence.get("token_coverage_at_k")
+            if token_coverage is not None:
+                summary["coverage_values"].append(token_coverage)
+            if evidence.get("requested_k") is not None:
+                summary["requested_k_values"].add(evidence["requested_k"])
+        configuration_summaries = []
+        for summary in per_configuration.values():
+            coverage_values = summary.pop("coverage_values")
+            summary["requested_k_values"] = sorted(summary["requested_k_values"])
+            summary["mean_corpus_coverage_at_k"] = (
+                sum(coverage_values) / len(coverage_values) if coverage_values else None
+            )
+            configuration_summaries.append(summary)
+        requested_ks = sorted(
+            {
+                evidence["requested_k"]
+                for record in all_records
+                if (evidence := record.get("metrics", {}).get("evidence"))
+                and evidence.get("requested_k") is not None
+            }
+        )
+        phase_summary = {
+            "evaluable": evaluable,
+            "non_evaluable": len(all_records) - evaluable,
+            "mean_corpus_coverage_at_k": (
+                sum(coverage) / len(coverage) if coverage else None
+            ),
+            "requested_k_values": requested_ks,
         }
-    )
+    else:
+        # Generation has no retrieval-evaluability statistic. Its denominator
+        # is the set of tasks with an actual generation metric.
+        per_configuration = {}
+        for record in all_records:
+            config_id = str(record["configuration_id"])
+            summary = per_configuration.setdefault(
+                config_id,
+                {
+                    "configuration_id": config_id,
+                    "strategy": record["strategy"],
+                    "total": 0,
+                    "evaluable": 0,
+                    "non_evaluable": 0,
+                    "token_f1_values": [],
+                    "exact_match_values": [],
+                },
+            )
+            summary["total"] += 1
+            generation = record.get("metrics", {}).get("generation") or {}
+            token_f1 = generation.get("token_f1")
+            exact_match = generation.get("exact_match")
+            if isinstance(token_f1, (int, float)):
+                summary["evaluable"] += 1
+                summary["token_f1_values"].append(float(token_f1))
+            else:
+                summary["non_evaluable"] += 1
+            if isinstance(exact_match, (int, float)):
+                summary["exact_match_values"].append(float(exact_match))
+        configuration_summaries = []
+        for summary in per_configuration.values():
+            f1_values = summary.pop("token_f1_values")
+            em_values = summary.pop("exact_match_values")
+            summary["mean_token_f1"] = (
+                sum(f1_values) / len(f1_values) if f1_values else None
+            )
+            summary["mean_exact_match"] = (
+                sum(em_values) / len(em_values) if em_values else None
+            )
+            configuration_summaries.append(summary)
+        evaluable = sum(item["evaluable"] for item in configuration_summaries)
+        phase_summary = {
+            "evaluable": evaluable,
+            "non_evaluable": sum(
+                item["non_evaluable"] for item in configuration_summaries
+            ),
+            "mean_token_f1": (
+                sum(item["mean_token_f1"] for item in configuration_summaries
+                    if item["mean_token_f1"] is not None)
+                / sum(item["mean_token_f1"] is not None for item in configuration_summaries)
+                if any(item["mean_token_f1"] is not None for item in configuration_summaries)
+                else None
+            ),
+            "requested_k_values": [],
+        }
     store.write_summary(
         phase,
         {
@@ -502,13 +590,13 @@ def _write_stage(
                 not row.get("eligible", False) for row in excluded_configurations
             ),
             "results": len(all_records),
-            "evaluable": evaluable,
-            "non_evaluable": len(all_records) - evaluable,
-            "mean_corpus_coverage_at_k": (
-                sum(coverage) / len(coverage) if coverage else None
-            ),
-            "requested_k_values": requested_ks,
+            **phase_summary,
             "per_configuration": configuration_summaries,
+            "metrics_scope": (
+                "retrieval_ranking_and_evidence"
+                if phase in {"retrieval", "reranking"}
+                else "generation_answer_quality"
+            ),
             "input_artifact_id": input_artifact_id,
             "input_artifact_ids": artifact_inputs,
             "upstream_configuration_id": upstream_configuration_id,
@@ -542,6 +630,8 @@ def run_benchmark_phase(
     esegui_ragas: bool | None = None,
     chunk_records: Sequence[Mapping[str, Any]] | None = None,
     chunk_configuration_id: str | None = None,
+    embedding_records: Sequence[Mapping[str, Any]] | None = None,
+    embedding_artifact_id: str | None = None,
     stage_inputs: Mapping[int, Mapping[str, Any]] | None = None,
     stage_input_artifact_ids: Sequence[str] = (),
     upstream_configuration_id: str | None = None,
@@ -549,6 +639,73 @@ def run_benchmark_phase(
 ) -> dict[str, Any]:
     """Run one configured phase and persist its results as Parquet artifacts."""
     benchmark_config = benchmark_config or load_benchmark_config()
+    store = store or ExperimentStore(
+        benchmark_config.settings.output_dir,
+        metadata={
+            "experiment_name": benchmark_config.settings.name,
+            "dataset_id": benchmark_config.settings.dataset_id,
+            "dataset_revision": benchmark_config.settings.revision,
+            "subset": subset,
+            "expected_sentence_gold_counts": (
+                benchmark_config.settings.expected_sentence_gold_counts.get(subset)
+            ),
+            "minimum_chunks_per_question": (
+                benchmark_config.settings.minimum_chunks_per_question
+            ),
+            "split": split or benchmark_config.settings.split_roles["comparison"],
+            "embedding_model": benchmark_config.settings.embedding_model,
+            "llm": benchmark_config.settings.llm,
+        },
+    )
+
+    # These phases have independent engines; they never invoke the end-to-end
+    # RAG executor or build an index as a side effect.
+    from .phase_engines import (
+        run_chunking_phase,
+        run_embedding_phase,
+        run_query_processing_phase,
+    )
+    if phase == "chunking":
+        return run_chunking_phase(
+            samples, benchmark_config=benchmark_config,
+            configuration_ids=configuration_ids, store=store,
+            input_artifact_id=input_artifact_id, resume=resume,
+        )
+    if phase == "embedding":
+        if not chunk_records or not input_artifact_id:
+            raise ValueError(
+                "Embedding requires the selected persisted chunk artifact and its ID."
+            )
+        return run_embedding_phase(
+            samples, chunk_records, benchmark_config=benchmark_config,
+            configuration_ids=configuration_ids, store=store,
+            input_artifact_id=input_artifact_id, resume=resume,
+        )
+    if phase == "query_processing":
+        return run_query_processing_phase(
+            samples, benchmark_config=benchmark_config,
+            configuration_ids=configuration_ids, store=store, resume=resume,
+        )
+
+    if phase not in {"retrieval", "reranking", "prompting"}:
+        raise ValueError(f"Unknown benchmark phase {phase!r}.")
+    if not chunk_records or not input_artifact_id:
+        raise ValueError(
+            f"{phase} requires the selected persisted chunk artifact and its ID."
+        )
+    if not embedding_records or not embedding_artifact_id:
+        raise ValueError(
+            f"{phase} requires persisted vectors from the embedding phase."
+        )
+    if phase == "reranking" and (
+        not stage_inputs or any("candidate_ids" not in row for row in stage_inputs.values())
+    ):
+        raise ValueError("Reranking consumes a completed retrieval candidate-pool artifact.")
+    if phase == "prompting" and (
+        not stage_inputs or any("selected_ids" not in row for row in stage_inputs.values())
+    ):
+        raise ValueError("Prompting consumes completed reranking output; it cannot retrieve or rerank.")
+
     all_rows, rows, configs = _resolve_phase_plan(
         benchmark_config=benchmark_config,
         phase=phase,
@@ -590,30 +747,21 @@ def run_benchmark_phase(
                 chunker_kwargs=selected_chunker_kwargs,
                 collection_prefix=f"ragbench_{store.experiment_id}_{phase}",
                 similarity=cfg.retrieval_similarity,
+                embedding_records=embedding_records,
+                build_vector_index=(phase == "retrieval"),
             )
     else:
         index_factory = None
-    store = store or ExperimentStore(
-        benchmark_config.settings.output_dir,
-        metadata={
-            "experiment_name": benchmark_config.settings.name,
-            "dataset_id": benchmark_config.settings.dataset_id,
-            "dataset_revision": benchmark_config.settings.revision,
-            "subset": subset,
-            "expected_sentence_gold_counts": (
-                benchmark_config.settings.expected_sentence_gold_counts.get(subset)
-            ),
-            "minimum_chunks_per_question": (
-                benchmark_config.settings.minimum_chunks_per_question
-            ),
-        },
-    )
     sample_identity = [
         str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
         for sample in samples
     ]
     input_id = input_artifact_id or f"sha256:{stable_hash(sample_identity, 64)}"
-    artifact_input_ids = [input_id, *stage_input_artifact_ids]
+    artifact_input_ids = list(dict.fromkeys([
+        input_id,
+        *([embedding_artifact_id] if embedding_artifact_id else []),
+        *stage_input_artifact_ids,
+    ]))
     configuration_fingerprint = stable_hash(
         [row["configuration_id"] for row in rows], 64
     )
@@ -621,6 +769,7 @@ def run_benchmark_phase(
         "chunking": ("eligibility", "chunks", "configuration_summary", "metrics"),
         "query_processing": ("transformed_queries", "configuration_summary", "metrics"),
         "retrieval": (
+            "candidate_pool",
             "retrieved_chunks",
             "rankings",
             "configuration_summary",
@@ -1001,10 +1150,6 @@ def _default_upstream_configuration_id(
             candidates,
             key=lambda row: (
                 abs(
-                    int(row["configuration"].get("candidate_k", profile["top_k"]))
-                    - int(profile["top_k"])
-                ),
-                abs(
                     int(row["configuration"].get("final_k", profile["top_k"]))
                     - int(profile["top_k"])
                 ),
@@ -1048,19 +1193,28 @@ def prepare_stage_inputs(
         return None
     if source_metrics.get("status") != "completed":
         raise ValueError(f"Saved {source_phase} metrics are not complete.")
-    if not chunk_input:
+    if source_phase != "query_processing" and not chunk_input:
         raise ValueError(
             f"Saved {source_phase} outputs require the matching saved chunk artifact."
         )
+    expected_query_input = "sha256:" + stable_hash([
+        str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
+        for sample in samples
+    ], 64)
     for artifact_name in artifact_names:
         artifact = store.metadata["stages"].get(f"{source_phase}/{artifact_name}")
         if not artifact or artifact.get("status") != "completed":
             raise ValueError(
                 f"Completed {source_phase} output is missing {artifact_name}."
             )
-        if chunk_input["artifact_id"] not in artifact.get("input_artifact_ids", []):
+        expected_input = (
+            expected_query_input
+            if source_phase == "query_processing"
+            else chunk_input["artifact_id"]
+        )
+        if expected_input not in artifact.get("input_artifact_ids", []):
             raise ValueError(
-                f"Saved {source_phase} output was produced from a different chunk "
+                f"Saved {source_phase} output was produced from a different upstream "
                 "artifact; use matching phase outputs or start a new experiment."
             )
 
@@ -1251,6 +1405,7 @@ def run_benchmark(
     if subset not in benchmark.settings.subsets:
         raise ValueError(f"Unsupported subset {subset!r}.")
     upstream_consumers = {
+        "embedding": "retrieval",
         "query_processing": "retrieval",
         "retrieval": "reranking",
         "reranking": "prompting",
@@ -1309,7 +1464,7 @@ def run_benchmark(
     chunk_input = None
     try:
         for phase in requested:
-            if phase != "chunking" and chunk_input is None:
+            if phase in {"embedding", "retrieval", "reranking", "prompting"} and chunk_input is None:
                 chunk_input = prepare_chunk_input(
                     store, samples, subset, chunking_configuration_id
                 )
@@ -1322,6 +1477,15 @@ def run_benchmark(
                 chunk_input,
                 upstream_configuration_ids,
             )
+            embedding_input = None
+            if phase in {"retrieval", "reranking", "prompting"}:
+                if chunk_input is None:
+                    raise ValueError(f"{phase} requires completed chunking artifacts.")
+                from .phase_engines import prepare_embedding_input
+                embedding_input = prepare_embedding_input(
+                    store, samples, chunk_input,
+                    configuration_id=upstream_ids.get("embedding"),
+                )
             selection = (configuration_ids or {}).get(phase)
             outputs[phase] = run_benchmark_phase(
                 phase,
@@ -1337,6 +1501,8 @@ def run_benchmark(
                 chunk_configuration_id=(
                     chunk_input["configuration_id"] if chunk_input else None
                 ),
+                embedding_records=embedding_input["records"] if embedding_input else None,
+                embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
                 stage_inputs=stage_input["records"] if stage_input else None,
                 stage_input_artifact_ids=(
                     stage_input["artifact_ids"] if stage_input else ()

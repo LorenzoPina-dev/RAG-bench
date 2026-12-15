@@ -24,6 +24,12 @@ def _frames(configs, n_tasks=40, *, cuad=False, seed=0, extra=None):
                 "task_id": f"t{i:03d}",
                 "retrieval.sentence_strict.metrics.ndcg": value,
                 "retrieval.sentence_strict.metrics.recall": min(1.0, value + 0.1),
+                "chunking_metrics.gold.gold_span_integrity_single_chunk": value,
+                "query_processing_metrics.transform_success": value,
+                "embedding_metrics.invalid_vector_rate": 0.0,
+                "query_processing_metrics.transform_latency_s": 0.01,
+                "embedding_metrics.embedding_latency_s": 0.1,
+                "embedding_metrics.embedding_throughput_unique_texts_s": 10.0,
                 "evidence_diagnostics.evidence_coverage_at_k": min(1.0, value + 0.05),
                 "evidence_diagnostics.requested_k": cfg.get("top_k", 1),
                 "evidence_diagnostics.retrieved_chunk_count": min(

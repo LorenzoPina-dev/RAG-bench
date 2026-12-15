@@ -366,6 +366,7 @@ def costruisci_indice_da_nodi(
     alignment_engine: Any = None,
     alignments: Dict[int, Any] | None = None,
     vector_similarity: str = "cosine",
+    embedding_model: Any = None,
 ) -> IndiceRAG:
     """Crea una collezione Qdrant contenente solo i nodi passati.
 
@@ -376,7 +377,7 @@ def costruisci_indice_da_nodi(
     if vector_similarity not in {"cosine", "dot_product"}:
         raise ValueError("vector_similarity must be 'cosine' or 'dot_product'.")
     index_started = time.perf_counter()
-    Settings.embed_model = get_embed_model()
+    Settings.embed_model = embedding_model or get_embed_model()
     vector_store, name, client = crea_vector_store(
         prefix=collection_prefix,
         ricrea=True,

@@ -433,6 +433,11 @@ def valuta_su_dataset(
             "subquestions": esito.subquestions,
             "retrieved_ids": retrieved_ids,
             "retrieved": [r.as_dict() for r in esito.retrieved],
+            "candidate_pool": (
+                [r.as_dict() for r in esito.candidate_pool]
+                if esito.candidate_pool is not None
+                else None
+            ),
             "pre_budget_retrieved": (
                 [r.as_dict() for r in esito.pre_budget_retrieved]
                 if esito.pre_budget_retrieved is not None

@@ -4,11 +4,14 @@ reporting:
   confidence_level: 0.95
   phases:
     chunking:
-      primary_metric: s_ndcg
-      secondary_metrics: [g_cov, g_integrity, g_preserv, g_frag, g_break, g_dup, g_align, k_len, k_dup, k_cov, s_recall, s_precision, s_mrr, s_map, s_hit, si_recall, ev_cov, ev_complete, ev_mrr, ev_dup, tok_cov, chunk_cov, requested_k, ret_count, ret_tokens]
+      primary_metric: g_single_integrity
+      secondary_metrics: [g_cov, g_integrity, g_preserv, g_frag, g_break, g_dup, g_align, k_len, k_dup, k_cov]
+    embedding:
+      primary_metric: e_invalid
+      secondary_metrics: [e_dim, e_latency, e_throughput]
     query_processing:
-      primary_metric: s_ndcg
-      secondary_metrics: [q_exp, s_recall, s_precision, s_mrr, s_map, s_hit, si_recall, ev_cov, ev_complete, ev_mrr, ev_dup, tok_cov, chunk_cov, requested_k, ret_count, ret_tokens]
+      primary_metric: q_success
+      secondary_metrics: [q_exp, q_latency]
     retrieval:
       primary_metric: s_ndcg
       secondary_metrics: [s_recall, s_precision, s_mrr, s_map, s_hit, si_recall, ev_cov, ev_complete, ev_mrr, ev_dup, tok_cov, chunk_cov, requested_k, ret_count, ret_tokens]

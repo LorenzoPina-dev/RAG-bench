@@ -1,0 +1,3 @@
+embedding:
+  dense:
+    batch_size: 64

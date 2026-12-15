@@ -15,6 +15,7 @@ import yaml
 
 PHASES = (
     "chunking",
+    "embedding",
     "query_processing",
     "retrieval",
     "reranking",
@@ -27,6 +28,7 @@ _REQUIRED_CONFIGS = {
     "single_factor": "experiments/single_factor.yaml",
     "full_pipeline": "experiments/full_pipeline.yaml",
     "chunking": "chunking/default.yaml",
+    "embedding": "embedding/default.yaml",
     "retrieval": "retrieval/default.yaml",
     "reranking": "reranking/default.yaml",
     "query_processing": "query_processing/default.yaml",
@@ -175,6 +177,23 @@ def generate_phase_configs(
     for strategy, params in grid.items():
         if not isinstance(params, dict):
             raise ValueError(f"{phase}.{strategy} must be a mapping.")
+        if phase == "embedding":
+            values = {
+                "model": config.settings.embedding_model,
+                **params,
+            }
+            row = {
+                "phase": phase,
+                "strategy": strategy,
+                "configuration": values,
+                "runnable": True,
+                "reason": None,
+            }
+            row["configuration_id"] = _config_id(
+                phase, {"strategy": strategy, **values}
+            )
+            rows.append(row)
+            continue
         products = list(_products(params))
         if phase == "retrieval" and strategy == "hybrid":
             products = [

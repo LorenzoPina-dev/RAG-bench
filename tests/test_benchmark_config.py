@@ -15,10 +15,11 @@ def test_default_grids_expand_with_stable_ids_and_invalid_configs_reported():
 
     assert summary["phases"] == {
         "chunking": {"total": 39, "runnable": 38, "invalid": 1},
-        "query_processing": {"total": 14, "runnable": 14, "invalid": 0},
+        "embedding": {"total": 1, "runnable": 1, "invalid": 0},
+        "query_processing": {"total": 17, "runnable": 17, "invalid": 0},
         "retrieval": {"total": 35, "runnable": 35, "invalid": 0},
-        "reranking": {"total": 27, "runnable": 27, "invalid": 0},
-        "prompting": {"total": 19, "runnable": 19, "invalid": 0},
+        "reranking": {"total": 9, "runnable": 9, "invalid": 0},
+        "prompting": {"total": 10, "runnable": 10, "invalid": 0},
     }
 
     first = generate_phase_configs(config, "chunking")
@@ -31,6 +32,32 @@ def test_default_grids_expand_with_stable_ids_and_invalid_configs_reported():
     } == {
         "overlap_sentences_must_be_less_than_chunk_size",
     }
+
+
+def test_embedding_phase_has_one_configured_model():
+    config = load_benchmark_config()
+    rows = generate_phase_configs(config, "embedding")
+    assert len(rows) == 1
+    assert rows[0]["runnable"] is True
+    assert rows[0]["configuration"]["model"] == config.settings.embedding_model
+
+
+def test_query_decomposition_is_owned_by_query_processing():
+    config = load_benchmark_config()
+    query_rows = generate_phase_configs(config, "query_processing")
+    prompting_rows = generate_phase_configs(config, "prompting")
+    assert any(row["strategy"] == "decomposition" for row in query_rows)
+    assert all(row["strategy"] != "query_decomposition" for row in prompting_rows)
+
+
+def test_retrieval_pool_size_is_fixed_and_reranker_cannot_change_it():
+    config = load_benchmark_config()
+    retrieval_rows = generate_phase_configs(config, "retrieval")
+    reranking_rows = generate_phase_configs(config, "reranking")
+    assert retrieval_rows
+    assert {row["configuration"]["candidate_k"] for row in retrieval_rows} == {20}
+    assert reranking_rows
+    assert all("candidate_k" not in row["configuration"] for row in reranking_rows)
 
 
 def test_config_rejects_reused_split_roles(tmp_path):

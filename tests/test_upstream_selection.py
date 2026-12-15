@@ -66,3 +66,55 @@ def test_ranking_uses_a_shared_evaluable_task_cohort():
     assert [row["configuration_id"] for row in ranked] == ["a", "b"]
     assert all(row["n"] == 1 for row in ranked)
     assert all(row["common_task_ids"] == ["t1"] for row in ranked)
+
+
+
+def test_chunking_selection_uses_gold_single_chunk_integrity():
+    records = [
+        {
+            "configuration_id": "fragmented",
+            "example_id": "task-1",
+            "metrics": {"chunking": {"gold": {"gold_span_integrity_single_chunk": 0.4}}},
+        },
+        {
+            "configuration_id": "preserved",
+            "example_id": "task-1",
+            "metrics": {"chunking": {"gold": {"gold_span_integrity_single_chunk": 0.9}}},
+        },
+    ]
+    ranked = rank_upstream_configurations(records, "chunking")
+    assert [row["configuration_id"] for row in ranked] == ["preserved", "fragmented"]
+
+
+def test_embedding_selection_minimizes_invalid_vector_rate():
+    records = [
+        {
+            "configuration_id": "bad-vectors",
+            "example_id": "task-1",
+            "metrics": {"embedding": {"invalid_vector_rate": 0.2}},
+        },
+        {
+            "configuration_id": "valid-vectors",
+            "example_id": "task-1",
+            "metrics": {"embedding": {"invalid_vector_rate": 0.0}},
+        },
+    ]
+    ranked = rank_upstream_configurations(records, "embedding")
+    assert [row["configuration_id"] for row in ranked] == ["valid-vectors", "bad-vectors"]
+
+
+def test_query_processing_selection_uses_transform_success_rate():
+    records = [
+        {
+            "configuration_id": "intermittent",
+            "example_id": "task-1",
+            "metrics": {"query_processing": {"transform_success": 0.5}},
+        },
+        {
+            "configuration_id": "reliable",
+            "example_id": "task-1",
+            "metrics": {"query_processing": {"transform_success": 1.0}},
+        },
+    ]
+    ranked = rank_upstream_configurations(records, "query_processing")
+    assert [row["configuration_id"] for row in ranked] == ["reliable", "intermittent"]

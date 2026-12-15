@@ -6,4 +6,5 @@ query_processing:
     methods: [synonyms, related_terms, llm_expansion]
   hyde:
     hypothetical_document_count: [1, 3]
-    embedding_models: [LOCAL_EMBEDDING_MODEL]
+  decomposition:
+    max_subqueries: [2, 3, 5]

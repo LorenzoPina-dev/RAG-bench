@@ -1,2 +1,2 @@
 full_pipeline:
-  phases: [chunking, query_processing, retrieval, reranking, prompting]
+  phases: [chunking, embedding, query_processing, retrieval, reranking, prompting]

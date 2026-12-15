@@ -60,3 +60,4 @@ class EsitoPipeline:
     retrieval_cache_hit: bool = False
     reranking_cache_hit: bool = False
     generation_cache_hit: Optional[bool] = None
+    candidate_pool: Optional[List[RetrievedChunk]] = None

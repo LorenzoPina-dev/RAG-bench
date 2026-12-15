@@ -25,8 +25,9 @@ STAGED_TO_LEGACY_SECTION["timings"] = "performance"
 
 # Primary metric per phase (must match reporting.phase_report.PHASE_SPEC).
 PHASE_PRIMARY_METRIC = {
-    "chunking": "s_ndcg",
-    "query_processing": "s_ndcg",
+    "chunking": "g_single_integrity",
+    "embedding": "e_invalid",
+    "query_processing": "q_success",
     "retrieval": "s_ndcg",
     "reranking": "s_ndcg",
     "prompting": "gen_f1",
@@ -34,12 +35,20 @@ PHASE_PRIMARY_METRIC = {
 
 # Canonical staged-record paths for primary metrics.
 PRIMARY_METRIC_PATHS: dict[str, tuple[str, ...]] = {
+    "g_single_integrity": ("chunking", "gold", "gold_span_integrity_single_chunk"),
+    "e_invalid": ("embedding", "invalid_vector_rate"),
+    "q_success": ("query_processing", "transform_success"),
     "s_ndcg": ("retrieval", "sentence_strict", "metrics", "ndcg"),
     "gen_f1": ("generation", "token_f1"),
 }
 
 # Fallback paths used in some legacy aggregates.
 PRIMARY_METRIC_FALLBACKS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "g_single_integrity": (
+        ("chunking_metrics", "gold", "gold_span_integrity_single_chunk"),
+    ),
+    "e_invalid": (("embedding_metrics", "invalid_vector_rate"),),
+    "q_success": (("query_processing_metrics", "transform_success"),),
     "s_ndcg": (
         ("retrieval", "sentence", "metrics", "ndcg"),
         ("retrieval", "sentence_strict", "metriche", "ndcg", "mean"),

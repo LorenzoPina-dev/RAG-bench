@@ -79,6 +79,7 @@ ragbench = "src/ragbench"
 "share/ragbench/configs" = ["configs/default.yaml"]
 "share/ragbench/configs/datasets" = ["configs/datasets/ragbench.yaml"]
 "share/ragbench/configs/chunking" = ["configs/chunking/default.yaml"]
+"share/ragbench/configs/embedding" = ["configs/embedding/default.yaml"]
 "share/ragbench/configs/query_processing" = ["configs/query_processing/default.yaml"]
 "share/ragbench/configs/retrieval" = ["configs/retrieval/default.yaml"]
 "share/ragbench/configs/reranking" = ["configs/reranking/default.yaml"]

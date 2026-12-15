@@ -9,12 +9,16 @@ dashboard:
   phases:
     chunking:
       label: "Chunking"
-      default_metrics: [chunking_metrics.gold.gold_span_integrity_single_chunk, chunking_metrics.gold.gold_span_coverage, chunking_metrics.overlap_redundancy.word_duplication_rate]
-      primary_metric: s_ndcg
+      default_metrics: [chunking_metrics.gold.gold_span_integrity_single_chunk, chunking_metrics.gold.gold_span_coverage, chunking_metrics.gold.gold_sentence_fragmentation_rate, chunking_metrics.overlap_redundancy.word_duplication_rate]
+      primary_metric: g_single_integrity
+    embedding:
+      label: "Embedding"
+      default_metrics: [embedding_metrics.invalid_vector_rate, embedding_metrics.embedding_dimension, embedding_metrics.embedding_latency_s, embedding_metrics.embedding_throughput_unique_texts_s]
+      primary_metric: e_invalid
     query_processing:
       label: "Query processing"
-      default_metrics: [query_processing_metrics.query_expansion_ratio, retrieval.sentence_strict.metrics.ndcg, execution_time]
-      primary_metric: s_ndcg
+      default_metrics: [query_processing_metrics.transform_success, query_processing_metrics.transform_latency_s, query_processing_metrics.query_expansion_ratio]
+      primary_metric: q_success
     retrieval:
       label: "Retrieval"
       default_metrics: [retrieval.sentence_strict.metrics.ndcg, retrieval.sentence_strict.metrics.recall, evidence_diagnostics.evidence_coverage_at_k, execution_time]

@@ -606,6 +606,7 @@ class PipelineRAG:
             cache_hit=riuso,
             context_budget=context_budget_report,
             candidate_ids=candidate_ids,
+            candidate_pool=normalizza_risultati(candidati),
             query_processing_metrics=query_processing_metrics,
             reranking_metrics=reranking_metrics,
             pre_budget_retrieved=normalizza_risultati(pre_budget_nodi),

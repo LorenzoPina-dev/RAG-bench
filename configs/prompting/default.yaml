@@ -9,6 +9,3 @@ prompting:
       - context_question_instructions
       - citation_required
       - json_output
-  query_decomposition:
-    max_subqueries: [2, 3, 5]
-    aggregation: [merge_context, independent_answers, synthesize_answers]

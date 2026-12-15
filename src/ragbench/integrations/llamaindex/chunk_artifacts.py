@@ -64,6 +64,8 @@ def costruisci_indice_da_chunk_records(
     chunker_kwargs: Mapping[str, Any] | None = None,
     collection_prefix: str = "ragbench_saved_chunks",
     vector_similarity: str = "cosine",
+    embedding_records: Sequence[Mapping[str, Any]] | None = None,
+    build_vector_index: bool = True,
 ) -> IndiceRAG:
     """Build an index from saved chunks without executing a chunking strategy."""
     if not records:
@@ -135,25 +137,70 @@ def costruisci_indice_da_chunk_records(
     engine, alignments = _annota_provenienza(
         nodes, chunker_type, params, list(samples) if samples is not None else None
     )
-    embedding_model = get_embed_model()
-    Settings.embed_model = embedding_model
-    from llama_index.core.indices.utils import embed_nodes
 
-    nodes_by_text = {node.get_content(): node for node in nodes}
-    embeddings_by_text = _cached_embeddings(nodes, samples, chunker_type, params)
-    if missing_texts := set(nodes_by_text) - set(embeddings_by_text):
-        unique_nodes = [TextNode(text=text) for text in sorted(missing_texts)]
-        embeddings = embed_nodes(unique_nodes, embedding_model, show_progress=False)
-        for node in unique_nodes:
-            embeddings_by_text[node.get_content()] = embeddings[node.node_id]
-    for node in nodes:
-        node.embedding = embeddings_by_text[node.get_content()]
+    if embedding_records is not None:
+        vectors_by_chunk: dict[str, list[float]] = {}
+        for row_number, record in enumerate(embedding_records):
+            chunk_id = str(record.get("chunk_id") or "")
+            vector = record.get("vector")
+            if not chunk_id or chunk_id in vectors_by_chunk:
+                raise ValueError(
+                    f"Embedding record {row_number} has a missing or duplicate chunk_id."
+                )
+            if not isinstance(vector, (list, tuple)) or not vector:
+                raise ValueError(f"Embedding record {row_number} has no vector.")
+            values = [float(value) for value in vector]
+            if any(not __import__("math").isfinite(value) for value in values):
+                raise ValueError(f"Embedding record {row_number} has a non-finite vector.")
+            vectors_by_chunk[chunk_id] = values
+        if set(vectors_by_chunk) != seen_chunk_ids:
+            missing = sorted(seen_chunk_ids - set(vectors_by_chunk))
+            extra = sorted(set(vectors_by_chunk) - seen_chunk_ids)
+            raise ValueError(
+                "Embedding artifact must match the selected chunk artifact exactly; "
+                f"missing={missing[:5]}, extra={extra[:5]}."
+            )
+        dimensions = {len(vector) for vector in vectors_by_chunk.values()}
+        if len(dimensions) != 1:
+            raise ValueError("Embedding artifact contains inconsistent vector dimensions.")
+        for node in nodes:
+            chunk_id = str((node.metadata or {}).get("chunk_id") or "")
+            node.embedding = vectors_by_chunk[chunk_id]
+    elif build_vector_index:
+        raise ValueError(
+            "A retrieval index requires persisted embedding_records; "
+            "downstream phases must never regenerate corpus vectors."
+        )
+
+    if not build_vector_index:
+        return IndiceRAG(
+            index=None,
+            nodes=nodes,
+            collection_name="",
+            client=None,
+            vector_store=None,
+            chunker_type=chunker_type,
+            chunker_kwargs=params,
+            persist=False,
+            alignment_engine=engine,
+            alignments=alignments,
+        )
+
+    model_name = str(embedding_records[0].get("embedding_model") or "")
+    from ragbench.config import EMBED_MODEL
+    if model_name and model_name != EMBED_MODEL:
+        from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+        query_embedding_model = HuggingFaceEmbedding(model_name=model_name)
+    else:
+        query_embedding_model = get_embed_model()
+    Settings.embed_model = query_embedding_model
     return costruisci_indice_da_nodi(
         nodes,
         collection_prefix=collection_prefix,
         alignment_engine=engine,
         alignments=alignments,
         vector_similarity=vector_similarity,
+        embedding_model=query_embedding_model,
     )
 
 

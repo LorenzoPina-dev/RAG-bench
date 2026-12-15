@@ -176,12 +176,13 @@ def build_index_from_chunks(
     chunker_kwargs: Optional[Mapping[str, Any]] = None,
     collection_prefix: str = "ragbench_saved_chunks",
     similarity: str = "cosine",
+    embedding_records: Sequence[Mapping[str, Any]] | None = None,
+    build_vector_index: bool = True,
 ):
-    """Build an index from a saved chunk artifact without chunking again.
+    """Materialize saved chunks and optional vectors without chunking again.
 
-    The chunk records must belong to one configuration and retain the sample
-    ordering used when they were written. Matching document/chunker/model
-    embedding-cache entries are reused; missing vectors use the configured model.
+    Retrieval consumes persisted corpus vectors. Reranking and generation can
+    request nodes only, without rebuilding a vector index or repeating retrieval.
     """
     records = list(chunks)
     if not records:
@@ -235,6 +236,8 @@ def build_index_from_chunks(
         ),
         collection_prefix=collection_prefix,
         vector_similarity=similarity,
+        embedding_records=embedding_records,
+        build_vector_index=build_vector_index,
     )
 
 

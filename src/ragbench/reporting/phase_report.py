@@ -74,6 +74,7 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     "requested_k": {"cols": _ev("requested_k"), "label": "Requested K", "dir": None},
     "ret_count": {"cols": _ev("retrieved_chunk_count"), "label": "Retrieved Chunks@K", "dir": None},
     "ret_tokens": {"cols": _ev("retrieved_token_count"), "label": "Retrieved Token Count", "dir": None},
+    "g_single_integrity": {"cols": ["chunking_metrics.gold.gold_span_integrity_single_chunk"], "label": "Gold Span Integrity (single chunk)", "dir": "max"},
     "g_cov": {"cols": ["chunking_metrics.gold.gold_span_coverage"], "label": "Gold Span Coverage", "dir": "max"},
     "g_integrity": {"cols": ["chunking_metrics.gold.gold_span_integrity"], "label": "Gold Span Integrity", "dir": "max"},
     "g_preserv": {"cols": ["chunking_metrics.gold.complete_gold_sentence_preservation"], "label": "Complete Gold Preservation", "dir": "max"},
@@ -90,9 +91,13 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     "r_rel": {"cols": ["ragas.answer_relevancy"], "label": "Answer Relevancy (LLM-judge)", "dir": "max"},
     "r_cp": {"cols": ["ragas.context_precision"], "label": "Context Precision (LLM-judge)", "dir": "max"},
     "r_cr": {"cols": ["ragas.context_recall"], "label": "Context Recall (LLM-judge)", "dir": "max"},
+    "q_success": {"cols": ["query_processing_metrics.transform_success"], "label": "Query Transform Success Rate", "dir": "max"},
     "q_exp": {"cols": ["query_processing_metrics.query_expansion_ratio"], "label": "Query Expansion Ratio", "dir": None},
+    "q_latency": {"cols": ["query_processing_metrics.transform_latency_s"], "label": "Query Transform Latency (s)", "dir": "min"},
     "e_invalid": {"cols": ["embedding_metrics.invalid_vector_rate"], "label": "Invalid Vector Rate", "dir": "min"},
     "e_dim": {"cols": ["embedding_metrics.embedding_dimension"], "label": "Embedding Dimension", "dir": None},
+    "e_latency": {"cols": ["embedding_metrics.embedding_latency_s"], "label": "Embedding Latency (s)", "dir": "min"},
+    "e_throughput": {"cols": ["embedding_metrics.embedding_throughput_unique_texts_s"], "label": "Embedding Throughput (texts/s)", "dir": "max"},
 }
 
 RETRIEVAL_SECONDARY = ["s_recall", "s_precision", "s_mrr", "s_map", "s_hit", "si_recall",
@@ -102,33 +107,34 @@ RETRIEVAL_SECONDARY = ["s_recall", "s_precision", "s_mrr", "s_map", "s_hit", "si
 # La metrica primaria e' dichiarata a priori per fase (nessuna scelta a posteriori).
 PHASE_SPEC: Dict[str, Dict[str, Any]] = {
     "chunking": {
-        "title": "Chunking: effetto della granularita'",
+        "title": "Chunking: preservazione e segmentazione",
         "objective": (
-            "Quantificare come la dimensione del chunk (overlap proporzionale al 20%), "
-            "a parita' di algoritmo di chunking, embedding, retriever e K, modifichi la "
-            "preservazione delle evidenze gold e la qualita' del ranking."
+            "Misurare esclusivamente gli effetti della strategia di segmentazione "
+            "sulla struttura dei chunk, sulla copertura e sull'integrita' delle "
+            "evidenze gold, sulla frammentazione e sulla ridondanza."
         ),
-        "manipulated": "dimensione del chunk (token) con overlap proporzionale",
-        "controlled": "algoritmo di chunking, modello di embedding, strategia di retrieval, K, corpus per-task, coorte comune di task",
-        "primary": "s_ndcg",
-        "primary_why": "misura la qualita' del ranking sulle frasi gold originali, quindi e' confrontabile tra chunker diversi",
-        "secondary": ["g_cov", "g_integrity", "g_preserv", "g_frag", "g_break", "g_dup", "g_align", "k_len", "k_dup", "k_cov"] + RETRIEVAL_SECONDARY,
+        "manipulated": "strategia e parametri di chunking (dimensione, overlap, soglie)",
+        "controlled": "corpus sorgente, coorte di task, annotazioni gold per variante, versione del codice",
+        "primary": "g_single_integrity",
+        "primary_why": "misura la quota di frasi gold integralmente preservate all'interno di un singolo chunk, prima di embedding e retrieval",
+        "secondary": ["g_cov", "g_integrity", "g_preserv", "g_frag", "g_break", "g_dup", "g_align", "k_len", "k_dup", "k_cov"],
         "caveats": [
-            "Le metriche di preservazione (copertura, integrita', frammentazione) sono proprieta' del chunker misurate prima del retrieval; le metriche di ranking sono downstream. Una buona preservazione non implica un buon ranking.",
-            "A parita' di K, chunk piu' piccoli forniscono meno contesto: il confronto a K fisso non equivale al confronto a budget di contesto fisso (vedere la fase context_budget).",
+            "Questa fase non calcola embedding downstream, indici, ranking o generazione. Le sole inferenze di embedding ammesse sono quelle interne al chunker semantico e sono contabilizzate separatamente.",
+            "Copertura dell'unione dei chunk e integrita' in un singolo chunk sono proprieta' diverse e vanno lette entrambe.",
+            "Le metriche gold sono calcolate separatamente per ciascuna variante di annotazione; le varianti non vengono mai unite.",
         ],
     },
     "embedding": {
-        "title": "Embedding: confronto tra modelli",
-        "objective": "Valutare, in modo downstream attraverso il retrieval, l'effetto del modello di embedding a parita' di corpus, chunking, retriever e K.",
-        "manipulated": "modello di embedding",
-        "controlled": "corpus per-task, domande, chunking, algoritmo di retrieval, K, parametri di ricerca",
-        "primary": "s_ndcg",
-        "primary_why": "la qualita' di un embedding si giudica dal ranking prodotto, non dalla similarita' media",
-        "secondary": ["e_invalid", "e_dim"] + RETRIEVAL_SECONDARY,
+        "title": "Embedding: materializzazione dei vettori",
+        "objective": "Materializzare i vettori dei chunk persistiti con il modello configurato e verificarne validita', dimensioni e costi di calcolo.",
+        "manipulated": "modello di embedding configurato (un solo modello per questa fase)",
+        "controlled": "chunk artifact selezionato, testi dei chunk, cache e ambiente di esecuzione",
+        "primary": "e_invalid",
+        "primary_why": "e' un controllo di validita' dei vettori, non una misura di qualita' semantica; la qualita' downstream viene valutata nel retrieval",
+        "secondary": ["e_dim", "e_latency", "e_throughput"],
         "caveats": [
-            "La cosine similarity media non e' una prova sufficiente della qualita' di un embedding; le metriche di similarita' positivo/negativo sono proxy non etichettati da giudizi umani.",
-            "Gli indici vengono ricostruiti per ogni modello: i vettori di modelli diversi non condividono mai una collezione.",
+            "La similarita' positiva/non-gold e' soltanto un proxy non supervisionato: i confronti non-gold non sono negativi verificati.",
+            "La fase non costruisce ranking o genera risposte; salva vettori e diagnostiche che il retrieval deve consumare senza ricalcolarli.",
         ],
     },
     "retrieval": {
@@ -159,15 +165,16 @@ PHASE_SPEC: Dict[str, Dict[str, Any]] = {
     },
     "query_processing": {
         "title": "Query processing",
-        "objective": "Valutare l'effetto di rewriting, expansion, HyDE e decomposition sul retrieval a corpus e embedding invariati.",
-        "manipulated": "trasformazione della query",
-        "controlled": "corpus per-task, chunking, embedding, retriever, K",
-        "primary": "s_ndcg",
-        "primary_why": "isola l'effetto sul ranking senza coinvolgere la generazione",
-        "secondary": ["q_exp"] + RETRIEVAL_SECONDARY,
+        "objective": "Trasformare le domande originali e misurare affidabilita', costo e comportamento lessicale prima del retrieval.",
+        "manipulated": "strategia e parametri di trasformazione della query",
+        "controlled": "domande originali, modello LLM, versione del prompt e coorte",
+        "primary": "q_success",
+        "primary_why": "misura la quota di trasformazioni completate senza errori; l'efficacia semantica viene verificata nel retrieval successivo",
+        "secondary": ["q_exp", "q_latency"],
         "caveats": [
+            "Una trasformazione riuscita non implica una query migliore: il suo valore informativo viene misurato nel retrieval successivo.",
             "Le trasformazioni dipendono da un LLM: la variabilita' tra esecuzioni non e' controllata da un singolo seed.",
-            "Il query processing e' distinto dal prompting di generazione e non va confuso con esso.",
+            "Il query processing e' distinto dal prompting di generazione e non deve invocare retrieval o generazione.",
         ],
     },
     "prompting": {

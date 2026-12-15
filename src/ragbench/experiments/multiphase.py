@@ -100,7 +100,7 @@ def run_benchmark_candidates(
         raise ValueError("At least one phase must be selected.")
     output_dir = output_root or benchmark.settings.output_dir
     split = benchmark.settings.split_roles[split_role]
-    allowed_selection_phases = {"chunking", "query_processing", "retrieval", "reranking"}
+    allowed_selection_phases = {"chunking", "embedding", "query_processing", "retrieval", "reranking"}
     unknown_selection_phases = set(selection or {}) - allowed_selection_phases
     if unknown_selection_phases:
         raise ValueError(
@@ -136,6 +136,7 @@ def run_benchmark_candidates(
     }
     root = ExperimentStore(output_dir, experiment_id, metadata=metadata, resume=resume)
     source_for_consumer = {
+        "embedding": "retrieval",
         "query_processing": "retrieval",
         "retrieval": "reranking",
         "reranking": "prompting",
@@ -146,9 +147,20 @@ def run_benchmark_candidates(
                 upstream_ids: Mapping[str, str] | None) -> dict[str, Any]:
         phase = requested[index]
         chunk_input = None
-        if phase != "chunking":
+        if phase in {"embedding", "retrieval", "reranking", "prompting"}:
             chunk_input = prepare_chunk_input(
                 store, samples, subset, chunk_configuration_id
+            )
+        embedding_input = None
+        if phase in {"retrieval", "reranking", "prompting"}:
+            if chunk_input is None:
+                raise ValueError(f"{phase} requires a completed chunking phase.")
+            from .phase_engines import prepare_embedding_input
+            embedding_input = prepare_embedding_input(
+                store,
+                samples,
+                chunk_input,
+                configuration_id=(upstream_ids or {}).get("embedding"),
             )
         stage_input = prepare_stage_inputs(
             store, phase, samples, benchmark, subset, chunk_input, upstream_ids
@@ -165,6 +177,8 @@ def run_benchmark_candidates(
             input_artifact_id=chunk_input["artifact_id"] if chunk_input else None,
             chunk_records=chunk_input["records"] if chunk_input else None,
             chunk_configuration_id=chunk_input["configuration_id"] if chunk_input else None,
+            embedding_records=embedding_input["records"] if embedding_input else None,
+            embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
             stage_inputs=stage_input["records"] if stage_input else None,
             stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
             upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,

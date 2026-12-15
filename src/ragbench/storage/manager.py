@@ -16,11 +16,13 @@ from .parquet import read_records, write_records
 from .serializers import json_dumps
 
 _PHASE_DIRECTORIES = {
+    # Preserve the original on-disk locations so existing experiments remain readable.
     "chunking": "01_chunking",
     "query_processing": "02_query_processing",
     "retrieval": "03_retrieval",
     "reranking": "04_reranking",
     "prompting": "05_prompting",
+    "embedding": "06_embedding",
 }
 _RESULT_FIELDS = (
     "experiment_id",
