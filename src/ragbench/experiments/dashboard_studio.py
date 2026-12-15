@@ -1632,10 +1632,10 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     label,
                     id=button_id,
                     n_clicks=0,
-                    className="bench-nav-button",
+                    className="bench-nav-button is-active" if page == "overview" else "bench-nav-button",
                     type="button",
                 )
-                for label, button_id, _ in navigation[:7]
+                for label, button_id, page in navigation[:7]
             ],
             html.Div("OPERAZIONI", className="bench-nav-label bench-nav-label-secondary"),
             *[
@@ -1643,10 +1643,10 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     label,
                     id=button_id,
                     n_clicks=0,
-                    className="bench-nav-button",
+                    className="bench-nav-button is-active" if page == "overview" else "bench-nav-button",
                     type="button",
                 )
-                for label, button_id, _ in navigation[7:]
+                for label, button_id, page in navigation[7:]
             ],
             html.Div([
                 html.Div(className="bench-sidebar-divider"),
