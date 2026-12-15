@@ -417,15 +417,27 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         html.Pre(id="dag-task-detail", style={"whiteSpace": "pre-wrap", "overflowX": "auto"}),
     ], style={"fontFamily": "system-ui,sans-serif", "maxWidth": "1400px", "margin": "auto", "padding": "24px"})
 
+    def configuration_label(row: Mapping[str, Any]) -> str:
+        """Show human-readable parameter values while keeping the ID internal."""
+        parameters = row.get("configuration") or {}
+        settings = " · ".join(
+            f"{key}={value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)}"
+            for key, value in parameters.items()
+        )
+        label = f"{row['strategy']} · {settings}" if settings else str(row["strategy"])
+        if not row.get("runnable", True):
+            label += f" · esclusa: {row.get('reason')}"
+        return label
+
     @app.callback(Output("config-ids", "options"), Output("config-ids", "value"),
                   Input("config-phase", "value"))
     def update_configurations(phase):
         rows = generate_phase_configs(config, phase)
         options = [{
-            "label": f"{r['strategy']} · {r['configuration_id']}" +
-                     ("" if r["runnable"] else f" · esclusa: {r['reason']}"),
-            "value": r["configuration_id"], "disabled": not r["runnable"],
-        } for r in rows]
+            "label": configuration_label(row),
+            "value": row["configuration_id"],
+            "disabled": not row["runnable"],
+        } for row in rows]
         return options, []
 
     @app.callback(Output("config-selections", "data"), Output("config-summary", "children"),
@@ -438,7 +450,18 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             result[phase] = list(selected)
         else:
             result.pop(phase, None)
-        return result, json.dumps(result or {"default": "tutte le configurazioni runnable"}, ensure_ascii=False, indent=2)
+        summary = {
+            selected_phase: [
+                configuration_label(row)
+                for row in generate_phase_configs(config, selected_phase)
+                if row["configuration_id"] in selected_ids
+            ]
+            for selected_phase, selected_ids in result.items()
+        }
+        return result, json.dumps(
+            summary or {"default": "tutte le configurazioni runnable"},
+            ensure_ascii=False, indent=2,
+        )
 
     @app.callback(Output("launch-message", "children"), Output("active-experiment", "data"),
                   Input("start-run", "n_clicks"), State("dataset", "value"),
