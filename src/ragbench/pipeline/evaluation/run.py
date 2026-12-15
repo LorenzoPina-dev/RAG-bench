@@ -17,8 +17,8 @@ from ragbench.evaluation.metrics import (
     descriptive_stats,
     percentile,
 )
-from ragbench.pipeline.evidence import diagnostiche_evidenza
 from ragbench.pipeline.evaluation.levels import (
+    valuta_evidenza,
     valuta_chunking,
     valuta_embedding,
     valuta_generazione,
@@ -82,6 +82,19 @@ def _stampa_riepilogo(risultato: Dict[str, Any]) -> None:
             media = (metriche.get(nome) or {}).get("mean")
             if media is not None:
                 print(f"    {nome}: {media:.4f}")
+    for annotator, results in ((risultato.get("retrieval") or {}).get("by_annotator") or {}).items():
+        print(f"  Gold annotatore: {annotator} (n={results.get('n_gold_evaluations', 0)})")
+        for livello in ("chunk_strict", "chunk_inclusive", "sentence_strict", "sentence_inclusive"):
+            blocco = results.get(livello) or {}
+            metriche = blocco.get("metriche") or {}
+            print(
+                f"    {livello}: valutabili={blocco.get('n_valutabili', 0)} "
+                f"non_valutabili={blocco.get('n_non_valutabili', 0)}"
+            )
+            for nome in ("precision", "recall", "mrr", "ndcg", "map", "hit_rate"):
+                media = (metriche.get(nome) or {}).get("mean")
+                if media is not None:
+                    print(f"      {nome}: {media:.4f}")
     for nome, valore in risultato.get("ragas", {}).items():
         print(f"  ragas {nome}: {'n/a' if valore is None else f'{valore:.4f}'}")
 
@@ -207,6 +220,7 @@ def valuta_su_dataset(
 
     dettagli: List[Dict[str, Any]] = []
     valutazioni: List[Dict[str, Any]] = []
+    annotator_evaluations: Dict[str, Dict[str, Any]] = {}
     evidence_diagnostics_all: List[Dict[str, Any]] = []
     chunking_diagnostics_all: List[Dict[str, Any]] = []
     embedding_diagnostics_all: List[Dict[str, Any]] = []
@@ -252,7 +266,77 @@ def valuta_su_dataset(
             retrieved_ids, alignment, k, cfg.retrieval_mode
         )
         valutazioni.append(valutazione)
-        evidence_diagnostics = diagnostiche_evidenza(
+
+        # The retrieval run is shared: each annotator evaluates the exact same
+        # ranked chunks against an independent gold set. Never union qrels.
+        gold_variants = list(
+            getattr(sample, "gold_variants", None)
+            or (sample.metadata or {}).get("gold_variants")
+            or []
+        )
+        if not gold_variants:
+            gold_variants = [{
+                "sample_id": sample.sample_id,
+                "annotating_model_name": (sample.metadata or {}).get("annotating_model_name"),
+                "relevant_sentence_ids": list(sample.relevant_sentence_ids or []),
+                "utilized_sentence_ids": list(sample.utilized_sentence_ids or []),
+            }]
+        annotator_details = []
+        for variant_index, variant in enumerate(gold_variants):
+            annotator = str(
+                variant.get("annotating_model_name")
+                or variant.get("sample_id")
+                or f"annotator_{variant_index + 1}"
+            )
+            variant_alignment = pipeline._engine.align_index(
+                idx, [chunk.as_dict() for chunk in alignment.chunks], gold_variant=variant
+            )
+            variant_retrieval = valuta_retrieval(
+                retrieved_ids, variant_alignment, k, cfg.retrieval_mode
+            )
+            variant_evidence = valuta_evidenza(
+                variant_alignment,
+                esito.retrieved,
+                source_documents=sample.documents,
+                requested_k=k,
+            )
+            bucket = annotator_evaluations.setdefault(
+                annotator, {
+                    "retrieval": [], "evidence": [], "candidate_pool": [],
+                    "before_reranking": [], "before_budget": [],
+                    "before_budget_evidence": [], "reranking_deltas": [],
+                }
+            )
+            bucket["retrieval"].append(variant_retrieval)
+            bucket["evidence"].append(variant_evidence)
+            variant_intermediate = valuta_retrieval_intermedio(
+                esito, variant_alignment, cfg, sample.documents, k
+            )
+            for source_key, target_key in (
+                ("candidate_pool", "candidate_pool"),
+                ("before_reranking", "before_reranking"),
+                ("before_budget", "before_budget"),
+                ("before_budget_evidence", "before_budget_evidence"),
+                ("reranking_delta", "reranking_deltas"),
+            ):
+                value = variant_intermediate.get(source_key)
+                if value is not None:
+                    bucket[target_key].append(value)
+            annotator_details.append({
+                "annotator": annotator,
+                "source_sample_id": variant.get("sample_id"),
+                "gold_sentence_ids": list(variant_alignment.gold_sentence_ids),
+                "gold_chunk_ids": list(variant_alignment.gold_chunk_ids),
+                "evaluable": variant_alignment.evaluable,
+                "reason": variant_alignment.reason,
+                "unmapped_gold_sentence_ids": list(
+                    variant_alignment.unmapped_gold_sentence_ids
+                ),
+                "retrieval": variant_retrieval,
+                "evidence": variant_evidence,
+            })
+
+        evidence_diagnostics = valuta_evidenza(
             alignment,
             esito.retrieved,
             source_documents=sample.documents,
@@ -260,10 +344,17 @@ def valuta_su_dataset(
         )
         evidence_diagnostics_all.append(evidence_diagnostics)
 
-        task_nodes = [
-            node for node in pipeline.indice.nodes
-            if int((node.metadata or {}).get("question_id", -1)) == idx
-        ]
+        # PipelineRAG builds this question-local grouping once at init.
+        # Reuse it instead of rescanning every chunk for each question.
+        nodes_by_question = getattr(pipeline, "_nodi_per_domanda", None)
+        task_nodes = (
+            nodes_by_question.get(idx, [])
+            if isinstance(nodes_by_question, dict)
+            else [
+                node for node in pipeline.indice.nodes
+                if int((node.metadata or {}).get("question_id", -1)) == idx
+            ]
+        )
         chunking_diagnostics = valuta_chunking(
             sample.documents,
             task_nodes,
@@ -327,6 +418,7 @@ def valuta_su_dataset(
             "source_record_ids": task_metadata.get("source_record_ids", [sample.sample_id]),
             "response_variants": task_metadata.get("response_variants", []),
             "annotation_conflict": bool(task_metadata.get("annotation_conflict", False)),
+            "gold_variants": annotator_details,
             "n_chunks_question": chunk_per_domanda.get(idx, 0),
             "context_budget": esito.context_budget,
             "context_budget_tokens": cfg.context_budget_tokens,
@@ -564,7 +656,47 @@ def valuta_su_dataset(
         retrieval_key = f"macro_{policy}"
         evidence_aggregate[retrieval_key] = summary
 
+    by_annotator = {}
+    for annotator, values in sorted(annotator_evaluations.items()):
+        by_annotator[annotator] = {
+            "n_gold_evaluations": len(values["retrieval"]),
+            "chunk": aggrega_metriche(values["retrieval"], "chunk"),
+            "sentence": aggrega_metriche(values["retrieval"], "sentence"),
+            "chunk_strict": aggrega_metriche(values["retrieval"], "chunk_strict"),
+            "chunk_inclusive": aggrega_metriche(values["retrieval"], "chunk_inclusive"),
+            "sentence_strict": aggrega_metriche(values["retrieval"], "sentence_strict"),
+            "sentence_inclusive": aggrega_metriche(values["retrieval"], "sentence_inclusive"),
+            "evidence": {
+                policy: _aggrega_strutture_metriche([
+                    (item.get(f"gold_evidence_{policy}") or {})
+                    for item in values["evidence"]
+                    if (item.get(f"gold_evidence_{policy}") or {}).get("evaluable")
+                ])
+                for policy in ("strict", "inclusive")
+            },
+            "candidate_pool": {
+                level: aggrega_metriche(values["candidate_pool"], level)
+                for level in ("chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                              "sentence_strict", "sentence_inclusive")
+            },
+            "before_reranking_top_k": {
+                level: aggrega_metriche(values["before_reranking"], level)
+                for level in ("chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                              "sentence_strict", "sentence_inclusive")
+            },
+            "before_context_budget": {
+                level: aggrega_metriche(values["before_budget"], level)
+                for level in ("chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                              "sentence_strict", "sentence_inclusive")
+            },
+            "before_context_budget_evidence": _aggrega_strutture_metriche(
+                values["before_budget_evidence"]
+            ),
+            "reranking_deltas": _aggrega_strutture_metriche(values["reranking_deltas"]),
+        }
+
     retrieval_aggregato = {
+        "by_annotator": by_annotator,
         "evidence": evidence_aggregate,
         "chunk": aggrega_metriche(valutazioni, "chunk"),
         "sentence": aggrega_metriche(valutazioni, "sentence"),

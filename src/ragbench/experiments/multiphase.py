@@ -168,6 +168,7 @@ def run_benchmark_candidates(
             stage_inputs=stage_input["records"] if stage_input else None,
             stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
             upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
+            resume=resume,
         )
         phase_output["selected_upstream_configuration_id"] = (
             stage_input["configuration_id"] if stage_input else chunk_configuration_id

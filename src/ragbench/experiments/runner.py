@@ -542,6 +542,7 @@ def run_benchmark_phase(
     stage_inputs: Mapping[int, Mapping[str, Any]] | None = None,
     stage_input_artifact_ids: Sequence[str] = (),
     upstream_configuration_id: str | None = None,
+    resume: bool = False,
 ) -> dict[str, Any]:
     """Run one configured phase and persist its results as Parquet artifacts."""
     benchmark_config = benchmark_config or load_benchmark_config()
@@ -550,7 +551,7 @@ def run_benchmark_phase(
         phase=phase,
         subset=subset,
         configuration_ids=configuration_ids,
-        retrieval_mode=runtime.RETRIEVAL_MODE,
+        retrieval_mode="controlled",
     )
     profile = profilo_subset(subset)
     selected_chunk_id = None
@@ -662,6 +663,70 @@ def run_benchmark_phase(
     selected_configuration_count = len(rows)
     total_configuration_count = len(all_rows)
     chunks: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
+    completed_configuration_ids: list[str] = []
+    phase_split = split or benchmark_config.settings.split_roles["comparison"]
+    sample_fingerprint = [
+        {
+            "sample": (
+                __import__("dataclasses").asdict(sample)
+                if __import__("dataclasses").is_dataclass(sample)
+                else {
+                    "sample_id": getattr(sample, "sample_id", None),
+                    "task_id": getattr(sample, "task_id", None),
+                    "question": getattr(sample, "question", None),
+                    "documents": getattr(sample, "documents", None),
+                }
+            )
+        }
+        for sample in samples
+    ]
+    effective_ragas = (
+        runtime.RAGAS_ENABLED if esegui_ragas is None else bool(esegui_ragas)
+    )
+
+    def checkpoint_fingerprint(cfg: ConfigEsperimento) -> str:
+        return stable_hash(
+            {
+                "schema": 1,
+                "phase": phase,
+                "configuration_id": cfg.nome,
+                "configuration": __import__("dataclasses").asdict(cfg),
+                "input_artifact_ids": artifact_input_ids,
+                "samples": sample_fingerprint,
+                "dataset_id": benchmark_config.settings.dataset_id,
+                "dataset_revision": benchmark_config.settings.revision,
+                "subset": subset,
+                "split": phase_split,
+                "embedding_model": benchmark_config.settings.embedding_model,
+                "llm": benchmark_config.settings.llm,
+                "ragas_enabled": effective_ragas,
+                "ragas_model": runtime.RAGAS_LLM_MODEL,
+                "ragas_batch_size": runtime.RAGAS_BATCH_SIZE,
+                "retrieval_scope": "question_id_filtered",
+            },
+            64,
+        )
+
+    remaining_configs: list[ConfigEsperimento] = []
+    for cfg in configs:
+        fingerprint = checkpoint_fingerprint(cfg)
+        checkpoint = (
+            store.read_checkpoint(phase, cfg.nome, fingerprint)
+            if resume
+            else None
+        )
+        if checkpoint is None:
+            remaining_configs.append(cfg)
+            continue
+        result = checkpoint.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("dettagli"), list):
+            remaining_configs.append(cfg)
+            continue
+        results.append(result)
+        chunks.extend(checkpoint.get("chunks") or [])
+        completed_configuration_ids.append(cfg.nome)
+
     rows_by_name = {
         row["configuration_id"]: row
         for row in generate_phase_configs(benchmark_config, phase)
@@ -673,21 +738,52 @@ def run_benchmark_phase(
             return
         chunks.extend(_chunk_record(node, cfg.nome) for node in index.nodes)
 
-    phase_split = split or benchmark_config.settings.split_roles["comparison"]
+    def persist_configuration_checkpoint(
+        cfg: ConfigEsperimento, result: Mapping[str, Any]
+    ) -> None:
+        config_chunks = (
+            [
+                row for row in chunks
+                if str(row.get("configuration_id") or "") == cfg.nome
+            ]
+            if phase == "chunking"
+            else []
+        )
+        store.write_checkpoint(
+            phase,
+            cfg.nome,
+            checkpoint_fingerprint(cfg),
+            {"result": dict(result), "chunks": config_chunks},
+        )
+        completed_configuration_ids.append(cfg.nome)
+        store.update_phase_progress(
+            phase,
+            status="running",
+            total_configurations=len(configs),
+            completed_configuration_ids=completed_configuration_ids,
+        )
+
+    if not configs:
+        raise ValueError(f"No configurations selected for {phase}.")
+
     with _runtime_dataset_context(subset=subset, split=phase_split):
         from ragbench.experiments import esegui_esperimento
 
-        results = esegui_esperimento(
-            phase,
-            list(samples),
-            salva=False,
-            esegui_ragas=esegui_ragas,
-            dataset_config=subset,
-            configurations=configs,
-            index_observer=observe_index,
-            index_factory=index_factory,
-            stage_inputs=stage_inputs,
-        )
+        if remaining_configs:
+            executed_results = esegui_esperimento(
+                phase,
+                list(samples),
+                salva=False,
+                esegui_ragas=esegui_ragas,
+                dataset_config=subset,
+                configurations=remaining_configs,
+                index_observer=observe_index,
+                index_factory=index_factory,
+                stage_inputs=stage_inputs,
+                on_result=persist_configuration_checkpoint,
+                retrieval_mode="controlled",
+            )
+            results.extend(executed_results)
     excluded_configurations = []
     if phase == "chunking":
         eligible_ids = set()
@@ -766,6 +862,13 @@ def run_benchmark_phase(
         input_artifact_ids=artifact_input_ids,
         upstream_configuration_id=upstream_configuration_id,
     )
+    store.update_phase_progress(
+        phase,
+        status="completed",
+        total_configurations=selected_configuration_count,
+        completed_configuration_ids=[cfg.nome for cfg in configs],
+    )
+    store.clear_checkpoints(phase)
     return {
         "experiment_id": store.experiment_id,
         "phase": phase,
@@ -1205,6 +1308,7 @@ def run_benchmark(
                 upstream_configuration_id=(
                     stage_input["configuration_id"] if stage_input else None
                 ),
+                resume=resume,
             )
             if stage_input:
                 outputs[phase]["upstream_configuration_id"] = stage_input[

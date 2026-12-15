@@ -19,7 +19,9 @@ _EMBED_MODEL = None
 # Bounded process-local cache shared by semantic chunker configurations.
 # The threshold is intentionally absent from the key: it changes only grouping,
 # not the sentence-context vectors. Buffer size is reflected in context text.
-_SENTENCE_EMBEDDING_CACHE: OrderedDict[tuple[int, str], tuple[float, ...]] = OrderedDict()
+_SENTENCE_EMBEDDING_CACHE: OrderedDict[
+    tuple[int, str], tuple[Any, tuple[float, ...]]
+] = OrderedDict()
 _SENTENCE_EMBEDDING_CACHE_MAXSIZE = 8192
 
 
@@ -80,12 +82,12 @@ class SemanticChunker:
         for context in contexts:
             key = (model_key, context)
             cached = cache.get(key)
-            if cached is None:
+            if cached is None or cached[0] is not self.embed_model:
                 if context not in embeddings_by_context and context not in missing:
                     missing.append(context)
             else:
                 cache.move_to_end(key)
-                embeddings_by_context[context] = cached
+                embeddings_by_context[context] = cached[1]
 
         if missing:
             embedding_started = time.perf_counter()
@@ -102,7 +104,9 @@ class SemanticChunker:
             for context, vector in zip(missing, computed):
                 frozen = tuple(float(value) for value in vector)
                 key = (model_key, context)
-                cache[key] = frozen
+                # Holding the model reference prevents id(self.embed_model)
+                # from being recycled while a corresponding cache entry lives.
+                cache[key] = (self.embed_model, frozen)
                 cache.move_to_end(key)
                 embeddings_by_context[context] = frozen
             while len(cache) > _SENTENCE_EMBEDDING_CACHE_MAXSIZE:

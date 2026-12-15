@@ -83,6 +83,8 @@ def esegui_esperimento(
     index_observer: Callable[[ConfigEsperimento, Any], None] | None = None,
     index_factory: Callable[[ConfigEsperimento], Any] | None = None,
     stage_inputs: Mapping[int, Mapping[str, Any]] | None = None,
+    on_result: Callable[[ConfigEsperimento, Mapping[str, Any]], None] | None = None,
+    retrieval_mode: str | None = None,
 ) -> list[dict[str, Any]]:
     """Esegue tutte le configurazioni del livello.
 
@@ -113,7 +115,7 @@ def esegui_esperimento(
             else configurazioni_esperimento(nome, dataset_config=dataset_config)
         )
         for cfg in configs:
-            cfg.retrieval_mode = config.RETRIEVAL_MODE
+            cfg.retrieval_mode = retrieval_mode or config.RETRIEVAL_MODE
             if solo_config and cfg.nome != solo_config:
                 continue
             if retrieval_only:
@@ -154,7 +156,7 @@ def esegui_esperimento(
                     vecchio.chiudi(force=True)
                 if index_factory is not None:
                     indice = index_factory(cfg)
-                elif config.RETRIEVAL_MODE == "per_question":
+                elif cfg.retrieval_mode == "per_question":
                     from ragbench.framework import costruisci_nodi
 
                     nodi, engine, alignments = costruisci_nodi(
@@ -198,17 +200,18 @@ def esegui_esperimento(
                 scrivi_artefatti=salva,
                 esperimento=nome,
             )
-            risultati.append(
-                valuta_su_dataset(
-                    pipeline,
-                    samples,
-                    esperimento=nome,
-                    salva=salva,
-                    esegui_ragas=esegui_ragas,
-                    dataset_config=dataset_config,
-                    dataset_load_and_audit_s=dataset_load_and_normalize_s,
-                )
+            result = valuta_su_dataset(
+                pipeline,
+                samples,
+                esperimento=nome,
+                salva=salva,
+                esegui_ragas=esegui_ragas,
+                dataset_config=dataset_config,
+                dataset_load_and_audit_s=dataset_load_and_normalize_s,
             )
+            risultati.append(result)
+            if on_result is not None:
+                on_result(cfg, result)
     finally:
         for indice in indici.values():
             indice.chiudi()

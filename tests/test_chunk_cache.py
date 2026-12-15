@@ -2,7 +2,14 @@
 
 import ragbench.storage.chunk_cache as chunk_cache
 import ragbench.integrations.llamaindex.indexing as indexing
-from ragbench.storage.chunk_cache import carica, chiave, salva
+from ragbench.storage.chunk_cache import (
+    carica,
+    carica_embedding,
+    chiave,
+    chiave_embedding,
+    salva,
+    salva_embedding,
+)
 
 
 def test_chiave_dipende_da_testo_chunker_parametri_e_modello():
@@ -112,3 +119,67 @@ def test_costruisci_nodi_chunk_a_una_sola_volta(monkeypatch, tmp_path):
     assert embeddati == []
     assert [n.get_content() for n in nodi_bis] == [n.get_content() for n in nodi]
     assert len({n.metadata["question_id"] for n in nodi_bis}) == 2
+
+
+
+def test_embedding_cache_key_depends_only_on_exact_text_and_model(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAGBENCH_CHUNK_CACHE_DIR", str(tmp_path / "chunks"))
+    monkeypatch.setenv("RAGBENCH_EMBEDDING_CACHE_DIR", str(tmp_path / "embeddings"))
+
+    key = chiave_embedding("same chunk", "model-a")
+    assert key == chiave_embedding("same chunk", "model-a")
+    assert key != chiave_embedding("different chunk", "model-a")
+    assert key != chiave_embedding("same chunk", "model-b")
+
+    assert carica_embedding("same chunk", "model-a") is None
+    salva_embedding("same chunk", "model-a", [0.1, 0.2, 0.3])
+    assert carica_embedding("same chunk", "model-a") == [0.1, 0.2, 0.3]
+    assert carica_embedding("same chunk", "model-b") is None
+
+
+def test_identical_chunk_text_reuses_embedding_across_chunkers(
+    monkeypatch, tmp_path
+):
+    """Same text+model vector is shared; chunk provenance remains per config."""
+    from llama_index.core import Document
+    from llama_index.core.embeddings.mock_embed_model import MockEmbedding
+
+    monkeypatch.setenv("RAGBENCH_CHUNK_CACHE_DIR", str(tmp_path / "chunks"))
+    monkeypatch.setenv("RAGBENCH_EMBEDDING_CACHE_DIR", str(tmp_path / "embeddings"))
+
+    embedded_batches = []
+
+    def fake_embed_nodes(nodes, embed_model, show_progress=False):
+        embedded_batches.append([node.get_content() for node in nodes])
+        return {
+            node.node_id: [float(len(node.get_content())), 1.0]
+            for node in nodes
+        }
+
+    monkeypatch.setattr(
+        "llama_index.core.indices.utils.embed_nodes", fake_embed_nodes
+    )
+    monkeypatch.setattr(
+        indexing, "get_embed_model", lambda: MockEmbedding(embed_dim=2)
+    )
+
+    source = "A sufficiently short document shared by both chunkers."
+    document = Document(
+        text=source,
+        metadata={"question_id": 0, "doc_idx": 0, "sample_id": "q0"},
+    )
+
+    fixed_nodes, _, _ = indexing.costruisci_nodi(
+        [document], chunker_type="fixed", chunk_size=256, chunk_overlap=0
+    )
+    recursive_nodes, _, _ = indexing.costruisci_nodi(
+        [document], chunker_type="recursive", chunk_size=256, chunk_overlap=0
+    )
+
+    assert [node.get_content() for node in fixed_nodes] == [
+        node.get_content() for node in recursive_nodes
+    ]
+    assert len(embedded_batches) == 1
+    assert fixed_nodes[0].embedding == recursive_nodes[0].embedding
+    assert fixed_nodes[0].metadata["chunker"] == "fixed"
+    assert recursive_nodes[0].metadata["chunker"] == "recursive"

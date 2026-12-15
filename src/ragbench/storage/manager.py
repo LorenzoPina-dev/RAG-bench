@@ -8,9 +8,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+import shutil
 
 from ragbench.core.configuration import PHASES
-from .json import read_json, write_json_mapping
+from .json import read_json, write_json, write_json_mapping
 from .parquet import read_records, write_records
 from .serializers import json_dumps
 
@@ -226,6 +227,88 @@ class ExperimentStore:
         ):
             return str(stage["artifact_id"])
         return None
+
+    def checkpoint_path(self, phase: str, configuration_id: str) -> Path:
+        if phase not in _PHASE_DIRECTORIES:
+            raise ValueError(f"Unknown checkpoint phase: {phase}")
+        if not configuration_id:
+            raise ValueError("configuration_id is required for a checkpoint.")
+        digest = _hash({"configuration_id": configuration_id})[:32]
+        return self.root / ".checkpoints" / phase / f"{digest}.json"
+
+    def write_checkpoint(
+        self,
+        phase: str,
+        configuration_id: str,
+        input_fingerprint: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        """Atomically persist one completed configuration before the phase ends."""
+        if not input_fingerprint:
+            raise ValueError("input_fingerprint is required.")
+        path = self.checkpoint_path(phase, configuration_id)
+        write_json(
+            path,
+            {
+                "schema_version": 1,
+                "experiment_id": self.experiment_id,
+                "phase": phase,
+                "configuration_id": configuration_id,
+                "input_fingerprint": input_fingerprint,
+                "payload": dict(payload),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+
+    def read_checkpoint(
+        self,
+        phase: str,
+        configuration_id: str,
+        input_fingerprint: str,
+    ) -> dict[str, Any] | None:
+        """Load a checkpoint only when its full input fingerprint still matches."""
+        path = self.checkpoint_path(phase, configuration_id)
+        if not path.is_file():
+            return None
+        try:
+            checkpoint = read_json(path)
+        except (OSError, ValueError, TypeError):
+            return None
+        if (
+            not isinstance(checkpoint, dict)
+            or checkpoint.get("schema_version") != 1
+            or checkpoint.get("experiment_id") != self.experiment_id
+            or checkpoint.get("phase") != phase
+            or checkpoint.get("configuration_id") != configuration_id
+            or checkpoint.get("input_fingerprint") != input_fingerprint
+            or not isinstance(checkpoint.get("payload"), dict)
+        ):
+            return None
+        return dict(checkpoint["payload"])
+
+    def update_phase_progress(
+        self,
+        phase: str,
+        *,
+        status: str,
+        total_configurations: int,
+        completed_configuration_ids: Sequence[str],
+    ) -> None:
+        if status not in {"running", "completed"}:
+            raise ValueError("Phase progress status must be running or completed.")
+        self.metadata.setdefault("phase_progress", {})[phase] = {
+            "status": status,
+            "total_configurations": int(total_configurations),
+            "completed_configurations": len(set(completed_configuration_ids)),
+            "completed_configuration_ids": sorted(set(completed_configuration_ids)),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self._save_metadata()
+
+    def clear_checkpoints(self, phase: str) -> None:
+        path = self.root / ".checkpoints" / phase
+        if path.is_dir():
+            shutil.rmtree(path)
 
     def write_summary(self, phase: str, summary: Mapping[str, Any]) -> None:
         path = self.phase_dir(phase) / "summary.json"
