@@ -3162,16 +3162,11 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             row for row in rows
             if row.get("validation_experiment_id") and row.get("selection_id")
         ]
-        comparisons = validation_confirmation_comparison_rows(root)
-        valid_deltas = [
-            row for row in comparisons
-            if row.get("independent_split_comparison_valid")
-            and row.get("delta_recall") is not None
-        ]
+        artifact_total = sum(int(row.get("artifact_count") or 0) for row in rows)
         kpis = [
             ("Run Test", len(rows), "Run confirmation registrate"),
-            ("Confronti", len(comparisons), "Configurazioni/retriever osservati"),
-            ("Delta Recall validi", len(valid_deltas), "Coorti integre e confrontabili"),
+            ("Snapshot validati", len(valid_runs), "Riferimento a una selezione Validation"),
+            ("Artefatti", artifact_total, "Voci nei manifest delle run Test"),
         ]
         cards = [
             html.Div([
