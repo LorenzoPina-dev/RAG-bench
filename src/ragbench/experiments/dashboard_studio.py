@@ -338,15 +338,30 @@ def confirmation_run_rows(output_root: str | Path) -> list[dict[str, Any]]:
         if not path.is_dir():
             continue
         metadata = _metadata(path / "metadata.json")
-        if metadata.get("split_role") != "confirmation":
+        if (
+            metadata.get("split_role") != "confirmation"
+            or metadata.get("parent_experiment_id")
+        ):
+            # A confirmation experiment may create one child store per frozen
+            # upstream configuration. Show the top-level experiment only.
             continue
-        stages = metadata.get("stages") or {}
-        completed_phases = [
-            phase for phase in PHASES
-            if (stages.get(f"{phase}/metrics") or {}).get("status") == "completed"
+        experiment_id = str(metadata.get("experiment_id") or path.name)
+        family = _stores(root, experiment_id)
+        all_stages = [
+            stage
+            for _, store_metadata in family
+            for stage in (store_metadata.get("stages") or {}).values()
         ]
+        completed_phases = sorted({
+            phase
+            for _, store_metadata in family
+            for phase in PHASES
+            if (
+                (store_metadata.get("stages") or {}).get(f"{phase}/metrics") or {}
+            ).get("status") == "completed"
+        })
         rows.append({
-            "experiment_id": str(metadata.get("experiment_id") or path.name),
+            "experiment_id": experiment_id,
             "dataset": metadata.get("subset") or metadata.get("dataset_id"),
             "split": metadata.get("split"),
             "status": metadata.get("status", "unknown"),
@@ -354,7 +369,8 @@ def confirmation_run_rows(output_root: str | Path) -> list[dict[str, Any]]:
             "selection_id": metadata.get("validation_selection_id"),
             "phases_completed": ", ".join(completed_phases),
             "completed_phase_count": len(completed_phases),
-            "artifact_count": len(stages),
+            "artifact_count": len(all_stages),
+            "branch_count": max(0, len(family) - 1),
             "completed_at": metadata.get("completed_at"),
         })
     return rows
@@ -1034,19 +1050,19 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 html.Span("/", className="bench-context-separator"),
                 html.Div([
                     html.Div("DATASET", className="bench-context-label"),
-                    html.Div(config.settings.dataset_id, className="bench-context-value"),
+                    html.Div(config.settings.dataset_id, id="workspace-dataset-context", className="bench-context-value"),
                 ]),
                 html.Span("/", className="bench-context-separator"),
                 html.Div([
                     html.Div("ESPERIMENTO", className="bench-context-label"),
-                    html.Div("Selezione corrente", className="bench-context-value"),
+                    html.Div("Nessuna run", id="workspace-experiment-context", className="bench-context-value"),
                 ]),
                 html.Div("VALIDATION / TEST SEPARATI", className="bench-context-badge"),
             ], className="bench-topbar"),
             html.Main([
                 html.Div([
-                    html.Div("RAG BENCHMARK PLATFORM", className="bench-eyebrow"),
-                    html.H2("RAGBench · Experiment Studio"),
+                    html.Div("01 / MONITORAGGIO", id="workspace-page-eyebrow", className="bench-eyebrow"),
+                    html.H2("Overview", id="workspace-page-title"),
                     html.P("Progetta gli esperimenti, verifica i risultati e ricostruisci ogni dipendenza della pipeline."),
                 ], className="bench-page-heading"),
         html.P("Configura gli esperimenti, controlla il DAG e osserva le metriche mentre gli artefatti vengono salvati."),
@@ -1510,6 +1526,34 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             ], className="bench-content"),
         ], className="bench-main"),
     ], className="bench-shell")
+
+    @app.callback(
+        Output("workspace-page-title", "children"),
+        Output("workspace-page-eyebrow", "children"),
+        Output("workspace-experiment-context", "children"),
+        Output("workspace-dataset-context", "children"),
+        Input("studio-tabs", "value"),
+        Input("active-experiment", "data"),
+        State("dataset", "value"),
+    )
+    def refresh_workspace_context(tab, active, selected_dataset):
+        page_context = {
+            "overview": ("Overview", "01 / MONITORAGGIO"),
+            "configuration": ("Experiment Studio", "02 / PROGETTAZIONE"),
+            "metrics": ("Validation Lab", "03 / VALIDATION"),
+            "test-results": ("Test Results", "04 / CONFIRMATION"),
+            "pipeline-explorer": ("Pipeline Explorer", "05 / QUERY TRACE"),
+            "lineage": ("DAG / Lineage", "06 / DIPENDENZE"),
+            "progress": ("Runs & Execution", "07 / OPERAZIONI"),
+            "artifacts": ("Artifacts", "08 / OUTPUT"),
+            "settings": ("Settings", "09 / CONFIGURAZIONE"),
+        }
+        title, eyebrow = page_context.get(tab, ("RAGBench", "RAG BENCHMARK PLATFORM"))
+        experiment_id = (
+            str(active.get("experiment_id") or "Nessuna run")
+            if isinstance(active, Mapping) else "Nessuna run"
+        )
+        return title, eyebrow, experiment_id, str(selected_dataset or config.settings.dataset_id)
 
     @app.callback(
         Output("studio-tabs", "value"),
