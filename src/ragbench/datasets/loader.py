@@ -160,11 +160,30 @@ def normalizza_campione(
         or record.get("question_template_id")
         or identity["question_template_id"]
     )
+    annotation_variants = []
+    for variant in task_metadata.get("annotation_variants") or []:
+        payload = dict(variant.get("payload") or {})
+        annotation_variants.append({
+            "sample_id": str(variant.get("source_record_id") or ""),
+            "annotating_model_name": payload.get("annotating_model_name"),
+            "documents_sentences": payload.get("documents_sentences") or record.get("documents_sentences") or [],
+            "relevant_sentence_ids": [str(key) for key in (payload.get("all_relevant_sentence_keys") or []) if key not in (None, "")],
+            "utilized_sentence_ids": [str(key) for key in (payload.get("all_utilized_sentence_keys") or []) if key not in (None, "")],
+        })
+    if not annotation_variants:
+        annotation_variants = [{
+            "sample_id": sid,
+            "annotating_model_name": _valore(record.get("annotating_model_name")),
+            "documents_sentences": _valore(record.get("documents_sentences")) or [],
+            "relevant_sentence_ids": list(rilevanti),
+            "utilized_sentence_ids": list(utilizzate),
+        }]
     metadata = {
         "task_id": task_id,
         "contract_id": contract_id,
         "question_template_id": question_template_id,
         "task": task_metadata,
+        "gold_variants": annotation_variants,
         "dataset_name": _valore(record.get("dataset_name")),
         "generation_model_name":
             _valore(record.get("generation_model_name")),
@@ -205,6 +224,7 @@ def normalizza_campione(
         original_generated_response=original_response,
         verified_reference_answer=verified_reference,
         relevant_sentence_ids=rilevanti,
+        gold_variants=annotation_variants,
         utilized_sentence_ids=utilizzate,
         metadata=metadata,
         original_data=record,
