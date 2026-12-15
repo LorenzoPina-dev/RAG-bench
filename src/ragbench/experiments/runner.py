@@ -1578,6 +1578,20 @@ def run_benchmark(
             dataset_subset=subset,
             seed=benchmark.settings.seed,
         )
+        from .protocol import assert_frozen_configuration_ids_available
+
+        available_configurations = {
+            phase: [
+                str(row["configuration_id"])
+                for row in generate_phase_configs(benchmark, phase)
+                if row.get("runnable", True)
+            ]
+            for phase in requested_selection
+        }
+        assert_frozen_configuration_ids_available(
+            requested_selection,
+            available_configurations,
+        )
     elif selection_experiment_id:
         raise ValueError("selection_experiment_id is only valid for confirmation/test runs.")
     if subset not in benchmark.settings.subsets:
