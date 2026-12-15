@@ -1225,6 +1225,7 @@ def run_embedding_phase(
                 text=str(chunk.get("text") or ""),
                 metadata=metadata,
             ))
+        task_missing = computed_by_task.get(task, 0)
         task_elapsed = task_latency_by_id.get(task, 0.0)
         sample_index = sample_indexes[task]
         variants = list(
