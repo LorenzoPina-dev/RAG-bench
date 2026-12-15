@@ -77,9 +77,14 @@ def assert_split_role_allowed(
     if not isinstance(frozen, Mapping) or not frozen:
         raise ValueError("Frozen selection snapshot has no selected configurations.")
     requested = selected_configuration_ids or {}
+    if set(requested) != set(frozen):
+        raise ValueError(
+            "Confirmation/test must explicitly provide exactly the frozen phase selections; "
+            "empty selectors cannot expand to the full search space."
+        )
     for phase, ids in requested.items():
         allowed = str(frozen.get(phase, ""))
-        if not allowed or any(str(config_id) != allowed for config_id in ids):
+        if not ids or any(str(config_id) != allowed for config_id in ids):
             raise ValueError(
                 f"Confirmation/test cannot change {phase} configuration; "
                 "create a new experiment version and freeze a new validation selection."
