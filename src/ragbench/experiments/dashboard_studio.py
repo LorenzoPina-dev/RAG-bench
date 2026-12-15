@@ -387,6 +387,12 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     dcc.Checklist(id="phases", options=phase_options,
                         value=list(config.default_phases), inline=True),
                     html.P("Le dipendenze upstream sono obbligatorie. Dense/Hybrid aggiunge automaticamente Embedding se necessario."),
+                    html.P(
+                        f"Idoneità Chunking: ogni task deve produrre almeno "
+                        f"{config.settings.minimum_chunks_per_question} chunk. "
+                        "Le configurazioni sotto soglia vengono mostrate come skipped/non idonee, "
+                        "ma le loro metriche restano consultabili."
+                    ),
                     html.H3("Configurazioni da eseguire per fase"),
                     html.P(
                         "Ogni fase ha un selettore indipendente. Seleziona le configurazioni da eseguire; "
@@ -522,6 +528,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         dcc.Graph(id="chunking-boundary-graph", style={"height": "430px"}),
                         dcc.Graph(id="chunking-runtime-graph", style={"height": "430px"}),
                         dcc.Graph(id="chunking-structure-graph", style={"height": "430px"}),
+                        dcc.Graph(id="chunking-redundancy-graph", style={"height": "430px"}),
                     ], style={
                         "display": "grid",
                         "gridTemplateColumns": "repeat(auto-fit,minmax(420px,1fr))",
@@ -663,6 +670,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("chunking-boundary-graph", "figure"),
         Output("chunking-runtime-graph", "figure"),
         Output("chunking-structure-graph", "figure"),
+        Output("chunking-redundancy-graph", "figure"),
         Output("chunking-config-table", "data"),
         Output("phase-primary-graph", "figure"),
         Input("poll", "n_intervals"),
@@ -678,7 +686,8 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 "In attesa di un esperimento.",
                 empty_chunks["rank"], empty_chunks["fragmentation"],
                 empty_chunks["preservation"], empty_chunks["boundary"],
-                empty_chunks["runtime"], empty_chunks["structure"], [],
+                empty_chunks["runtime"], empty_chunks["structure"],
+                empty_chunks["redundancy"], [],
                 phase_primary_figure([], selected_phase or "retrieval"),
             )
         experiment_id = active["experiment_id"]
@@ -744,6 +753,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             figures["boundary"],
             figures["runtime"],
             figures["structure"],
+            figures["redundancy"],
             chunking_table_rows(analytics["chunking"]),
             phase_primary_figure(analytics["phases"], selected_phase or "retrieval"),
         )
