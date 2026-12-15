@@ -98,8 +98,20 @@ The intended research procedure is:
 7. Report per-query paired differences and bootstrap confidence intervals.
 
 The current panel preparation, macro scoring and freeze action cover steps 2,
-3 and 5 for Recall@K/nDCG@K. Bayesian/Optuna refinement, bootstrap confidence
-intervals and the full evidence-span/context-budget protocol remain work to do.
+3 and 5 for Recall@K/nDCG@K. The dashboard calculates deterministic 95%
+percentile bootstrap intervals (1,000 resamples) for each retrieval baseline
+and the per-query Dense/BM25/Hybrid macro score on the shared cohort. Family
+winners use a hierarchical bootstrap that samples datasets with equal weight
+and then queries within each dataset. The Test Results page calculates
+validation and test mean intervals separately and the delta interval by
+independent resampling, because the two splits contain different queries.
+If query IDs overlap across splits or are duplicated within a split, the delta
+interval is suppressed and the reason is recorded.
+
+Paired bootstrap intervals for candidate-vs-candidate differences within the
+same validation split are not yet exposed in this dashboard panel. Bayesian/
+Optuna refinement and the full evidence-span/context-budget protocol remain
+work to do.
 
 Never select a winner from a metric that the dataset cannot support. Keep
 document-, chunk- and span-level relevance distinct. For overlapping chunks,
@@ -141,7 +153,7 @@ with the Figma demo numbers.
 - Full context-token budget handling and Context Assembly phase.
 - Evidence-span metrics at original-document offsets, with deduplication for
   overlapping chunks.
-- Bootstrap confidence intervals and query-level statistical comparisons.
+- Paired query-level confidence intervals for candidate-vs-candidate deltas in Validation Lab; the current panel exposes mean CIs and independent Validation/Test delta CIs.
 - Bayesian/Optuna search and automated local refinement.
 - Full reranking/query-processing/prompting/context-assembly/end-to-end
   interactions in the validation/test comparison.
