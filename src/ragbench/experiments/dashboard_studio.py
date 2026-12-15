@@ -2237,7 +2237,45 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         if not active or not active.get("experiment_id"):
             return "Avvia prima il benchmark validation con il panel fisso."
         experiment_id = str(active["experiment_id"])
+        experiment_metadata = _metadata(root / experiment_id / "metadata.json")
+        configuration_plan = experiment_metadata.get("configuration_plan") or {}
+        expected_chunking_ids = set(map(str, configuration_plan.get("chunking") or []))
+        expected_retrieval_ids = set(map(str, configuration_plan.get("retrieval") or []))
+        expected_embedding_ids = set(map(str, configuration_plan.get("embedding") or []))
+        if not expected_chunking_ids or expected_chunking_ids != set(panel_chunking_ids):
+            return (
+                "Snapshot non creato: il manifest non contiene l'intero piano Fixed/Recursive/"
+                "Sentence/Semantic previsto dal panel fisso. Avvia il benchmark dall'azione "
+                "«Prepara esperimento chunking × retrieval»."
+            )
+        if expected_retrieval_ids != set(panel_baseline_ids.values()):
+            return "Snapshot non creato: il manifest non contiene esattamente i tre baseline retrieval fissati."
+        if len(expected_embedding_ids) != 1:
+            return "Snapshot non creato: il piano deve contenere esattamente un embedding configuration ID."
         rows = retrieval_interaction_rows(root, experiment_id)
+        observed_chunking_ids = {
+            str(row.get("chunking_configuration_id") or "")
+            for row in rows
+            if row.get("chunking_configuration_id")
+        }
+        missing_chunking_ids = sorted(expected_chunking_ids - observed_chunking_ids)
+        unexpected_chunking_ids = sorted(observed_chunking_ids - expected_chunking_ids)
+        if missing_chunking_ids or unexpected_chunking_ids:
+            return (
+                "Snapshot non creato: il risultato non copre il piano chunking richiesto. "
+                f"Configurazioni senza risultati retrieval: {missing_chunking_ids}; "
+                f"configurazioni inattese: {unexpected_chunking_ids}."
+            )
+        observed_retrieval_ids = {
+            str(row.get("retrieval_configuration_id") or "")
+            for row in rows
+            if row.get("retriever") in {"Dense", "BM25", "Hybrid"}
+        }
+        if observed_retrieval_ids != expected_retrieval_ids:
+            return (
+                "Snapshot non creato: il risultato non contiene tutti e soli i tre baseline "
+                "retrieval pianificati."
+            )
         winners = chunking_panel_family_winners(rows, metric or "recall")
         expected_families = {"fixed", "recursive", "sentence", "semantic"}
         if set(winners) != expected_families:
@@ -2265,6 +2303,11 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             if row.get("embedding_configuration_id")
             and row.get("retriever") in {"Dense", "Hybrid"}
         }
+        if embedding_ids != expected_embedding_ids:
+            return (
+                "Snapshot non creato: le run Dense/Hybrid non usano esattamente l'embedding "
+                "configuration ID dichiarato nel piano."
+            )
         if len(embedding_ids) != 1:
             return (
                 "Snapshot non creato: il panel non usa un unico embedding configuration ID "
