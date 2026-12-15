@@ -51,7 +51,26 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
         "overview-status",
         "overview-kpis",
         "overview-phase-table",
+        "overview-recent-activity",
+        "overview-open-lineage",
+        "overview-open-runs",
         "overview-diagnostics",
+        "workspace-page-description",
+        "studio-preview-dataset",
+        "studio-preview-split",
+        "studio-preview-phases",
+        "studio-preview-configs",
+        "studio-preview-samples",
+        "progress-run-context",
+        "progress-summary",
+        "progress-activity",
+        "test-results-kpis",
+        "test-open-validation",
+        "pipeline-open-lineage",
+        "artifact-open-lineage",
+        "artifact-search",
+        "artifact-detail-summary",
+        "artifact-detail",
         "freeze-selection",
         "freeze-config-chunking",
         "freeze-config-retrieval",
@@ -109,7 +128,24 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
         for component in _walk_components(app.layout)
     )
     assert "Confirmation / test runs" not in visible_component_text
-    assert "Esecuzioni di test" in visible_component_text
+    assert "Run di test registrate" in visible_component_text
+
+    assert components["overview-phase-table"].className == "bench-pipeline-strip"
+    assert components["progress-summary"].className == "bench-kpi-grid"
+    assert components["studio-tabs"].className == "bench-tabs"
+    assert "bench-studio-layout" in {
+        component.className
+        for component in _walk_components(app.layout)
+        if getattr(component, "className", None)
+    }
+    assert {component_id for component_id in components if component_id.startswith("config-ids-")} >= {
+        "config-ids-chunking",
+        "config-ids-query_processing",
+        "config-ids-retrieval",
+        "config-ids-reranking",
+        "config-ids-prompting",
+        "config-ids-embedding",
+    }
 
     retrieval_columns = {column["id"] for column in components["retrieval-interaction-table"].columns}
     assert {"recall_ci", "ndcg_ci"}.issubset(retrieval_columns)
