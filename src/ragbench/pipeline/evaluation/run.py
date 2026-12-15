@@ -82,6 +82,19 @@ def _stampa_riepilogo(risultato: Dict[str, Any]) -> None:
             media = (metriche.get(nome) or {}).get("mean")
             if media is not None:
                 print(f"    {nome}: {media:.4f}")
+    for annotator, results in ((risultato.get("retrieval") or {}).get("by_annotator") or {}).items():
+        print(f"  Gold annotatore: {annotator} (n={results.get('n_gold_evaluations', 0)})")
+        for livello in ("chunk_strict", "chunk_inclusive", "sentence_strict", "sentence_inclusive"):
+            blocco = results.get(livello) or {}
+            metriche = blocco.get("metriche") or {}
+            print(
+                f"    {livello}: valutabili={blocco.get('n_valutabili', 0)} "
+                f"non_valutabili={blocco.get('n_non_valutabili', 0)}"
+            )
+            for nome in ("precision", "recall", "mrr", "ndcg", "map", "hit_rate"):
+                media = (metriche.get(nome) or {}).get("mean")
+                if media is not None:
+                    print(f"      {nome}: {media:.4f}")
     for nome, valore in risultato.get("ragas", {}).items():
         print(f"  ragas {nome}: {'n/a' if valore is None else f'{valore:.4f}'}")
 
