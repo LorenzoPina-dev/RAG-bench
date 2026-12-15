@@ -149,10 +149,12 @@ def _sentence_key_set(value: Any) -> set[str]:
 def canonicalize_task_records(
     records: Iterable[Mapping[str, Any]], *, dataset: str, split: str
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Group retrieval duplicates while preserving every annotation/response variant.
+    """Group duplicate questions while retaining each annotation as a separate gold set.
 
-    A conflicting group becomes one retrieval task marked non-evaluable; no
-    arbitrary annotation is selected and no gold annotations are unioned.
+    The canonical task is shared by all response/annotation variants. Conflicting
+    gold labels are preserved independently in _ragbench_task.annotation_variants;
+    disagreement is metadata, not a reason to discard the task or union the labels.
+    The top-level annotation fields remain the first source row for legacy callers.
     """
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     identities: dict[str, dict[str, str | None]] = {}
@@ -223,22 +225,12 @@ def canonicalize_task_records(
         if identity["question_template_id"] is not None:
             base["question_template_id"] = identity["question_template_id"]
 
-        # Original-response utilization/support labels are not retrieval qrels.
-        # Avoid selecting the first variant when those ancillary labels differ:
-        # clear only the affected fields, while retaining full variants below.
-        for field in ("all_utilized_sentence_keys", "unsupported_response_sentence_keys"):
-            if len({canonical_json(payload[field]) for payload in payloads}) > 1:
-                base[field] = []
-
+        # Keep each source annotation as an independent qrels set. Do not clear
+        # source sentence annotations and do not synthesize a union/consensus.
+        # Downstream evaluation aligns each payload independently and compares
+        # the same retrieved ranking against every annotator. Top-level fields
+        # remain those of the first row only for backwards compatibility.
         if conflict:
-            # There is no defensible single retrieval gold target. Preserve all
-            # variants in metadata and make this canonical task non-evaluable.
-            base["all_relevant_sentence_keys"] = []
-            sentence_variants = {canonical_json(p["documents_sentences"]) for p in payloads}
-            if len(sentence_variants) > 1:
-                base["documents_sentences"] = []
-                base["all_utilized_sentence_keys"] = []
-                base["unsupported_response_sentence_keys"] = []
             conflicts.append(
                 {
                     "task_id": task_id,
