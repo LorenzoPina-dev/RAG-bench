@@ -1963,17 +1963,37 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     ]),
                 ]),
                 dcc.Tab(label="Avanzamento", value="progress", children=[
-                    html.Div(id="overview", style={"fontWeight": "600", "margin": "12px 0"}),
-                    dcc.Graph(id="phase-progress-graph", style={"height": "460px"}),
-                    html.H4("Avanzamento per branch"),
-                    dash_table.DataTable(id="progress-table", columns=[
-                        {"name": label, "id": key} for label, key in [
-                            ("Esperimento", "experiment"), ("Branch", "branch"), ("Fase", "phase"),
-                            ("Stato", "status"), ("Terminali", "completed"), ("Totali", "total"),
-                            ("Avanzamento %", "percent"), ("Configurazioni", "configurations"),
-                        ]
-                    ], data=[], page_size=20, sort_action="native", filter_action="native",
-                       style_table={"overflowX": "auto"}),
+                    html.Div(id="progress-run-context", className="bench-inline-summary"),
+                    html.Div(id="progress-summary", className="bench-kpi-grid"),
+                    html.Div([
+                        html.Div([
+                            html.Div([
+                                html.H3("Avanzamento per fase e branch"),
+                                html.P("Percentuale calcolata dalle configurazioni terminali registrate nel manifest."),
+                            ], className="bench-panel-header"),
+                            dcc.Graph(id="phase-progress-graph", style={"height": "390px"}),
+                        ], className="bench-panel"),
+                    ]),
+                    html.Div([
+                        html.Div([
+                            html.H3("Dettaglio esecuzioni"),
+                            html.P("Configurazioni, branch e stato letti dai manifest effettivi."),
+                            dash_table.DataTable(id="progress-table", columns=[
+                                {"name": label, "id": key} for label, key in [
+                                    ("Esperimento", "experiment"), ("Branch", "branch"), ("Fase", "phase"),
+                                    ("Stato", "status"), ("Terminali", "completed"), ("Totali", "total"),
+                                    ("Avanzamento %", "percent"), ("Configurazioni", "configurations"),
+                                ]
+                            ], data=[], page_size=20, sort_action="native", filter_action="native",
+                               style_table={"overflowX": "auto"}),
+                        ], className="bench-panel"),
+                        html.Div([
+                            html.H3("Attività recente"),
+                            html.P("Ultimi nodi aggiornati nella pipeline selezionata."),
+                            html.Div(id="progress-activity"),
+                        ], className="bench-panel"),
+                    ], className="bench-progress-bottom"),
+                    html.Div(id="overview", style={"display": "none"}),
                 ]),
                 dcc.Tab(label="DAG / Lineage", value="lineage", children=[
                     html.Div(id="dag-status-summary", style={
@@ -2998,6 +3018,84 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             f"{len(rows)} esecuzioni confirmation registrate · {valid} con riferimento a uno snapshot validation",
             rows,
         )
+
+    @app.callback(
+        Output("progress-run-context", "children"),
+        Output("progress-summary", "children"),
+        Output("progress-activity", "children"),
+        Input("poll", "n_intervals"),
+        Input("active-experiment", "data"),
+    )
+    def refresh_progress_overview(_tick, active):
+        labels = [
+            ("running", "In corso"),
+            ("pending", "In coda"),
+            ("completed", "Completate"),
+            ("failed", "Errori"),
+        ]
+        if not active or not active.get("experiment_id"):
+            return (
+                "Nessuna esecuzione selezionata.",
+                [
+                    html.Div([
+                        html.Div(label, className="bench-kpi-label"),
+                        html.Div("—", className="bench-kpi-value"),
+                        html.Div("In attesa di dati reali", className="bench-kpi-foot"),
+                    ], className="bench-kpi-card")
+                    for _, label in labels
+                ],
+                html.Div(
+                    "Le attività compariranno quando saranno disponibili nodi persistiti.",
+                    className="bench-empty-state",
+                ),
+            )
+        experiment_id = str(active["experiment_id"])
+        snapshot = progress_snapshot(root, experiment_id)
+        nodes = snapshot.get("nodes") or []
+        metadata = snapshot.get("metadata") or {}
+        counts = {
+            key: sum(1 for node in nodes if str(node.get("status") or "pending") == key)
+            for key, _ in labels
+        }
+        run_context = (
+            f"{experiment_id}  ·  {metadata.get('subset', 'dataset non specificato')}  ·  "
+            f"{metadata.get('split_role', 'split non specificato')}  ·  "
+            f"seed {metadata.get('seed', '—')}  ·  {snapshot.get('stores', 0)} store/branch"
+        )
+        cards = [
+            html.Div([
+                html.Div(label, className="bench-kpi-label"),
+                html.Div(str(counts[key]), className="bench-kpi-value"),
+                html.Div("Nodi nel lineage", className="bench-kpi-foot"),
+            ], className="bench-kpi-card")
+            for key, label in labels
+        ]
+        def node_timestamp(node):
+            timestamps = node.get("timestamps") or {}
+            return str(timestamps.get("completed_at") or timestamps.get("started_at") or "")
+        recent = sorted(nodes, key=node_timestamp, reverse=True)[:8]
+        activity = [
+            html.Div([
+                html.Div([
+                    html.Div(
+                        f"{node.get('phase', 'Fase')}  ·  "
+                        f"{node.get('configuration_id') or node.get('node_id')}",
+                        className="bench-activity-main",
+                    ),
+                    html.Div(
+                        f"{node.get('branch') or node.get('experiment') or experiment_id}"
+                        + (f"  ·  {node_timestamp(node)}" if node_timestamp(node) else ""),
+                        className="bench-activity-meta",
+                    ),
+                ]),
+                html.Span(
+                    str(node.get("status") or "pending").replace("_", " ").title(),
+                    className=f"bench-status-pill {node.get('status') or 'pending'}",
+                ),
+            ], className="bench-activity-row")
+            for node in recent
+        ] or [html.Div("Nessuna attività persistita.", className="bench-empty-state")]
+        return run_context, cards, activity
 
     @app.callback(
         Output("artifact-catalog-table", "data"),
