@@ -1300,6 +1300,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                                     ("Configurazione", "chunking_configuration_id"),
                                     ("Dense", "dense_score"), ("BM25", "bm25_score"),
                                     ("Hybrid", "hybrid_score"), ("Macro-media", "macro_score"),
+                                    ("Query comuni", "common_query_count"),
                                     ("Panel completo", "complete_panel"),
                                     ("Mancanti", "missing_retrievers"),
                                     ("Baseline duplicati", "duplicate_retrievers"),
@@ -1755,7 +1756,11 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         rows = retrieval_interaction_rows(root, str(active["experiment_id"]))
         table = [
             {
-                **row,
+                "chunker": row.get("chunker"),
+                "chunking_configuration_id": row.get("chunking_configuration_id"),
+                "retriever": row.get("retriever"),
+                "retrieval_configuration_id": row.get("retrieval_configuration_id"),
+                "query_count": row.get("query_count"),
                 "recall": round(row["recall"], 4) if row.get("recall") is not None else None,
                 "ndcg": round(row["ndcg"], 4) if row.get("ndcg") is not None else None,
                 "latency_s": round(row["latency_s"], 4) if row.get("latency_s") is not None else None,
