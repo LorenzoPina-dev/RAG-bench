@@ -2518,7 +2518,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("overview-new-experiment", "style"),
         Input("studio-tabs", "value"),
         Input("active-experiment", "data"),
-        State("dataset", "value"),
+        Input("dataset", "value"),
     )
     def refresh_workspace_context(tab, active, selected_dataset):
         page_context = {
@@ -2569,7 +2569,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         return (
             title, eyebrow, description, experiment_id,
             str(selected_dataset or config.settings.dataset_id),
-            {"display": "inline-flex"} if tab == "overview" else {"display": "none"},
+            {"display": "inline-flex"} if tab in {"overview", "progress"} else {"display": "none"},
         )
 
     @app.callback(
