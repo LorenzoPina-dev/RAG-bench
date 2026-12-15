@@ -161,3 +161,61 @@ def test_dashboard_deduplicates_inherited_lineage_and_finds_nested_branches(tmp_
     }
     assert len(node_ids) == len(set(node_ids))
     assert snapshot["stores"] == 3
+
+
+
+def test_confirmation_run_catalog_aggregates_branch_artifacts_once(tmp_path):
+    from ragbench.experiments.dashboard_studio import confirmation_run_rows
+
+    root = ExperimentStore(
+        tmp_path,
+        "test-root",
+        metadata={
+            "split_role": "confirmation",
+            "split": "test",
+            "subset": "techqa",
+            "validation_experiment_id": "validation-root",
+            "validation_selection_id": "selection-frozen",
+            "branch_experiments": ["test-root__chunk-a"],
+        },
+    )
+    root.write_parquet(
+        "chunking",
+        "metrics",
+        [{"configuration_id": "chunk-a", "status": "completed"}],
+        configuration_id="chunking-root",
+    )
+    root.finish()
+
+    branch = ExperimentStore(
+        tmp_path,
+        "test-root__chunk-a",
+        metadata={
+            "split_role": "confirmation",
+            "split": "test",
+            "subset": "techqa",
+            "parent_experiment_id": "test-root",
+            "branch_from_phase": "chunking",
+            "branch_configuration_id": "chunk-a",
+            "validation_experiment_id": "validation-root",
+            "validation_selection_id": "selection-frozen",
+        },
+    )
+    branch.write_parquet(
+        "retrieval",
+        "metrics",
+        [{"configuration_id": "retrieval-dense", "status": "completed"}],
+        configuration_id="retrieval-root",
+    )
+    branch.finish()
+
+    rows = confirmation_run_rows(tmp_path)
+
+    assert len(rows) == 1
+    assert rows[0]["experiment_id"] == "test-root"
+    assert rows[0]["validation_experiment_id"] == "validation-root"
+    assert rows[0]["selection_id"] == "selection-frozen"
+    assert rows[0]["branch_count"] == 1
+    assert rows[0]["completed_phase_count"] == 2
+    assert set(rows[0]["phases_completed"].split(", ")) == {"chunking", "retrieval"}
+    assert rows[0]["artifact_count"] == 2
