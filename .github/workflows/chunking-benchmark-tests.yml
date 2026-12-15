@@ -40,6 +40,7 @@ jobs:
       - name: Run chunking and statistical regression tests
         run: >
           uv run pytest -q
+          tests/test_benchmark_config.py
           tests/test_chunking.py
           tests/test_chunk_cache.py
           tests/test_chunking_study.py

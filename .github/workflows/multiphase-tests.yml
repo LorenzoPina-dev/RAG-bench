@@ -30,6 +30,8 @@ jobs:
           uv run pytest -q
           tests/test_upstream_selection.py
           tests/test_multiphase.py
+          tests/test_lineage.py
+          tests/test_sparse_retrieval.py
           tests/test_cli.py
           tests/test_experiment_report_adapter.py
           tests/test_experiment_runner.py
