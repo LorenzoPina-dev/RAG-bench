@@ -24,7 +24,7 @@ jobs:
       - name: Set up Python
         run: uv python install 3.11
       - name: Install project and test dependencies
-        run: uv sync --extra dev
+        run: uv sync --extra dev --extra dashboard
       - name: Run phase selection and report adapter tests
         run: >
           uv run pytest -q
