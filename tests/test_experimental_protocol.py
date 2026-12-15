@@ -2,8 +2,11 @@ import pytest
 
 from ragbench.experiments.protocol import (
     assert_split_role_allowed,
+    freeze_experiment_selection,
     freeze_validation_selection,
+    load_validation_selection,
 )
+from ragbench.storage.manager import ExperimentStore
 
 
 ROLES = {
@@ -20,8 +23,8 @@ def snapshot():
         dataset_revision="rev-1",
         seed=42,
         selected_configurations={
-            "chunking": "chunking-fixed-abc",
-            "retrieval": "retrieval-dense-def",
+            "chunking": ["chunking-fixed-abc"],
+            "retrieval": ["retrieval-dense-def", "retrieval-hybrid-xyz"],
         },
         primary_metric="evidence_recall_at_fixed_budget",
         validation_run_ids=["run-10", "run-11"],
@@ -37,7 +40,7 @@ def test_confirmation_is_locked_without_frozen_validation_selection():
         )
 
 
-def test_confirmation_accepts_only_frozen_selected_configurations():
+def test_confirmation_accepts_only_exact_frozen_configuration_sets():
     frozen = snapshot()
     assert_split_role_allowed(
         split_role="confirmation",
@@ -45,7 +48,7 @@ def test_confirmation_accepts_only_frozen_selected_configurations():
         selection_snapshot=frozen,
         selected_configuration_ids={
             "chunking": ["chunking-fixed-abc"],
-            "retrieval": ["retrieval-dense-def"],
+            "retrieval": ["retrieval-dense-def", "retrieval-hybrid-xyz"],
         },
         dataset_id="ragbench",
         dataset_revision="rev-1",
@@ -56,7 +59,7 @@ def test_confirmation_accepts_only_frozen_selected_configurations():
             split_role="confirmation",
             split_roles=ROLES,
             selection_snapshot=frozen,
-            selected_configuration_ids={"retrieval": ["retrieval-hybrid-xyz"]},
+            selected_configuration_ids={"chunking": ["chunking-fixed-abc"], "retrieval": ["retrieval-dense-def"]},
         )
 
 
@@ -74,6 +77,10 @@ def test_confirmation_rejects_snapshot_identity_mismatch(kwargs, message):
             split_role="confirmation",
             split_roles=ROLES,
             selection_snapshot=snapshot(),
+            selected_configuration_ids={
+                "chunking": ["chunking-fixed-abc"],
+                "retrieval": ["retrieval-dense-def", "retrieval-hybrid-xyz"],
+            },
             **kwargs,
         )
 
@@ -101,6 +108,78 @@ def test_snapshot_requires_validation_provenance_and_has_stable_config_mapping()
     result = snapshot()
     assert result["status"] == "frozen"
     assert result["selected_configurations"] == {
-        "chunking": "chunking-fixed-abc",
-        "retrieval": "retrieval-dense-def",
+        "chunking": ["chunking-fixed-abc"],
+        "retrieval": ["retrieval-dense-def", "retrieval-hybrid-xyz"],
     }
+    assert result["selection_id"].startswith("selection-")
+
+
+def test_freeze_validation_selection_reads_completed_comparison_artifacts(tmp_path):
+    store = ExperimentStore(
+        tmp_path,
+        "validation-exp",
+        metadata={
+            "split_role": "comparison",
+            "split": "validation",
+            "dataset_id": "ragbench",
+            "dataset_revision": "rev-1",
+            "seed": 42,
+        },
+    )
+    store.write_parquet(
+        "chunking",
+        "metrics",
+        [{"configuration_id": "chunk-fixed", "status": "completed"}],
+        configuration_id="chunking-batch",
+    )
+    store.write_parquet(
+        "retrieval",
+        "metrics",
+        [
+            {"configuration_id": "retrieval-dense", "status": "completed"},
+            {"configuration_id": "retrieval-hybrid", "status": "completed"},
+        ],
+        configuration_id="retrieval-batch",
+    )
+    store.finish()
+
+    frozen = freeze_experiment_selection(
+        tmp_path,
+        "validation-exp",
+        selected_configurations={
+            "chunking": "chunk-fixed",
+            "retrieval": ["retrieval-dense", "retrieval-hybrid"],
+        },
+        primary_metric="recall_at_10",
+    )
+    assert frozen["experiment_id"] == "validation-exp"
+    assert frozen["validation_run_ids"] == ["validation-exp"]
+    assert load_validation_selection(tmp_path, "validation-exp") == frozen
+    with pytest.raises(ValueError, match="already frozen"):
+        freeze_experiment_selection(
+            tmp_path,
+            "validation-exp",
+            selected_configurations={"chunking": "chunk-fixed"},
+            primary_metric="recall_at_10",
+        )
+
+
+def test_freeze_selection_requires_completed_comparison_store(tmp_path):
+    ExperimentStore(
+        tmp_path,
+        "training-exp",
+        metadata={
+            "split_role": "exploration",
+            "split": "train",
+            "dataset_id": "ragbench",
+            "dataset_revision": "rev-1",
+            "seed": 42,
+        },
+    )
+    with pytest.raises(ValueError, match="comparison/validation"):
+        freeze_experiment_selection(
+            tmp_path,
+            "training-exp",
+            selected_configurations={"chunking": "chunk-fixed"},
+            primary_metric="recall",
+        )
