@@ -1546,6 +1546,11 @@ def run_benchmark(
         for phase, ids in (configuration_ids or {}).items()
         if ids
     }
+    requested_phase_names = set(phases or benchmark.default_phases)
+    if split_role == "confirmation" and requested_phase_names != set(requested_selection):
+        raise ValueError(
+            "Confirmation/test requires explicit frozen configuration IDs for every requested phase."
+        )
     assert_split_role_allowed(
         split_role=split_role,
         split_roles=benchmark.settings.split_roles,
