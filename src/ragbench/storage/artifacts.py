@@ -212,3 +212,87 @@ class Artefatti:
                     }
                 )
         return out
+
+class StageArtifactAdapter:
+    """Adapter di persistenza/serializzazione per i livelli della pipeline.
+
+    Isola il formato riga/chunk-id e l'accesso allo store JSONL dal modulo di
+    esecuzione. L'esecuzione decide *cosa* salvare; questo adapter decide *come*.
+    """
+
+    def __init__(self, store: Artefatti):
+        self.store = store
+
+    def load_rows(self, level: str, key: str) -> Dict[str, Dict[str, Any]]:
+        return self.store.carica(level, key)
+
+    def write_meta(self, level: str, key: str, **info: Any) -> None:
+        self.store.scrivi_meta(level, key, **info)
+
+    def append(self, level: str, key: str, row: Dict[str, Any]) -> None:
+        self.store.aggiungi(level, key, row)
+
+    @staticmethod
+    def nodes_to_rows(nodes: List[Any]) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for node in nodes:
+            item = getattr(node, "node", node)
+            metadata = getattr(item, "metadata", None) or {}
+            chunk_id = str(metadata.get("chunk_id") or getattr(item, "node_id", ""))
+            rows.append({"chunk_id": chunk_id, "score": getattr(node, "score", None)})
+        return rows
+
+    @staticmethod
+    def rows_to_nodes(rows: List[Dict[str, Any]], nodes_by_chunk: Dict[str, Any]) -> Optional[List[Any]]:
+        """Rebuild NodeWithScore list; return None if any referenced chunk is missing."""
+        from llama_index.core.schema import NodeWithScore
+
+        if not rows:
+            return []
+        nodes: List[Any] = []
+        for row in rows:
+            item = nodes_by_chunk.get(str(row.get("chunk_id")))
+            if item is None:
+                return None
+            nodes.append(NodeWithScore(node=item, score=row.get("score")))
+        return nodes
+
+    @staticmethod
+    def rows_to_nodes_required(rows: List[Dict[str, Any]], nodes_by_chunk: Dict[str, Any]) -> List[Any]:
+        """Resolve rows against current index; raise when a chunk is missing."""
+        from llama_index.core.schema import NodeWithScore
+
+        nodes: List[Any] = []
+        for row in rows:
+            chunk_id = str(row.get("chunk_id") or "")
+            item = nodes_by_chunk.get(chunk_id)
+            if item is None:
+                raise ValueError(f"Stage artifact references unknown chunk_id {chunk_id!r}.")
+            nodes.append(NodeWithScore(node=item, score=row.get("score")))
+        return nodes
+
+    @staticmethod
+    def cached_nodes(row: Optional[Dict[str, Any]], field: str, nodes_by_chunk: Dict[str, Any]) -> Optional[List[Any]]:
+        """Return reconstructed nodes for a cached row field, or None on miss/unusable."""
+        if row is None:
+            return None
+        rows = row.get(field) or []
+        if not rows:
+            return None
+        return StageArtifactAdapter.rows_to_nodes(rows, nodes_by_chunk)
+
+    @staticmethod
+    def cached_answer(row: Optional[Dict[str, Any]]) -> Optional[str]:
+        if row is None or "answer" not in row:
+            return None
+        return str(row.get("answer") or "")
+
+    @staticmethod
+    def make_row(*, sample_id: Optional[str], task_id: Optional[str], question_id: Optional[int], content: Dict[str, Any]) -> Dict[str, Any]:
+        """Standard row envelope stored per task."""
+        return {
+            "sample_id": sample_id,
+            "task_id": task_id,
+            "question_id": question_id,
+            **content,
+        }

@@ -1,6 +1,6 @@
 """Deterministic selection of upstream phase configurations.
 
-Ranking follows the primary metric declared in reporting.phase_report.PHASE_SPEC.
+Ranking follows the primary metric declared by the shared metric contract.
 Only completed configurations with at least one finite primary-metric value are
 eligible; ties are resolved by configuration_id for reproducibility.
 """
@@ -10,6 +10,8 @@ import math
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
+
+from ragbench.evaluation.metric_contract import extract_metric, primary_metric_key, primary_metric_path
 
 
 @dataclass(frozen=True)
@@ -25,26 +27,8 @@ class SelectionPolicy:
 
 
 def _primary_metric_path(phase: str) -> tuple[str, ...]:
-    from ragbench.reporting.phase_report import CATALOG, PHASE_SPEC
-
-    if phase not in PHASE_SPEC:
-        raise ValueError(f"No report/ranking specification is defined for phase {phase!r}.")
-    key = str(PHASE_SPEC[phase]["primary"])
-    columns = CATALOG[key]["cols"]
-    if not columns:
-        raise ValueError(f"Primary metric {key!r} has no source column.")
-    path = str(columns[0]).split(".")
-    # Staged ExperimentStore records use shorter canonical section names.
-    aliases = {
-        "chunking_metrics": "chunking",
-        "generation_metrics": "generation",
-        "embedding_metrics": "embedding",
-        "query_processing_metrics": "query_processing",
-        "reranking_metrics": "reranking",
-        "evidence_diagnostics": "evidence",
-    }
-    path[0] = aliases.get(path[0], path[0])
-    return tuple(path)
+    # Backward-compatible name; contract owns the mapping.
+    return primary_metric_path(phase)
 
 
 def _nested_value(value: Mapping[str, Any], path: Sequence[str]) -> Any:
@@ -65,11 +49,11 @@ def rank_upstream_configurations(
     The ranking therefore uses the intersection of task IDs with a finite
     primary metric for every eligible configuration.
     """
-    from ragbench.reporting.phase_report import CATALOG, PHASE_SPEC
+    from ragbench.reporting.phase_report import CATALOG
 
     path = _primary_metric_path(phase)
-    metric_key = str(PHASE_SPEC[phase]["primary"])
-    direction = str(CATALOG[metric_key]["dir"] or "max")
+    metric_key = primary_metric_key(phase)
+    direction = str((CATALOG.get(metric_key) or {}).get("dir") or "max")
     values: dict[str, dict[str, float]] = defaultdict(dict)
     for record in records:
         if record.get("status", "completed") != "completed":
@@ -78,7 +62,9 @@ def rank_upstream_configurations(
         task_id = str(record.get("example_id") or record.get("task_id") or "")
         if not config_id or not task_id:
             continue
-        raw = _nested_value(record.get("metrics") or {}, path)
+        raw = extract_metric(record, phase)
+        if raw is None:
+            raw = _nested_value(record.get("metrics") or {}, path)
         if isinstance(raw, bool) or not isinstance(raw, (int, float)):
             continue
         number = float(raw)

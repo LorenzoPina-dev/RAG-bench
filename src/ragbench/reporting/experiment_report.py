@@ -7,13 +7,9 @@ from typing import Any, Mapping
 import pandas as pd
 import yaml
 from ragbench.reporting.phase_report import PHASE_SPEC, genera_relazione_fase
+from ragbench.evaluation.metric_contract import STAGED_TO_LEGACY_SECTION
 
-SECTION_ALIASES = {
-    "chunking": "chunking_metrics", "embedding": "embedding_metrics",
-    "query_processing": "query_processing_metrics", "reranking": "reranking_metrics",
-    "generation": "generation_metrics", "evidence": "evidence_diagnostics",
-    "timings": "performance",
-}
+SECTION_ALIASES = dict(STAGED_TO_LEGACY_SECTION)
 
 def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
     result: dict[str, Any] = {}

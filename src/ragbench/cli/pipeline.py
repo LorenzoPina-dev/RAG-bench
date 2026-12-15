@@ -63,6 +63,15 @@ def cmd_dashboard(args) -> int:
     return 0
 
 
+def cmd_dashboard_pipeline(args) -> int:
+    from ragbench.experiments.dashboard_pipeline import create_app
+
+    app = create_app(args.results_dir)
+    print(f"Dashboard pipeline: http://127.0.0.1:{args.port}")
+    app.run(debug=False, port=args.port)
+    return 0
+
+
 def cmd_phase_report(args) -> int:
     from ragbench.reporting.experiment_report import generate_experiment_phase_report
 

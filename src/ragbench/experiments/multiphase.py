@@ -1,4 +1,4 @@
-"""Branching multi-phase execution driven by measured upstream rankings.
+﻿"""Branching multi-phase execution driven by measured upstream rankings.
 
 Each selected upstream configuration gets an isolated ExperimentStore branch.
 Artifacts from completed upstream phases are copied by content and retain their
@@ -17,8 +17,8 @@ from ragbench.storage.manager import ExperimentStore
 from ragbench.utils.hashing import stable_hash
 
 from .runner import (
-    _prepare_chunk_input,
-    _prepare_stage_inputs,
+    prepare_chunk_input,
+    prepare_stage_inputs,
     run_benchmark_phase,
 )
 from .upstream_selection import SelectionPolicy, select_upstream_configurations
@@ -147,10 +147,10 @@ def run_benchmark_candidates(
         phase = requested[index]
         chunk_input = None
         if phase != "chunking":
-            chunk_input = _prepare_chunk_input(
+            chunk_input = prepare_chunk_input(
                 store, samples, subset, chunk_configuration_id
             )
-        stage_input = _prepare_stage_inputs(
+        stage_input = prepare_stage_inputs(
             store, phase, samples, benchmark, subset, chunk_input, upstream_ids
         )
         phase_output = run_benchmark_phase(
@@ -250,3 +250,4 @@ def run_benchmark_candidates(
 
 
 __all__ = ["run_benchmark_candidates"]
+

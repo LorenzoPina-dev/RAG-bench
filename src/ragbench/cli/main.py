@@ -10,7 +10,7 @@ from .analyze import cmd_chunking_study, cmd_study
 from .evaluate import cmd_audit, cmd_datasets
 from .report import cmd_compare, cmd_final_report, cmd_list_runs, cmd_report
 from .run import cmd_run
-from .pipeline import cmd_dashboard, cmd_phase_report, cmd_run_pipeline
+from .pipeline import cmd_dashboard, cmd_dashboard_pipeline, cmd_phase_report, cmd_run_pipeline
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -206,6 +206,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_dashboard.add_argument("--results-dir", default="results/experiments")
     p_dashboard.add_argument("--port", type=int, default=8050)
     p_dashboard.set_defaults(func=cmd_dashboard)
+
+    p_dash_pipe = sub.add_parser(
+        "dashboard-pipeline",
+        help="Ispeziona i log JSON della pipeline (chunking/embedding/retrieval/rerank/generation).",
+    )
+    p_dash_pipe.add_argument("--results-dir", default="results")
+    p_dash_pipe.add_argument("--port", type=int, default=8051)
+    p_dash_pipe.set_defaults(func=cmd_dashboard_pipeline)
 
     p_phase_report = sub.add_parser(
         "phase-report", help="Genera il report scientifico di una fase staged."

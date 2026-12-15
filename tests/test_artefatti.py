@@ -2,7 +2,7 @@
 
 from llama_index.core.schema import NodeWithScore, TextNode
 
-from ragbench.storage.artifacts import VERSIONI, Artefatti, chiave, firma_corpus
+from ragbench.storage.artifacts import VERSIONI, Artefatti, StageArtifactAdapter, chiave, firma_corpus
 from ragbench.pipeline.types import ConfigEsperimento
 from ragbench.pipeline.executor import PipelineRAG
 
@@ -136,6 +136,7 @@ def _pipeline(tmp_path, cfg, retriever, synthesizer):
     }
     pipeline._chiavi = chiavi
     pipeline._artefatti = store
+    pipeline._artifact_adapter = StageArtifactAdapter(store)
     pipeline._righe = {
         livello: store.carica(livello, valore)
         for livello, valore in chiavi.items()

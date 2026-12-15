@@ -1,8 +1,9 @@
-"""User-facing stage and benchmark execution using the canonical library."""
+﻿"""User-facing stage and benchmark execution using the canonical library."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 import ragbench.config as runtime
@@ -17,6 +18,47 @@ from ragbench.experiments.scheduler import ordered_phases, select_chunk_records
 from ragbench.pipeline.types import ConfigEsperimento
 from ragbench.storage.manager import ExperimentStore, make_result_record
 from ragbench.utils.hashing import stable_hash
+
+
+def _resolve_phase_plan(
+    *,
+    benchmark_config: BenchmarkConfig,
+    phase: str,
+    subset: str,
+    configuration_ids: Sequence[str] | None,
+    retrieval_mode: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[ConfigEsperimento]]:
+    """Resolve runnable phase configurations (pure selection/validation)."""
+    if subset not in benchmark_config.settings.subsets:
+        raise ValueError(f"Unsupported subset {subset!r}.")
+    all_rows = generate_phase_configs(benchmark_config, phase)
+    rows = all_rows
+    selected = set(configuration_ids or [])
+    if selected:
+        by_id = {row["configuration_id"]: row for row in rows}
+        unknown = selected - set(by_id)
+        if unknown:
+            raise ValueError(f"Unknown {phase} configuration IDs: {sorted(unknown)}")
+        invalid = [
+            f"{config_id}: {by_id[config_id]['reason']}"
+            for config_id in sorted(selected)
+            if not by_id[config_id]["runnable"]
+        ]
+        if invalid:
+            raise ValueError(f"Selected {phase} configurations are not runnable: {invalid}")
+    rows = [
+        row
+        for row in rows
+        if row["runnable"] and (not selected or row["configuration_id"] in selected)
+    ]
+    profile = profilo_subset(subset)
+    configs = [
+        _stage_config(row, profile=profile, retrieval_mode=retrieval_mode)
+        for row in rows
+    ]
+    if not configs:
+        raise ValueError(f"No runnable configurations selected for {phase}.")
+    return all_rows, rows, configs
 
 
 def _stage_config(
@@ -473,6 +515,17 @@ def _write_stage(
     return artifact_id
 
 
+@contextmanager
+def _runtime_dataset_context(*, subset: str, split: str):
+    old_subset, old_split = runtime.RAGBENCH_CONFIG, runtime.RAGBENCH_SPLIT
+    runtime.RAGBENCH_CONFIG = subset
+    runtime.RAGBENCH_SPLIT = split
+    try:
+        yield
+    finally:
+        runtime.RAGBENCH_CONFIG, runtime.RAGBENCH_SPLIT = old_subset, old_split
+
+
 def run_benchmark_phase(
     phase: str,
     samples: Sequence[Any],
@@ -492,41 +545,14 @@ def run_benchmark_phase(
 ) -> dict[str, Any]:
     """Run one configured phase and persist its results as Parquet artifacts."""
     benchmark_config = benchmark_config or load_benchmark_config()
-    if subset not in benchmark_config.settings.subsets:
-        raise ValueError(f"Unsupported subset {subset!r}.")
-    all_rows = generate_phase_configs(benchmark_config, phase)
-    rows = all_rows
-    selected = set(configuration_ids or [])
-    if selected:
-        by_id = {row["configuration_id"]: row for row in rows}
-        unknown = selected - set(by_id)
-        if unknown:
-            raise ValueError(f"Unknown {phase} configuration IDs: {sorted(unknown)}")
-        invalid = [
-            f"{config_id}: {by_id[config_id]['reason']}"
-            for config_id in sorted(selected)
-            if not by_id[config_id]["runnable"]
-        ]
-        if invalid:
-            raise ValueError(
-                f"Selected {phase} configurations are not runnable: {invalid}"
-            )
-    rows = [
-        row
-        for row in rows
-        if row["runnable"] and (not selected or row["configuration_id"] in selected)
-    ]
+    all_rows, rows, configs = _resolve_phase_plan(
+        benchmark_config=benchmark_config,
+        phase=phase,
+        subset=subset,
+        configuration_ids=configuration_ids,
+        retrieval_mode=runtime.RETRIEVAL_MODE,
+    )
     profile = profilo_subset(subset)
-    configs = [
-        _stage_config(
-            row,
-            profile=profile,
-            retrieval_mode=runtime.RETRIEVAL_MODE,
-        )
-        for row in rows
-    ]
-    if not configs:
-        raise ValueError(f"No runnable configurations selected for {phase}.")
     selected_chunk_id = None
     selected_chunks = None
     selected_chunker = None
@@ -647,11 +673,8 @@ def run_benchmark_phase(
             return
         chunks.extend(_chunk_record(node, cfg.nome) for node in index.nodes)
 
-    old_subset, old_split = runtime.RAGBENCH_CONFIG, runtime.RAGBENCH_SPLIT
-    runtime.RAGBENCH_CONFIG = subset
     phase_split = split or benchmark_config.settings.split_roles["comparison"]
-    runtime.RAGBENCH_SPLIT = phase_split
-    try:
+    with _runtime_dataset_context(subset=subset, split=phase_split):
         from ragbench.experiments import esegui_esperimento
 
         results = esegui_esperimento(
@@ -665,8 +688,6 @@ def run_benchmark_phase(
             index_factory=index_factory,
             stage_inputs=stage_inputs,
         )
-    finally:
-        runtime.RAGBENCH_CONFIG, runtime.RAGBENCH_SPLIT = old_subset, old_split
     excluded_configurations = []
     if phase == "chunking":
         eligible_ids = set()
@@ -762,7 +783,7 @@ def run_benchmark_phase(
     }
 
 
-def _prepare_chunk_input(
+def prepare_chunk_input(
     store: ExperimentStore,
     samples: Sequence[Any],
     subset: str,
@@ -862,7 +883,7 @@ def _default_upstream_configuration_id(
     return candidates[0]["configuration_id"]
 
 
-def _prepare_stage_inputs(
+def prepare_stage_inputs(
     store: ExperimentStore,
     phase: str,
     samples: Sequence[Any],
@@ -1061,6 +1082,9 @@ def _prepare_stage_inputs(
     }
 
 
+_prepare_chunk_input = prepare_chunk_input
+_prepare_stage_inputs = prepare_stage_inputs
+
 def run_benchmark(
     *,
     subset: str = "techqa",
@@ -1147,10 +1171,10 @@ def run_benchmark(
     try:
         for phase in requested:
             if phase != "chunking" and chunk_input is None:
-                chunk_input = _prepare_chunk_input(
+                chunk_input = prepare_chunk_input(
                     store, samples, subset, chunking_configuration_id
                 )
-            stage_input = _prepare_stage_inputs(
+            stage_input = prepare_stage_inputs(
                 store,
                 phase,
                 samples,
@@ -1188,7 +1212,7 @@ def run_benchmark(
                 ]
                 outputs[phase]["upstream_artifact_ids"] = stage_input["artifact_ids"]
             if phase == "chunking":
-                chunk_input = _prepare_chunk_input(
+                chunk_input = prepare_chunk_input(
                     store, samples, subset, chunking_configuration_id
                 )
                 if chunk_input:
@@ -1208,3 +1232,5 @@ def run_benchmark(
         "preflight": preflight(benchmark),
         "phases": outputs,
     }
+
+

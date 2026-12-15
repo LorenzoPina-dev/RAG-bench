@@ -1,4 +1,4 @@
-"""Per-task RAG execution: query processing, retrieval, reranking and generation."""
+﻿"""Per-task RAG execution: query processing, retrieval, reranking and generation."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from llama_index.core.vector_stores import ExactMatchFilter, MetadataFilters
 from llama_index.retrievers.bm25 import BM25Retriever
 
 import ragbench.config as config
-from ragbench.storage.artifacts import Artefatti, chiave, firma_corpus
-from ragbench.storage.cache import BM25Cache
+from ragbench.storage.artifacts import Artefatti, StageArtifactAdapter, chiave, firma_corpus
+from ragbench.pipeline.retrieval_runtime import RetrievalRuntime
 from ragbench.framework import (
     IndiceRAG,
     Settings,
@@ -62,8 +62,6 @@ class PipelineRAG:
             self._stage_inputs[index] = dict(values)
         self.dataset_config = dataset_config or config.RAGBENCH_CONFIG
         self.esperimento = esperimento
-        self._bm25 = BM25Cache()
-        self._retrievers: Dict[Any, Any] = {}
         self._nodi_per_domanda: Dict[int, List[Any]] = {}
         for node in self.indice.nodes:
             qid = int(node.metadata.get("question_id", -1))
@@ -88,10 +86,21 @@ class PipelineRAG:
         self._alignments: Dict[int, Any] = dict(
             getattr(indice, "alignments", None) or {}
         )
-        self._indici_temporanei: Dict[int, Any] = {}
         self._engine = getattr(indice, "alignment_engine", None) or (
             GroundTruthAlignmentEngine(self.samples) if self.samples else None
         )
+
+        self._retrieval_runtime = RetrievalRuntime(
+            self.indice,
+            self.cfg,
+            nodes_by_question=self._nodi_per_domanda,
+            task_ids=self._task_ids,
+            alignments=self._alignments,
+            alignment_engine=self._engine,
+        )
+        # Backward-compat aliases (internal state owned by runtime).
+        self._retrievers = self._retrieval_runtime._retrievers
+        self._indici_temporanei = self._retrieval_runtime._temp_indices
         self.postprocessors = costruisci_postprocessors(
             cfg.reranker,
             top_n=cfg.rerank_top_n,
@@ -113,9 +122,10 @@ class PipelineRAG:
             )
 
         self._artefatti = Artefatti(scrivi=scrivi_artefatti)
+        self._artifact_adapter = StageArtifactAdapter(self._artefatti)
         self._chiavi = self._chiavi_livelli()
         self._righe = {
-            livello: self._artefatti.carica(livello, chiave)
+            livello: self._artifact_adapter.load_rows(livello, chiave)
             for livello, chiave in self._chiavi.items()
         }
 
@@ -193,7 +203,7 @@ class PipelineRAG:
             "prompting_kwargs": self.cfg.prompting_kwargs,
         }
         for livello, valore in result.items():
-            self._artefatti.scrivi_meta(livello, valore, **info)
+            self._artifact_adapter.write_meta(livello, valore, **info)
         return result
 
     def _riga(self, livello: str, sample_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -203,8 +213,27 @@ class PipelineRAG:
         righe = getattr(self, "_righe", None) or {}
         return (righe.get(livello) or {}).get(sample_id)
 
+    def _cached_rows(self, level: str, sample_id: Optional[str], field: str) -> Optional[List[Any]]:
+        """Decode a cached row field into nodes.
+
+        Returns None when there is no row for the sample.
+        Returns [] when the field is present but empty.
+        Returns None when any referenced chunk cannot be resolved.
+        """
+        row = self._riga(level, sample_id)
+        if row is None:
+            return None
+        return self._nodi_da_righe(row.get(field) or [])
+
+    def _adapter(self) -> StageArtifactAdapter:
+        adapter = getattr(self, "_artifact_adapter", None)
+        if adapter is None:
+            adapter = StageArtifactAdapter(self._artefatti)
+            self._artifact_adapter = adapter
+        return adapter
+
     def _salva(self, livello: str, riga: Dict[str, Any]) -> None:
-        self._artefatti.aggiungi(livello, self._chiavi[livello], riga)
+        self._adapter().append(livello, self._chiavi[livello], riga)
 
     def _registra(
         self,
@@ -217,176 +246,69 @@ class PipelineRAG:
         righe = getattr(self, "_righe", None)
         if not sample_id or righe is None:
             return
-        riga = {
-            "sample_id": getattr(self, "_sample_ids", {}).get(question_id, sample_id),
-            "task_id": getattr(self, "_task_ids", {}).get(question_id) or sample_id,
-            "question_id": question_id,
-            **contenuto,
-        }
+        riga = self._adapter().make_row(
+            sample_id=getattr(self, "_sample_ids", {}).get(question_id, sample_id),
+            task_id=getattr(self, "_task_ids", {}).get(question_id) or sample_id,
+            question_id=question_id,
+            content=contenuto,
+        )
         self._salva(livello, riga)
         righe[livello][sample_id] = riga
 
     @staticmethod
     def _righe_da_nodi(nodi: List[Any]) -> List[Dict[str, Any]]:
         """Forma serializzabile di un elenco di ``NodeWithScore``."""
-        righe: List[Dict[str, Any]] = []
-        for nodo in nodi:
-            node = getattr(nodo, "node", nodo)
-            metadata = getattr(node, "metadata", None) or {}
-            chunk_id = str(metadata.get("chunk_id") or getattr(node, "node_id", ""))
-            righe.append({"chunk_id": chunk_id, "score": getattr(nodo, "score", None)})
-        return righe
+        return StageArtifactAdapter.nodes_to_rows(nodi)
 
     def _nodi_da_righe(self, righe: List[Dict[str, Any]]) -> Optional[List[Any]]:
-        """Ricostruisce i nodi salvati; None se un chunk non esiste più."""
-        if not righe:
-            return []
-        nodi = []
-        for voce in righe:
-            nodo = self._nodi_per_chunk.get(str(voce.get("chunk_id")))
-            if nodo is None:
-                return None
-            nodi.append(NodeWithScore(node=nodo, score=voce.get("score")))
-        return nodi
+        """Ricostruisce i nodi salvati; None se un chunk non esiste piu."""
+        return StageArtifactAdapter.rows_to_nodes(righe, self._nodi_per_chunk)
 
     def _nodi_da_stage_records(self, records: List[Dict[str, Any]]) -> List[Any]:
         """Resolve persisted chunk IDs against the current saved-chunk index."""
-        nodes = []
-        for record in records:
-            chunk_id = str(record.get("chunk_id") or "")
-            node = self._nodi_per_chunk.get(chunk_id)
-            if node is None:
-                raise ValueError(
-                    f"Stage artifact references unknown chunk_id {chunk_id!r}."
-                )
-            nodes.append(NodeWithScore(node=node, score=record.get("score")))
-        return nodes
+        return StageArtifactAdapter.rows_to_nodes_required(records, self._nodi_per_chunk)
 
     # ---------- retrieval ----------
 
+    def _get_retrieval_runtime(self) -> RetrievalRuntime:
+        rt = getattr(self, "_retrieval_runtime", None)
+        if rt is None:
+            rt = RetrievalRuntime(
+                getattr(self, "indice", None),
+                getattr(self, "cfg", None),
+                nodes_by_question=getattr(self, "_nodi_per_domanda", {}),
+                task_ids=getattr(self, "_task_ids", {}),
+                alignments=getattr(self, "_alignments", {}),
+                alignment_engine=getattr(self, "_engine", None),
+            )
+            self._retrieval_runtime = rt
+            self._retrievers = rt._retrievers
+            self._indici_temporanei = rt._temp_indices
+        return rt
+
     def _filtri(self, question_id: int):
-        return MetadataFilters(
-            filters=[ExactMatchFilter(key="question_id", value=question_id)]
-        )
+        return self._get_retrieval_runtime().filters(question_id)
 
     def _nodi_domanda(self, question_id: int) -> List[Any]:
-        return self._nodi_per_domanda.get(question_id, [])
+        return self._get_retrieval_runtime().nodes_for_question(question_id)
 
     def _verifica_isolamento_task(self, nodes: List[Any], question_id: int) -> None:
-        """Fail closed if any candidate/result belongs to another task."""
-        expected_task = getattr(self, "_task_ids", {}).get(question_id)
-        for node_with_score in nodes:
-            node = getattr(node_with_score, "node", node_with_score)
-            metadata = getattr(node, "metadata", {}) or {}
-            actual_question = metadata.get("question_id")
-            if actual_question is None or int(actual_question) != question_id:
-                raise RuntimeError(
-                    "Retrieval contamination: candidate has question_id="
-                    f"{actual_question}, expected={question_id}"
-                )
-            actual_task = metadata.get("task_id")
-            if expected_task and str(actual_task or "") != expected_task:
-                raise RuntimeError(
-                    "Retrieval contamination: candidate task_id does not match "
-                    f"the active task ({expected_task}); got {actual_task!r}."
-                )
+        self._get_retrieval_runtime().verify_task_isolation(nodes, question_id)
 
     def _retriever_per_domanda(self, question_id: int):
-        chiave = (
-            self.cfg.retrieval,
-            question_id,
-            self.cfg.pool_size,
-            self.cfg.hybrid_fusion,
-            self.cfg.dense_weight,
-            self.cfg.weighted_fusion_method,
-        )
-        if chiave in self._retrievers:
-            return self._retrievers[chiave]
-
-        retriever = costruisci_retriever(
-            self.indice,
-            strategy=self.cfg.retrieval,
-            top_k=self.cfg.pool_size,
-            sparse_top_k=self.cfg.sparse_top_k or self.cfg.pool_size,
-            filters=self._filtri(question_id),
-            fusion=self.cfg.hybrid_fusion,
-            dense_weight=self.cfg.dense_weight,
-            weighted_fusion_method=self.cfg.weighted_fusion_method,
-        )
-        self._retrievers[chiave] = retriever
-        return retriever
+        return self._get_retrieval_runtime().retriever_for_question_controlled(question_id)
 
     def _retriever_per_question(self, question_id: int):
-        """Indice temporaneo con solo i nodi della domanda.
-
-        La collezione viene creata, interrogata e cancellata per ogni domanda:
-        nessun punto di altre domande esiste nel corpus al momento della query.
-        """
-        from ragbench.framework import costruisci_indice_da_nodi
-
-        nodi = self._nodi_domanda(question_id)
-        if not nodi:
-            raise ValueError(f"Nessun nodo per la domanda {question_id}")
-        indice = costruisci_indice_da_nodi(
-            nodi,
-            alignment_engine=self._engine,
-            alignments={question_id: self._alignments.get(question_id)},
-            vector_similarity=self.cfg.retrieval_similarity,
-        )
-        self._indici_temporanei[question_id] = indice
-        return costruisci_retriever(
-            indice,
-            strategy=self.cfg.retrieval,
-            top_k=self.cfg.pool_size,
-            sparse_top_k=self.cfg.sparse_top_k or self.cfg.pool_size,
-            filters=None,
-            fusion=self.cfg.hybrid_fusion,
-            dense_weight=self.cfg.dense_weight,
-            weighted_fusion_method=self.cfg.weighted_fusion_method,
-        )
+        return self._get_retrieval_runtime().retriever_for_question_isolated(question_id)
 
     def _chiudi_indice_temporaneo(self, question_id: int) -> None:
-        indice = self._indici_temporanei.pop(question_id, None)
-        if indice is not None:
-            indice.chiudi()
+        self._get_retrieval_runtime().close_temp_index(question_id)
 
     def _retriever_globale(self):
-        chiave = (
-            "global",
-            self.cfg.retrieval,
-            self.cfg.pool_size,
-            self.cfg.hybrid_fusion,
-            self.cfg.dense_weight,
-            self.cfg.weighted_fusion_method,
-        )
-        if chiave in self._retrievers:
-            return self._retrievers[chiave]
-
-        retriever = costruisci_retriever(
-            self.indice,
-            strategy=self.cfg.retrieval,
-            top_k=self.cfg.pool_size,
-            sparse_top_k=self.cfg.sparse_top_k or self.cfg.pool_size,
-            filters=None,
-            fusion=self.cfg.hybrid_fusion,
-            dense_weight=self.cfg.dense_weight,
-            weighted_fusion_method=self.cfg.weighted_fusion_method,
-        )
-        self._retrievers[chiave] = retriever
-        return retriever
+        return self._get_retrieval_runtime().global_retriever()
 
     def _retriever(self, question_id: Optional[int]):
-        if question_id is None:
-            return self._retriever_globale()
-        if self.cfg.retrieval_mode == "controlled":
-            return self._retriever_per_domanda(question_id)
-        if self.cfg.retrieval_mode == "per_question":
-            return self._retriever_per_question(question_id)
-        if self.cfg.retrieval_mode == "global":
-            return self._retriever_globale()
-        raise ValueError(f"retrieval_mode sconosciuto: {self.cfg.retrieval_mode}")
-
-    # ---------- alignment ----------
+        return self._get_retrieval_runtime().retriever_for(question_id)
 
     def alignment_for(self, question_id: int):
         if self._engine is None:
@@ -414,7 +336,7 @@ class PipelineRAG:
         reranking_cache_hit = False
         generation_cache_hit: Optional[bool] = None
 
-        # Livello generazione: risposta già calcolata per questa configurazione.
+        # Livello generazione: risposta giÃ  calcolata per questa configurazione.
         riga_gen = self._riga("generazione", sid)
         if riga_gen is not None and not stage_input:
             nodi = self._nodi_da_righe(riga_gen.get("selected") or [])
@@ -425,11 +347,7 @@ class PipelineRAG:
                 ):
                     self._verifica_isolamento_task(nodi, qid)
                 riga_retr_cached = self._riga("retrieval", sid)
-                candidati_cached = (
-                    self._nodi_da_righe(riga_retr_cached.get("candidates") or [])
-                    if riga_retr_cached is not None
-                    else None
-                )
+                candidati_cached = self._cached_rows("retrieval", sid, "candidates")
                 candidate_ids_cached = (
                     [
                         str(
@@ -507,7 +425,7 @@ class PipelineRAG:
                     generation_cache_hit=generation_cache_hit,
                 )
 
-        # Livello retrieval: pool di candidati già calcolato per la stessa query.
+        # Livello retrieval: pool di candidati giÃ  calcolato per la stessa query.
         riga_retr = self._riga("retrieval", sid)
         candidati = None
         transformed_query = str(stage_query or question)
@@ -520,7 +438,7 @@ class PipelineRAG:
             retrieval_cache_hit = True
             riuso = True
         elif riga_retr is not None and not stage_input:
-            candidati = self._nodi_da_righe(riga_retr.get("candidates") or [])
+            candidati = self._cached_rows("retrieval", sid, "candidates")
             if candidati is not None:
                 transformed_query = riga_retr.get("query_str") or question
                 subquestions = riga_retr.get("subquestions")
@@ -581,7 +499,7 @@ class PipelineRAG:
             },
         )
 
-        # Livello reranking: selezione già calcolata per questo pool/reranker.
+        # Livello reranking: selezione giÃ  calcolata per questo pool/reranker.
         riga_rer = self._riga("reranking", sid)
         if "selected_ids" in stage_input:
             selezionati = self._nodi_da_stage_records(stage_input["selected_ids"])
@@ -740,3 +658,5 @@ def _retrieve_rrf(
         }
         return output, per_subquery_ids
     return output
+
+
