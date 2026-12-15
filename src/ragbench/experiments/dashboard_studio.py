@@ -3061,6 +3061,58 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         )
 
     @app.callback(
+        Output("studio-preview-dataset", "children"),
+        Output("studio-preview-split", "children"),
+        Output("studio-preview-phases", "children"),
+        Output("studio-preview-configs", "children"),
+        Output("studio-preview-samples", "children"),
+        Input("dataset", "value"),
+        Input("split-role", "value"),
+        Input("samples", "value"),
+        Input("phases", "value"),
+        *[Input(f"config-ids-{phase}", "value") for phase in configurable_phases],
+        Input("config-ids-embedding", "value"),
+    )
+    def refresh_studio_preview(dataset, split_role, samples, phases, *selected_values):
+        selected_by_phase = dict(zip(configurable_phases, selected_values[:-1]))
+        embedding_ids = selected_values[-1] or [embed_rows[0]["configuration_id"]]
+        active_phases = set(phases or [])
+        phase_names = [
+            phase_labels.get(phase, phase.replace("_", " ").title())
+            for phase in PHASES if phase in active_phases
+        ]
+        configuration_count = 0
+        for phase in configurable_phases:
+            if phase not in active_phases:
+                continue
+            selected = selected_by_phase.get(phase) or []
+            if selected:
+                configuration_count += len(selected)
+            else:
+                configuration_count += sum(
+                    bool(row.get("runnable"))
+                    for row in configuration_rows[phase]
+                )
+        selected_retrieval_ids = selected_by_phase.get("retrieval") or []
+        retrieval_candidates = [
+            row for row in configuration_rows["retrieval"]
+            if not selected_retrieval_ids or row["configuration_id"] in set(selected_retrieval_ids)
+        ]
+        embedding_required = any(
+            row.get("strategy") in {"dense", "hybrid"}
+            for row in retrieval_candidates
+        )
+        if embedding_required and "embedding" not in active_phases:
+            configuration_count += len(embedding_ids)
+        return (
+            str(dataset or config.settings.dataset_id),
+            str(split_role or "comparison").title(),
+            ", ".join(phase_names) if phase_names else "Nessuna fase selezionata",
+            str(configuration_count),
+            "Tutti" if samples in (None, 0) else str(max(0, int(samples))),
+        )
+
+    @app.callback(
         Output("config-selection-summary", "children"),
         Input("phases", "value"),
         *[Input(f"config-ids-{phase}", "value") for phase in configurable_phases],
