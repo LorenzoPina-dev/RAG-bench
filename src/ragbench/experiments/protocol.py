@@ -160,6 +160,21 @@ def freeze_experiment_selection(
         validation_run_ids=sorted(contributing_run_ids),
     )
     snapshot["configuration_provenance"] = configuration_provenance
+    snapshot["schema_version"] = 2
+    selection_identity = {
+        key: value
+        for key, value in snapshot.items()
+        if key not in {"selection_id", "frozen_at"}
+    }
+    canonical = json.dumps(
+        selection_identity,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    snapshot["selection_id"] = (
+        "selection-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    )
     store.metadata["validation_selection"] = snapshot
     store._save_metadata()
     return deepcopy(snapshot)
@@ -185,9 +200,51 @@ def load_validation_selection(
         or metadata.get("split_role") != "comparison"
         or not isinstance(snapshot, dict)
         or snapshot.get("status") != "frozen"
+        or snapshot.get("schema_version") != 2
         or snapshot.get("experiment_id") != validation_experiment_id
     ):
         raise ValueError("The referenced validation experiment has no valid frozen selection.")
+
+    selected = snapshot.get("selected_configurations")
+    provenance = snapshot.get("configuration_provenance")
+    if not isinstance(selected, Mapping) or not selected or not isinstance(provenance, Mapping):
+        raise ValueError("The frozen selection is missing configuration artifact provenance.")
+    for phase, configuration_ids in selected.items():
+        phase_provenance = provenance.get(phase)
+        if not isinstance(phase_provenance, Mapping):
+            raise ValueError(f"The frozen selection has no provenance for phase {phase!r}.")
+        for configuration_id in configuration_ids:
+            sources = phase_provenance.get(configuration_id)
+            if not isinstance(sources, list) or not sources:
+                raise ValueError(
+                    f"The frozen selection has no source artifact for {phase}/{configuration_id}."
+                )
+            if any(
+                not isinstance(source, Mapping)
+                or not source.get("experiment_id")
+                or not source.get("metrics_artifact_id")
+                for source in sources
+            ):
+                raise ValueError(
+                    f"The frozen selection contains incomplete artifact provenance for {phase}/{configuration_id}."
+                )
+
+    identity = {
+        key: value
+        for key, value in snapshot.items()
+        if key not in {"selection_id", "frozen_at"}
+    }
+    canonical = json.dumps(
+        identity,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    expected_selection_id = (
+        "selection-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+    )
+    if snapshot.get("selection_id") != expected_selection_id:
+        raise ValueError("The frozen selection ID does not match its stored artifact provenance.")
     return deepcopy(snapshot)
 
 
