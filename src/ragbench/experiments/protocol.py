@@ -118,7 +118,7 @@ def freeze_experiment_selection(
         family[branch_id] = branch_store
         pending.extend(branch_metadata.get("branch_experiments") or [])
 
-    configuration_provenance: dict[str, dict[str, dict[str, str]]] = {}
+    configuration_provenance: dict[str, dict[str, list[dict[str, str]]]] = {}
     contributing_run_ids = set(map(str, validation_run_ids or [validation_experiment_id]))
     for phase, configuration_ids in selected.items():
         provenance: dict[str, dict[str, str]] = {}
@@ -134,10 +134,10 @@ def freeze_experiment_selection(
             }
             for configuration_id in configuration_ids:
                 if configuration_id in available:
-                    provenance[configuration_id] = {
+                    provenance.setdefault(configuration_id, []).append({
                         "experiment_id": source_id,
                         "metrics_artifact_id": str(stage.get("artifact_id") or ""),
-                    }
+                    })
                     contributing_run_ids.add(source_id)
         missing = set(configuration_ids) - set(provenance)
         if missing:
