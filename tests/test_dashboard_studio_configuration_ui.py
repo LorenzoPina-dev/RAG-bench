@@ -83,7 +83,7 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
     assert {"recall_ci", "ndcg_ci"}.issubset(retrieval_columns)
 
     paired_columns = {column["id"] for column in components["chunking-paired-comparison-table"].columns}
-    assert {"candidate_configuration_id", "reference_configuration_id", "delta_macro_ci", "multiple_comparison_adjustment"}.issubset(paired_columns)
+    assert {"candidate_configuration_id", "reference_configuration_id", "delta_macro_ci", "multiple_comparison_adjustment", "paired_query_count_by_dataset"}.issubset(paired_columns)
 
     panel_columns = {column["id"] for column in components["chunking-panel-score-table"].columns}
     assert {"dense_ci", "bm25_ci", "hybrid_ci", "macro_ci", "common_query_count"}.issubset(panel_columns)
