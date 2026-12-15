@@ -1528,6 +1528,33 @@ def run_benchmark(
         )
     if split_role not in benchmark.settings.split_roles:
         raise ValueError(f"Unknown split role {split_role!r}.")
+    from .protocol import assert_split_role_allowed
+
+    store_metadata_path = Path(output_root or benchmark.settings.output_dir) / str(
+        experiment_id or ""
+    ) / "metadata.json"
+    frozen_selection = None
+    if experiment_id and store_metadata_path.is_file():
+        try:
+            frozen_selection = json.loads(store_metadata_path.read_text(encoding="utf-8")).get(
+                "validation_selection"
+            )
+        except (OSError, ValueError, TypeError):
+            frozen_selection = None
+    requested_selection = {
+        phase: list(ids)
+        for phase, ids in (configuration_ids or {}).items()
+        if ids
+    }
+    assert_split_role_allowed(
+        split_role=split_role,
+        split_roles=benchmark.settings.split_roles,
+        selection_snapshot=frozen_selection,
+        selected_configuration_ids=requested_selection,
+        dataset_id=benchmark.settings.dataset_id,
+        dataset_revision=benchmark.settings.revision,
+        seed=benchmark.settings.seed,
+    )
     requested = ordered_phases(tuple(phases or ()), benchmark.default_phases)
     retrieval_rows = [
         row for row in generate_phase_configs(benchmark, "retrieval")
