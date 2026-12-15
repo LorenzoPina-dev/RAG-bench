@@ -464,7 +464,7 @@ def test_fixed_panel_coverage_requires_every_planned_chunker_config_and_baseline
     assert coverage["retrieval"] == set(plan["retrieval"])
     assert coverage["embedding"] == {"embed-fixed"}
 
-    with pytest.raises(ValueError, match="risultati incompleti"):
+    with pytest.raises(ValueError, match="risultati retrieval mancanti"):
         validate_chunking_panel_coverage(
             plan,
             rows[:-1],
