@@ -71,6 +71,7 @@ def run_benchmark_candidates(
     experiment_id: str | None = None,
     resume: bool = False,
     esegui_ragas: bool | None = None,
+    selection_experiment_id: str | None = None,
 ) -> dict[str, Any]:
     """Run phases sequentially, branching on top/best_k/all upstream results.
 
@@ -107,6 +108,36 @@ def run_benchmark_candidates(
     if retrieval_needs_embeddings and "embedding" not in requested:
         requested = ordered_phases(tuple((*requested, "embedding")), benchmark.default_phases)
     output_dir = output_root or benchmark.settings.output_dir
+
+    selection_snapshot = None
+    if split_role == "confirmation":
+        if not selection_experiment_id:
+            raise ValueError(
+                "Confirmation/test requires selection_experiment_id pointing to the completed validation experiment."
+            )
+        from .protocol import assert_split_role_allowed, load_validation_selection
+
+        selection_snapshot = load_validation_selection(output_dir, selection_experiment_id)
+        requested_selection = {
+            phase: list(ids)
+            for phase, ids in (configuration_ids or {}).items()
+            if ids
+        }
+        if set(requested) != set(requested_selection):
+            raise ValueError(
+                "Confirmation/test requires explicit frozen configuration IDs for every requested phase."
+            )
+        assert_split_role_allowed(
+            split_role=split_role,
+            split_roles=benchmark.settings.split_roles,
+            selection_snapshot=selection_snapshot,
+            selected_configuration_ids=requested_selection,
+            dataset_id=benchmark.settings.dataset_id,
+            dataset_revision=benchmark.settings.revision,
+            seed=benchmark.settings.seed,
+        )
+    elif selection_experiment_id:
+        raise ValueError("selection_experiment_id is only valid for confirmation/test runs.")
     split = benchmark.settings.split_roles[split_role]
     allowed_selection_phases = {"chunking", "embedding", "query_processing", "retrieval", "reranking"}
     unknown_selection_phases = set(selection or {}) - allowed_selection_phases
@@ -115,7 +146,11 @@ def run_benchmark_candidates(
             f"Unknown upstream selection phases: {sorted(unknown_selection_phases)}."
         )
     effective_selection = {
-        phase: (selection or {}).get(phase, SelectionPolicy(mode="top"))
+        phase: (
+            SelectionPolicy(mode="all")
+            if split_role == "confirmation"
+            else (selection or {}).get(phase, SelectionPolicy(mode="top"))
+        )
         for phase in sorted(allowed_selection_phases)
     }
     samples = load_samples(
@@ -136,6 +171,14 @@ def run_benchmark_candidates(
         "embedding_model": benchmark.settings.embedding_model,
         "llm": benchmark.settings.llm,
         "mode": benchmark.settings.mode,
+        **(
+            {
+                "validation_experiment_id": selection_experiment_id,
+                "validation_selection_id": selection_snapshot["selection_id"],
+                "validation_selection_primary_metric": selection_snapshot["primary_metric"],
+            }
+            if selection_snapshot else {}
+        ),
         "selection_policy": {
             phase: (dict(policy) if isinstance(policy, Mapping)
                     else {
