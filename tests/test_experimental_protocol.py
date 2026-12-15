@@ -1,6 +1,7 @@
 import pytest
 
 from ragbench.experiments.protocol import (
+    assert_frozen_configuration_ids_available,
     assert_split_role_allowed,
     freeze_experiment_selection,
     freeze_validation_selection,
@@ -204,4 +205,27 @@ def test_freeze_selection_requires_completed_comparison_store(tmp_path):
             "training-exp",
             selected_configurations={"chunking": "chunk-fixed"},
             primary_metric="recall",
+        )
+
+
+
+def test_frozen_configuration_ids_must_remain_runnable_in_current_grid():
+    selected = {
+        "chunking": ["chunk-fixed", "chunk-recursive"],
+        "retrieval": ["retrieval-dense"],
+    }
+    assert_frozen_configuration_ids_available(
+        selected,
+        {
+            "chunking": ["chunk-fixed", "chunk-recursive", "chunk-semantic"],
+            "retrieval": ["retrieval-dense"],
+        },
+    )
+    with pytest.raises(ValueError, match="not runnable in the current grid"):
+        assert_frozen_configuration_ids_available(
+            selected,
+            {
+                "chunking": ["chunk-fixed"],
+                "retrieval": ["retrieval-dense"],
+            },
         )
