@@ -894,12 +894,22 @@ def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dic
                     item[f"delta_{metric}_ci_high"] = ci[1]
             if not same_dataset_revision:
                 item["comparison_note"] = "Dataset/revision differ: delta suppressed."
-            elif any(overlaps.values()):
-                item["comparison_note"] = "Query IDs overlap across splits: delta and CI suppressed."
-            elif any(duplicate_queries.values()):
-                item["comparison_note"] = "Duplicate query IDs within a split: metric CI and delta suppressed."
             else:
-                item["comparison_note"] = "Independent split bootstrap; test minus validation."
+                comparison_issues = []
+                for metric in ("recall", "ndcg"):
+                    if overlaps[metric]:
+                        comparison_issues.append(
+                            f"{metric}: Query IDs overlap across splits; this metric's delta and CI are suppressed."
+                        )
+                    if duplicate_queries[metric]:
+                        comparison_issues.append(
+                            f"{metric}: Duplicate query IDs within a split; this metric's CI and delta are suppressed."
+                        )
+                item["comparison_note"] = (
+                    " ".join(comparison_issues)
+                    if comparison_issues
+                    else "Independent split bootstrap; test minus validation."
+                )
             output.append(item)
     return output
 
