@@ -78,7 +78,39 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
         "config-ids-embedding",
     ):
         assert component_id in components
-    assert {f"nav-{key}" for key in ("overview", "studio", "validation", "test", "explorer", "lineage", "runs", "artifacts", "settings")}.issubset(components)
+    navigation_ids = (
+        "nav-overview",
+        "nav-studio",
+        "nav-runs",
+        "nav-lineage",
+        "nav-validation",
+        "nav-test",
+        "nav-explorer",
+        "nav-artifacts",
+        "nav-settings",
+    )
+    assert set(navigation_ids).issubset(components)
+    assert [components[component_id].children for component_id in navigation_ids] == [
+        "Overview",
+        "Configurazione run",
+        "Avanzamento",
+        "DAG / Lineage",
+        "Validation Lab",
+        "Test Results",
+        "Pipeline Explorer",
+        "Artifacts",
+        "Settings",
+    ]
+    tab_labels = {tab.value: tab.label for tab in tabs.children}
+    assert tab_labels["configuration"] == "Configurazione run"
+    assert tab_labels["progress"] == "Avanzamento"
+    visible_component_text = " ".join(
+        str(getattr(component, "children", ""))
+        for component in _walk_components(app.layout)
+    )
+    assert "Confirmation / test runs" not in visible_component_text
+    assert "Esecuzioni di test" in visible_component_text
+
     retrieval_columns = {column["id"] for column in components["retrieval-interaction-table"].columns}
     assert {"recall_ci", "ndcg_ci"}.issubset(retrieval_columns)
 
