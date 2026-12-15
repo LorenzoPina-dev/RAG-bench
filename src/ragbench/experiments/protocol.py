@@ -121,7 +121,7 @@ def freeze_experiment_selection(
     configuration_provenance: dict[str, dict[str, list[dict[str, str]]]] = {}
     contributing_run_ids = set(map(str, validation_run_ids or [validation_experiment_id]))
     for phase, configuration_ids in selected.items():
-        provenance: dict[str, dict[str, str]] = {}
+        provenance: dict[str, list[dict[str, str]]] = {}
         for source_id, source_store in family.items():
             stage = (source_store.metadata.get("stages") or {}).get(f"{phase}/metrics")
             if not isinstance(stage, Mapping) or stage.get("status") != "completed":
