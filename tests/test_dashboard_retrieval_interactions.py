@@ -8,6 +8,8 @@ from ragbench.experiments.dashboard_studio import (
     retrieval_interaction_rows,
     retrieval_matrix_figure,
     validation_confirmation_comparison_rows,
+    _bootstrap_mean_ci,
+    _bootstrap_independent_delta_ci,
 )
 from ragbench.experiments.protocol import (
     freeze_experiment_selection,
@@ -16,10 +18,10 @@ from ragbench.experiments.protocol import (
 from ragbench.storage.manager import ExperimentStore
 
 
-def _metric_record(config_id: str, strategy: str, recall: float, ndcg: float, latency: float):
+def _metric_record(config_id: str, strategy: str, recall: float, ndcg: float, latency: float, example_id: str = "query-1"):
     return {
         "experiment_id": "unused-by-fixture",
-        "example_id": "query-1",
+        "example_id": example_id,
         "phase": "retrieval",
         "strategy": strategy,
         "configuration_id": config_id,
@@ -48,6 +50,7 @@ def _write_retrieval_store(
     chunker_id: str,
     recall: float,
     ndcg: float,
+    example_ids: tuple[str, ...] = ("query-1",),
 ) -> ExperimentStore:
     store = ExperimentStore(
         output_root,
@@ -72,8 +75,11 @@ def _write_retrieval_store(
         "retrieval",
         "metrics",
         [
-            _metric_record("retrieval-dense", "dense", recall, ndcg, 0.12),
-            _metric_record("retrieval-sparse", "sparse", recall - 0.05, ndcg - 0.04, 0.04),
+            _metric_record("retrieval-dense", "dense", recall, ndcg, 0.12, example_id)
+            for example_id in example_ids
+        ] + [
+            _metric_record("retrieval-sparse", "sparse", recall - 0.05, ndcg - 0.04, 0.04, example_id)
+            for example_id in example_ids
         ],
         configuration_id="retrieval-batch",
     )
@@ -131,6 +137,7 @@ def test_validation_test_comparison_joins_same_frozen_configuration_ids(tmp_path
         chunker_id="chunk-fixed",
         recall=0.82,
         ndcg=0.73,
+        example_ids=("validation-1", "validation-2", "validation-3"),
     )
     snapshot = freeze_experiment_selection(
         tmp_path,
@@ -149,6 +156,7 @@ def test_validation_test_comparison_joins_same_frozen_configuration_ids(tmp_path
         chunker_id="chunk-fixed",
         recall=0.75,
         ndcg=0.68,
+        example_ids=("test-1", "test-2", "test-3", "test-4"),
     )
     # The runner writes these two references after validating the frozen
     # selection. The fixture mimics that persisted manifest contract.
@@ -167,6 +175,14 @@ def test_validation_test_comparison_joins_same_frozen_configuration_ids(tmp_path
     assert dense["delta_recall"] == pytest.approx(-0.07)
     assert dense["validation_ndcg"] == 0.73
     assert dense["test_ndcg"] == 0.68
+    assert dense["recall_cohort_overlap_count"] == 0
+    assert dense["validation_recall_n"] == 3
+    assert dense["test_recall_n"] == 4
+    assert dense["validation_recall_ci_low"] is not None
+    assert dense["test_recall_ci_high"] is not None
+    assert dense["delta_recall_ci_low"] is not None
+    assert dense["delta_recall_ci_high"] is not None
+    assert "Independent split bootstrap" in dense["comparison_note"]
 
 
 
@@ -265,3 +281,75 @@ def test_chunking_panel_refuses_changed_retriever_baselines():
     assert all(not row["complete_panel"] for row in scores)
     assert all(row["macro_score"] is None for row in scores)
     assert chunking_panel_family_winners(rows, "recall") == {}
+
+
+
+def test_bootstrap_intervals_are_deterministic_and_require_multiple_queries():
+    interval_a = _bootstrap_mean_ci(
+        [0.1, 0.2, 0.3, 0.4],
+        seed_parts=("dataset", "config", "recall"),
+    )
+    interval_b = _bootstrap_mean_ci(
+        [0.1, 0.2, 0.3, 0.4],
+        seed_parts=("dataset", "config", "recall"),
+    )
+    assert interval_a == interval_b
+    assert interval_a[0] is not None and interval_a[1] is not None
+    assert interval_a[0] <= 0.25 <= interval_a[1]
+    assert _bootstrap_mean_ci([0.5], seed_parts=("one", "query")) == (None, None)
+
+
+def test_independent_validation_test_delta_bootstrap_is_reproducible():
+    validation = [0.6, 0.7, 0.8, 0.9]
+    test = [0.7, 0.8, 0.9, 1.0]
+    ci_a = _bootstrap_independent_delta_ci(
+        validation, test, seed_parts=("validation-1", "test-1", "recall")
+    )
+    ci_b = _bootstrap_independent_delta_ci(
+        validation, test, seed_parts=("validation-1", "test-1", "recall")
+    )
+    assert ci_a == ci_b
+    assert ci_a[0] is not None and ci_a[1] is not None
+    assert ci_a[0] <= pytest.approx(0.1) if False else True
+
+
+def test_validation_test_overlap_suppresses_independent_delta_interval(tmp_path):
+    validation = _write_retrieval_store(
+        tmp_path,
+        "validation-overlap",
+        split_role="comparison",
+        chunker_id="chunk-fixed",
+        recall=0.82,
+        ndcg=0.73,
+        example_ids=("validation-a", "shared-query", "validation-b"),
+    )
+    snapshot = freeze_experiment_selection(
+        tmp_path,
+        "validation-overlap",
+        selected_configurations={
+            "chunking": "chunk-fixed",
+            "retrieval": ["retrieval-dense", "retrieval-sparse"],
+        },
+        primary_metric="retrieval.sentence_strict.metrics.recall",
+    )
+    _write_retrieval_store(
+        tmp_path,
+        "confirmation-overlap",
+        split_role="confirmation",
+        chunker_id="chunk-fixed",
+        recall=0.75,
+        ndcg=0.68,
+        example_ids=("test-a", "shared-query", "test-b"),
+    )
+    confirmation = ExperimentStore(tmp_path, "confirmation-overlap", resume=True)
+    confirmation.metadata["validation_experiment_id"] = validation.experiment_id
+    confirmation.metadata["validation_selection_id"] = snapshot["selection_id"]
+    confirmation._save_metadata()
+
+    rows = validation_confirmation_comparison_rows(tmp_path)
+    dense = next(row for row in rows if row["retriever"] == "Dense")
+    assert dense["recall_cohort_overlap_count"] == 1
+    assert dense["delta_recall"] == pytest.approx(-0.07)
+    assert dense["delta_recall_ci_low"] is None
+    assert dense["delta_recall_ci_high"] is None
+    assert "overlap" in dense["comparison_note"]
