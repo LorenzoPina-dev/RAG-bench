@@ -744,10 +744,16 @@ def retrieval_interaction_rows(
                 "recall_duplicate_query_count": recall_duplicate_count,
                 "ndcg_n": len(ndcg_values),
                 "ndcg_duplicate_query_count": ndcg_duplicate_count,
-                "recall": mean(recall_values) if recall_values else None,
+                "recall": (
+                    mean(recall_values)
+                    if recall_values and recall_duplicate_count == 0 else None
+                ),
                 "recall_ci_low": recall_ci[0],
                 "recall_ci_high": recall_ci[1],
-                "ndcg": mean(ndcg_values) if ndcg_values else None,
+                "ndcg": (
+                    mean(ndcg_values)
+                    if ndcg_values and ndcg_duplicate_count == 0 else None
+                ),
                 "ndcg_ci_low": ndcg_ci[0],
                 "ndcg_ci_high": ndcg_ci[1],
                 "latency_s": mean(values["latency"]) if values["latency"] else None,
@@ -856,32 +862,42 @@ def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dic
                 "ndcg_duplicate_query_count": duplicate_queries["ndcg"],
                 "independent_split_comparison_valid": same_dataset_revision,
             }
+            valid_delta_metrics = {
+                metric: (
+                    same_dataset_revision
+                    and not overlaps[metric]
+                    and duplicate_queries[metric] == 0
+                    and validation.get(metric) is not None
+                    and row.get(metric) is not None
+                )
+                for metric in ("recall", "ndcg")
+            }
             if same_dataset_revision:
                 for metric in ("recall", "ndcg"):
-                    validation_mean = validation.get(metric)
-                    test_mean = row.get(metric)
-                    if validation_mean is not None and test_mean is not None:
-                        item[f"delta_{metric}"] = test_mean - validation_mean
-                    if not overlaps[metric] and duplicate_queries[metric] == 0:
-                        ci = _bootstrap_independent_delta_ci(
-                            list(validation_queries[metric].values()),
-                            list(test_queries[metric].values()),
-                            seed_parts=(
-                                validation_id,
-                                test_run["experiment_id"],
-                                key,
-                                metric,
-                                "independent-validation-test",
-                            ),
-                        )
-                        item[f"delta_{metric}_ci_low"] = ci[0]
-                        item[f"delta_{metric}_ci_high"] = ci[1]
+                    if not valid_delta_metrics[metric]:
+                        continue
+                    validation_mean = float(validation[metric])
+                    test_mean = float(row[metric])
+                    item[f"delta_{metric}"] = test_mean - validation_mean
+                    ci = _bootstrap_independent_delta_ci(
+                        list(validation_queries[metric].values()),
+                        list(test_queries[metric].values()),
+                        seed_parts=(
+                            validation_id,
+                            test_run["experiment_id"],
+                            key,
+                            metric,
+                            "independent-validation-test",
+                        ),
+                    )
+                    item[f"delta_{metric}_ci_low"] = ci[0]
+                    item[f"delta_{metric}_ci_high"] = ci[1]
             if not same_dataset_revision:
                 item["comparison_note"] = "Dataset/revision differ: delta suppressed."
             elif any(overlaps.values()):
-                item["comparison_note"] = "Query IDs overlap across splits: independent delta CI suppressed."
+                item["comparison_note"] = "Query IDs overlap across splits: delta and CI suppressed."
             elif any(duplicate_queries.values()):
-                item["comparison_note"] = "Duplicate query IDs within a split: delta CI suppressed."
+                item["comparison_note"] = "Duplicate query IDs within a split: metric CI and delta suppressed."
             else:
                 item["comparison_note"] = "Independent split bootstrap; test minus validation."
             output.append(item)
