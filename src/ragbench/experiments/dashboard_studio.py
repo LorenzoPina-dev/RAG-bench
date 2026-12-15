@@ -461,22 +461,25 @@ def retrieval_interaction_rows(
                     )
                 except (OSError, ValueError, KeyError):
                     chunker_strategy = ""
-        grouped: dict[str, dict[str, list[float]]] = {}
+
+        grouped: dict[str, dict[str, Any]] = {}
         for record in retrieval_records:
             if record.get("status", "completed") != "completed":
                 continue
             configuration_id = str(record.get("configuration_id") or "")
-            retriever = str(record.get("strategy") or "").lower()
-            if not configuration_id or not retriever:
+            strategy = str(record.get("strategy") or "").lower()
+            if not configuration_id or not strategy:
                 continue
             target = grouped.setdefault(
                 configuration_id,
-                {"recall": [], "ndcg": [], "latency": []},
+                {"recall": [], "ndcg": [], "latency": [], "query_metrics": []},
             )
-            for metric in ("recall", "ndcg"):
-                value = _retrieval_metric(record, metric)
-                if value is not None:
-                    target[metric].append(value)
+            recall = _retrieval_metric(record, "recall")
+            ndcg = _retrieval_metric(record, "ndcg")
+            if recall is not None:
+                target["recall"].append(recall)
+            if ndcg is not None:
+                target["ndcg"].append(ndcg)
             timings = (record.get("metrics") or {}).get("timings") or {}
             latency = _finite_metric(
                 timings.get("retrieval_s")
@@ -485,6 +488,20 @@ def retrieval_interaction_rows(
             )
             if latency is not None:
                 target["latency"].append(latency)
+            query_id = str(
+                record.get("example_id")
+                or record.get("task_id")
+                or record.get("sample_id")
+                or ""
+            )
+            if query_id:
+                target["query_metrics"].append({
+                    "query_id": query_id,
+                    "recall": recall,
+                    "ndcg": ndcg,
+                    "latency_s": latency,
+                })
+
         by_config = {
             str(record.get("configuration_id") or ""): record
             for record in retrieval_records
@@ -511,10 +528,14 @@ def retrieval_interaction_rows(
                 "recall": mean(values["recall"]) if values["recall"] else None,
                 "ndcg": mean(values["ndcg"]) if values["ndcg"] else None,
                 "latency_s": mean(values["latency"]) if values["latency"] else None,
+                # Kept for paired/common-cohort analysis; stripped from compact
+                # UI table rows to avoid materializing query traces in a grid.
+                "query_metrics": values["query_metrics"],
             })
     return sorted(
         rows,
         key=lambda row: (
+            row.get("dataset") or "",
             row.get("chunker") or "",
             row.get("retriever") or "",
             row.get("chunking_configuration_id") or "",
@@ -606,95 +627,142 @@ def chunking_panel_scores(
     rows: Sequence[Mapping[str, Any]],
     metric: str = "recall",
 ) -> list[dict[str, Any]]:
-    """Score each chunker config using one pinned Dense/BM25/Hybrid baseline.
+    """Compute an equal-weight macro score on a shared query cohort.
 
-    A row receives a score only when exactly one baseline exists for each
-    retriever and the same three retrieval configuration IDs are used across
-    every chunker and dataset. Missing/changed baselines remain unscored.
+    Exactly one identical Dense, BM25 and Hybrid baseline must be present for
+    every chunker configuration. The query cohort is the intersection of
+    evaluable query IDs across the complete chunker × retriever matrix within
+    each dataset. A partial matrix or inconsistent baseline is never scored.
     """
     if metric not in {"recall", "ndcg"}:
         raise ValueError("Chunking panel metric must be 'recall' or 'ndcg'.")
     families = ("Dense", "BM25", "Hybrid")
     baseline_ids: dict[str, set[str]] = {family: set() for family in families}
-    grouped: dict[tuple[str, str, str], dict[str, list[Mapping[str, Any]]]] = {}
+    grouped: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
     all_datasets = set()
     for row in rows:
-        chunking_id = str(row.get("chunking_configuration_id") or "")
         dataset = str(row.get("dataset") or "")
-        family = str(row.get("chunker") or "")
+        chunker = str(row.get("chunker") or "")
+        chunking_id = str(row.get("chunking_configuration_id") or "")
         retriever = str(row.get("retriever") or "")
         retrieval_id = str(row.get("retrieval_configuration_id") or "")
         if dataset:
             all_datasets.add(dataset)
         if retriever in baseline_ids and retrieval_id:
             baseline_ids[retriever].add(retrieval_id)
-        if not chunking_id or not family or retriever not in families:
-            continue
-        grouped.setdefault((dataset, family, chunking_id), {}).setdefault(retriever, []).append(row)
+        if dataset and chunker and chunking_id and retriever in families:
+            grouped.setdefault((dataset, chunking_id, retriever), []).append(row)
 
     baseline_errors = {
         family: sorted(ids)
         for family, ids in baseline_ids.items()
         if len(ids) != 1
     }
-    output = []
-    for (dataset, family, chunking_id), by_retriever in grouped.items():
-        scores: dict[str, float | None] = {}
-        retrieval_ids: dict[str, str | None] = {}
-        missing: list[str] = []
-        duplicates: list[str] = []
-        changed_baselines: list[str] = []
-        for retriever in families:
-            candidates = by_retriever.get(retriever) or []
-            if not candidates:
-                missing.append(retriever)
-                scores[retriever] = None
-                retrieval_ids[retriever] = None
-                continue
-            if len(candidates) != 1:
-                duplicates.append(retriever)
-                scores[retriever] = None
-                retrieval_ids[retriever] = None
-                continue
-            retrieval_id = str(candidates[0].get("retrieval_configuration_id") or "")
-            retrieval_ids[retriever] = retrieval_id or None
-            expected = next(iter(baseline_ids[retriever])) if len(baseline_ids[retriever]) == 1 else None
-            if expected is None or retrieval_id != expected:
-                changed_baselines.append(retriever)
-            value = _finite_metric(candidates[0].get(metric))
-            scores[retriever] = value
-            if value is None:
-                missing.append(f"{retriever} metric={metric}")
+    output: list[dict[str, Any]] = []
+    for dataset in sorted(all_datasets):
+        dataset_rows = {
+            key: value for key, value in grouped.items() if key[0] == dataset
+        }
+        chunking_ids = sorted({key[1] for key in dataset_rows})
+        common_query_ids: set[str] | None = None
+        query_maps: dict[tuple[str, str], dict[str, float]] = {}
+        duplicate_query_groups: list[str] = []
+        incomplete_combinations: list[str] = []
 
-        complete = (
-            not missing and not duplicates and not changed_baselines and not baseline_errors
+        for chunking_id in chunking_ids:
+            for retriever in families:
+                candidates = dataset_rows.get((dataset, chunking_id, retriever)) or []
+                combo_label = f"{chunking_id}/{retriever}"
+                if not candidates:
+                    incomplete_combinations.append(combo_label)
+                    continue
+                if len(candidates) != 1:
+                    incomplete_combinations.append(f"{combo_label}:duplicate-config-rows")
+                    continue
+                source = candidates[0]
+                observed_retrieval_id = str(source.get("retrieval_configuration_id") or "")
+                expected_ids = baseline_ids[retriever]
+                if len(expected_ids) != 1 or observed_retrieval_id not in expected_ids:
+                    incomplete_combinations.append(f"{combo_label}:baseline-mismatch")
+                per_query: dict[str, float] = {}
+                seen: set[str] = set()
+                for query_row in source.get("query_metrics") or []:
+                    query_id = str(query_row.get("query_id") or "")
+                    value = _finite_metric(query_row.get(metric))
+                    if not query_id or value is None:
+                        continue
+                    if query_id in seen:
+                        duplicate_query_groups.append(combo_label)
+                        continue
+                    seen.add(query_id)
+                    per_query[query_id] = value
+                query_maps[(chunking_id, retriever)] = per_query
+                query_ids = set(per_query)
+                common_query_ids = (
+                    query_ids if common_query_ids is None
+                    else common_query_ids.intersection(query_ids)
+                )
+
+        complete_matrix = (
+            bool(chunking_ids)
+            and not incomplete_combinations
+            and not duplicate_query_groups
+            and not baseline_errors
         )
-        macro_score = (
-            sum(float(scores[name]) for name in families) / 3.0
-            if complete else None
-        )
-        output.append({
-            "dataset": dataset,
-            "chunker": family,
-            "chunking_configuration_id": chunking_id,
-            "metric": metric,
-            "dense_score": scores["Dense"],
-            "bm25_score": scores["BM25"],
-            "hybrid_score": scores["Hybrid"],
-            "macro_score": macro_score,
-            "retrieval_configuration_ids": retrieval_ids,
-            "complete_panel": complete,
-            "missing_retrievers": ", ".join(missing),
-            "duplicate_retrievers": ", ".join(duplicates),
-            "changed_baselines": ", ".join(changed_baselines),
-            "baseline_configuration_ids": {
-                key: (next(iter(ids)) if len(ids) == 1 else None)
-                for key, ids in baseline_ids.items()
-            },
-            "baseline_errors": baseline_errors,
-            "dataset_count_in_experiment": len(all_datasets),
-            "panel_weighting": {"Dense": 1 / 3, "BM25": 1 / 3, "Hybrid": 1 / 3},
-        })
+        cohort = common_query_ids or set()
+        if not cohort:
+            complete_matrix = False
+        for chunking_id in chunking_ids:
+            family = next(
+                (
+                    str(row.get("chunker") or "")
+                    for row in dataset_rows.get((dataset, chunking_id, "Dense"), [])
+                ),
+                "",
+            )
+            scores: dict[str, float | None] = {}
+            retrieval_ids: dict[str, str | None] = {}
+            for retriever in families:
+                candidates = dataset_rows.get((dataset, chunking_id, retriever)) or []
+                retrieval_ids[retriever] = (
+                    str(candidates[0].get("retrieval_configuration_id") or "")
+                    if len(candidates) == 1 else None
+                )
+                values = query_maps.get((chunking_id, retriever), {})
+                scores[retriever] = (
+                    sum(values[query_id] for query_id in cohort) / len(cohort)
+                    if complete_matrix and cohort and cohort.issubset(values)
+                    else None
+                )
+            complete = (
+                complete_matrix
+                and all(scores[retriever] is not None for retriever in families)
+            )
+            macro_score = (
+                sum(float(scores[retriever]) for retriever in families) / 3.0
+                if complete else None
+            )
+            output.append({
+                "dataset": dataset,
+                "chunker": family or "Non identificato",
+                "chunking_configuration_id": chunking_id,
+                "metric": metric,
+                "dense_score": scores["Dense"],
+                "bm25_score": scores["BM25"],
+                "hybrid_score": scores["Hybrid"],
+                "macro_score": macro_score,
+                "retrieval_configuration_ids": retrieval_ids,
+                "complete_panel": complete,
+                "common_query_count": len(cohort),
+                "panel_missing_combinations": ", ".join(sorted(set(incomplete_combinations))),
+                "duplicate_query_combinations": ", ".join(sorted(set(duplicate_query_groups))),
+                "baseline_errors": baseline_errors,
+                "baseline_configuration_ids": {
+                    family_name: next(iter(ids)) if len(ids) == 1 else None
+                    for family_name, ids in baseline_ids.items()
+                },
+                "panel_weighting": {"Dense": 1 / 3, "BM25": 1 / 3, "Hybrid": 1 / 3},
+            })
     return sorted(
         output,
         key=lambda row: (
