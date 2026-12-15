@@ -467,6 +467,31 @@ end-to-end con chunking reale, valutazione e report su dataset sintetico.
   stessa versione.
 
 
+## Experiment Studio and validation/test protocol
+
+The interactive dashboard is available with the optional dashboard extra:
+
+```bash
+uv sync --extra dashboard
+uv run ragbench experiment-studio --results-dir results/experiments --config-dir configs --port 8050
+```
+
+Open `http://127.0.0.1:8050`. The workspace includes Overview, Experiment
+Studio, Validation Lab, Test Results, Pipeline Explorer, DAG / Lineage, Runs,
+Artifacts and Settings. The visual system follows the Figma `bench` workspace;
+metrics, run state and artifact details are read from persisted manifests and
+Parquet outputs.
+
+For the scientific protocol, including the fixed chunker × Dense/BM25/Hybrid
+validation panel, immutable validation snapshots and confirmation/test lock,
+see [docs/experimental_protocol.md](docs/experimental_protocol.md) and
+[docs/multiphase_dashboard.md](docs/multiphase_dashboard.md).
+
+**Current scope boundary:** the fixed panel is Top-10 / candidate-20 and uses
+Recall@K or nDCG@K. It is not yet a fixed context-token-budget or evidence-span
+benchmark. Context Assembly and End-to-End Evaluation are not yet first-class
+executable phases, and bootstrap confidence intervals remain to be implemented.
+
 ## Audit e studio RAG-Bench
 
 Audit e studio si eseguono separatamente per subset; i conteggi sintetici
