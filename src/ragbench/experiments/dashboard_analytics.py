@@ -1,0 +1,812 @@
+"""Live analytics and figures for the staged Experiment Studio.
+
+The module reads immutable per-configuration Parquet artifacts. It never
+recomputes benchmark metrics or merges gold annotation variants.
+"""
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from pathlib import Path
+from statistics import mean
+from typing import Any, Mapping, Sequence
+
+_STATUS_COLORS = {
+    "completed": "#16a34a",
+    "running": "#f59e0b",
+    "failed": "#dc2626",
+    "skipped": "#9ca3af",
+    "pending": "#64748b",
+}
+
+_CHUNK_GOLD_METRICS = (
+    "gold_sentence_fragmentation_rate",
+    "gold_boundary_break_rate",
+    "gold_span_coverage",
+    "gold_span_integrity_single_chunk",
+    "gold_span_integrity",
+    "gold_duplicate_rate",
+)
+
+
+def _read_stage_records(root: Path, store_path: Path, stage: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Read an artifact or immutable parent reference without leaving results/."""
+    reference = stage.get("artifact_ref")
+    if isinstance(reference, Mapping):
+        source_id = str(reference.get("experiment_id") or "")
+        relative = Path(str(reference.get("artifact") or ""))
+        if (
+            not source_id
+            or Path(source_id).name != source_id
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or not relative.parts
+        ):
+            raise ValueError("Invalid analytics artifact reference.")
+        source_root = (root / source_id).resolve()
+        artifact_path = (source_root / relative).resolve()
+        if source_root not in artifact_path.parents:
+            raise ValueError("Analytics artifact reference escapes its source store.")
+    else:
+        relative = Path(str(stage.get("artifact") or ""))
+        if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+            raise ValueError("Invalid analytics artifact path.")
+        store_root = store_path.resolve()
+        artifact_path = (store_root / relative).resolve()
+        if store_root not in artifact_path.parents:
+            raise ValueError("Analytics artifact path escapes its store.")
+    if not artifact_path.is_file():
+        return []
+    from ragbench.storage.parquet import read_records
+
+    return read_records(artifact_path)
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _mean(values: Sequence[Any]) -> float | None:
+    numbers = [number for value in values if (number := _number(value)) is not None]
+    return mean(numbers) if numbers else None
+
+
+def _path_value(value: Mapping[str, Any], path: Sequence[str]) -> Any:
+    current: Any = value
+    for part in path:
+        if not isinstance(current, Mapping):
+            return None
+        current = current.get(part)
+    return current
+
+
+def _first_number(value: Mapping[str, Any], paths: Sequence[Sequence[str]]) -> float | None:
+    for path in paths:
+        result = _number(_path_value(value, path))
+        if result is not None:
+            return result
+    return None
+
+
+def _config_label(node: Mapping[str, Any]) -> str:
+    strategy = str(node.get("strategy") or "")
+    configuration = node.get("configuration") or {}
+    if not isinstance(configuration, Mapping) or not configuration:
+        return strategy or str(node.get("configuration_id") or "configurazione")
+    params = []
+    for key, value in configuration.items():
+        if isinstance(value, (list, tuple)):
+            rendered = "[" + ",".join(str(item) for item in value) + "]"
+        else:
+            rendered = str(value)
+        params.append(f"{key}={rendered}")
+    return f"{strategy} · " + " · ".join(params)
+
+
+def _stage_for_artifact(stages: Mapping[str, Any], artifact_id: str | None):
+    if not artifact_id:
+        return None, None
+    for name, stage in stages.items():
+        if stage.get("artifact_id") == artifact_id:
+            return str(name), stage
+    return None, None
+
+
+def _chunking_annotator_metrics(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, float | None]]:
+    values: dict[str, dict[str, list[float]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for record in records:
+        metrics = record.get("metrics") or {}
+        by_annotator = metrics.get("by_annotator") or {}
+        if by_annotator:
+            for annotator, variant_metrics in by_annotator.items():
+                gold = (variant_metrics or {}).get("gold") or {}
+                for metric in _CHUNK_GOLD_METRICS:
+                    number = _number(gold.get(metric))
+                    if number is not None:
+                        values[str(annotator)][metric].append(number)
+        else:
+            gold = ((metrics.get("chunking") or metrics.get("chunking_metrics") or {}).get("gold") or {})
+            for metric in _CHUNK_GOLD_METRICS:
+                number = _number(gold.get(metric))
+                if number is not None:
+                    values["canonical"][metric].append(number)
+    return {
+        annotator: {
+            metric: _mean(metric_values)
+            for metric, metric_values in per_metric.items()
+        }
+        for annotator, per_metric in values.items()
+    }
+
+
+def _chunking_primary(records: Sequence[Mapping[str, Any]]) -> float | None:
+    """Macro mean over tasks; each task's persisted gold-variant mean is used."""
+    per_task = []
+    for record in records:
+        metrics = record.get("metrics") or {}
+        block = metrics.get("chunking") or metrics.get("chunking_metrics") or {}
+        gold = block.get("gold") or {}
+        value = _number(gold.get("gold_span_integrity_single_chunk"))
+        if value is not None:
+            per_task.append(value)
+    return _mean(per_task)
+
+
+def _phase_primary(phase: str, metrics: Mapping[str, Any]) -> tuple[str, str, float | None]:
+    candidates: dict[str, tuple[str, str, tuple[tuple[str, ...], ...]]] = {
+        "embedding": (
+            "Invalid vector rate",
+            "min",
+            (("embedding_metrics", "invalid_vector_rate"), ("embedding", "invalid_vector_rate")),
+        ),
+        "query_processing": (
+            "Transform success rate",
+            "max",
+            (("query_processing_metrics", "transform_success"),
+             ("query_processing", "transform_success")),
+        ),
+        "retrieval": (
+            "Sentence nDCG (strict)",
+            "max",
+            (("retrieval", "sentence_strict", "metrics", "ndcg"),
+             ("retrieval", "sentence_strict", "ndcg"),
+             ("retrieval", "sentence", "metrics", "ndcg")),
+        ),
+        "reranking": (
+            "Sentence nDCG (strict)",
+            "max",
+            (("retrieval", "sentence_strict", "metrics", "ndcg"),
+             ("retrieval", "sentence_strict", "ndcg"),
+             ("retrieval", "sentence", "metrics", "ndcg")),
+        ),
+        "prompting": (
+            "Answer token F1",
+            "max",
+            (("generation", "token_f1"),
+             ("generation_metrics", "token_f1")),
+        ),
+    }
+    label, direction, paths = candidates.get(
+        phase, ("Metrica primaria", "max", ())
+    )
+    return label, direction, _first_number(metrics, paths)
+
+
+def build_live_analytics(
+    root: str | Path,
+    experiment_id: str,
+    stores: Sequence[tuple[Path, dict[str, Any]]],
+) -> dict[str, Any]:
+    """Collect available per-configuration artifacts from root and branches."""
+    root_path = Path(root)
+    seen_nodes: set[str] = set()
+    chunking_rows: list[dict[str, Any]] = []
+    phase_rows: list[dict[str, Any]] = []
+
+    for store_path, metadata in stores:
+        stages = metadata.get("stages") or {}
+        by_artifact = {
+            str(stage.get("artifact_id")): (str(name), stage)
+            for name, stage in stages.items()
+            if stage.get("artifact_id")
+        }
+        for node_id, raw_node in (metadata.get("lineage_nodes") or {}).items():
+            node_id = str(node_id)
+            if node_id in seen_nodes:
+                continue
+            seen_nodes.add(node_id)
+            node = dict(raw_node)
+            phase = str(node.get("phase") or "")
+            if phase not in {"chunking", "embedding", "query_processing", "retrieval", "reranking", "prompting"}:
+                continue
+            config_id = str(node.get("configuration_id") or "")
+            metrics_name, metrics_stage = _stage_for_artifact(
+                stages, node.get("metrics_artifact_id")
+            )
+            metric_records = (
+                _read_stage_records(root_path, store_path, metrics_stage)
+                if metrics_stage else []
+            )
+            execution = _mean([
+                record.get("execution_time") for record in metric_records
+            ])
+            config = node.get("configuration") or {}
+            strategy = str(
+                node.get("strategy")
+                or (metadata.get("upstream_configuration_ids") or {}).get(phase)
+                or config.get("strategy")
+                or ""
+            )
+            row_base = {
+                "node_id": node_id,
+                "experiment_id": str(metadata.get("experiment_id") or store_path.name),
+                "branch": str(metadata.get("branch_configuration_id") or "root"),
+                "phase": phase,
+                "configuration_id": config_id,
+                "strategy": strategy,
+                "configuration": dict(config) if isinstance(config, Mapping) else {},
+                "label": _config_label({**node, "strategy": strategy}),
+                "status": str(node.get("status") or "pending"),
+                "skip_reason": node.get("skip_reason") or node.get("failure_reason"),
+                "task_count": len(metric_records),
+                "execution_time_mean_s": execution,
+                "metrics_artifact": metrics_name,
+            }
+
+            if phase == "chunking":
+                output_stages = [
+                    (name, stage)
+                    for artifact_id in node.get("output_artifact_ids") or []
+                    if (name_stage := by_artifact.get(str(artifact_id))) is not None
+                    for name, stage in [name_stage]
+                ]
+                summary_records: list[dict[str, Any]] = []
+                eligibility_records: list[dict[str, Any]] = []
+                for name, stage in output_stages:
+                    artifact_name = name.split("/", 1)[-1]
+                    if artifact_name in {
+                        f"summary_{config_id}",
+                        "configuration_summary",
+                    }:
+                        summary_records = _read_stage_records(root_path, store_path, stage)
+                    elif artifact_name in {
+                        f"eligibility_{config_id}",
+                        "eligibility",
+                    }:
+                        eligibility_records = _read_stage_records(root_path, store_path, stage)
+                summary = next(
+                    (item for item in summary_records
+                     if str(item.get("configuration_id") or config_id) == config_id),
+                    summary_records[0] if summary_records else {},
+                )
+                eligibility = next(
+                    (item for item in eligibility_records
+                     if str(item.get("configuration_id") or config_id) == config_id),
+                    eligibility_records[0] if eligibility_records else {},
+                )
+                eligible = summary.get("eligible")
+                if eligible is None:
+                    eligible = eligibility.get("eligible")
+                if eligible is None:
+                    eligible = row_base["status"] != "skipped"
+                minimum_observed = (
+                    eligibility.get("minimum_chunks_per_question")
+                    if eligibility else None
+                )
+                required_minimum = eligibility.get("required_minimum") if eligibility else None
+                under_minimum_tasks = eligibility.get("under_minimum_tasks") or []
+                skip_reason = (
+                    row_base["skip_reason"]
+                    or eligibility.get("reason")
+                )
+                if not bool(eligible) and not skip_reason:
+                    skip_reason = "Configurazione non idonea; consultare eligibility.parquet."
+                if (
+                    not bool(eligible)
+                    and minimum_observed is not None
+                    and required_minimum is not None
+                    and "observed" not in str(skip_reason)
+                ):
+                    skip_reason = (
+                        f"{skip_reason}: minimo osservato {minimum_observed}, "
+                        f"richiesto {required_minimum}"
+                    )
+                primary = _chunking_primary(metric_records)
+                annotator_metrics = _chunking_annotator_metrics(metric_records)
+                base_metrics = []
+                for record in metric_records:
+                    data = record.get("metrics") or {}
+                    block = data.get("chunking") or data.get("chunking_metrics") or {}
+                    base_metrics.append(block)
+                structure = {
+                    "mean_chunks_per_task": _number(summary.get("mean_chunks_per_task")),
+                    "mean_chunk_length": _mean([
+                        ((item.get("dimensional") or {}).get("average_chunk_length"))
+                        for item in base_metrics
+                    ]),
+                    "token_duplication_rate": _mean([
+                        ((item.get("overlap_redundancy") or {}).get("token_duplication_rate"))
+                        for item in base_metrics
+                    ]),
+                    "gold_duplicate_rate": _mean([
+                        (((item.get("gold") or {}).get("gold_duplicate_rate")))
+                        for item in base_metrics
+                    ]),
+                }
+                chunking_rows.append({
+                    **row_base,
+                    "eligible": bool(eligible),
+                    "primary_metric": primary,
+                    "mean_gold_span_integrity_single_chunk": primary,
+                    "mean_gold_span_coverage": _mean([
+                        (((item.get("gold") or {}).get("gold_span_coverage")))
+                        for item in base_metrics
+                    ]),
+                    "mean_gold_span_integrity": _mean([
+                        (((item.get("gold") or {}).get("gold_span_integrity")))
+                        for item in base_metrics
+                    ]),
+                    "mean_gold_fragmentation_rate": _mean([
+                        (((item.get("gold") or {}).get("gold_sentence_fragmentation_rate")))
+                        for item in base_metrics
+                    ]),
+                    "mean_gold_boundary_break_rate": _mean([
+                        (((item.get("gold") or {}).get("gold_boundary_break_rate")))
+                        for item in base_metrics
+                    ]),
+                    "chunking_elapsed_s": _number(
+                        summary.get("chunking_elapsed_s")
+                    ) or (
+                        sum(
+                            number for record in metric_records
+                            if (number := _number(record.get("execution_time"))) is not None
+                        )
+                        if metric_records else None
+                    ),
+                    "total_chunks": summary.get("total_chunks"),
+                    "mean_chunks_per_task": structure["mean_chunks_per_task"],
+                    "minimum_chunks_per_question": minimum_observed,
+                    "required_minimum": required_minimum,
+                    "under_minimum_task_count": (
+                        eligibility.get("under_minimum_task_count")
+                        if eligibility else None
+                    ) or len(under_minimum_tasks),
+                    "under_minimum_tasks": under_minimum_tasks,
+                    "skip_reason": skip_reason,
+                    "annotator_metrics": annotator_metrics,
+                    **structure,
+                })
+                continue
+
+            values = []
+            for record in metric_records:
+                metrics = record.get("metrics") or {}
+                label, direction, value = _phase_primary(phase, metrics)
+                if value is not None:
+                    values.append(value)
+            metric_label, direction, _ = _phase_primary(
+                phase,
+                (metric_records[0].get("metrics") or {}) if metric_records else {},
+            )
+            phase_rows.append({
+                **row_base,
+                "primary_metric_label": metric_label,
+                "primary_metric_direction": direction,
+                "primary_metric": _mean(values),
+                "execution_time_total_s": sum(
+                    number for record in metric_records
+                    if (number := _number(record.get("execution_time"))) is not None
+                ) if metric_records else None,
+            })
+
+    chunking_rows.sort(key=lambda row: (
+        not bool(row.get("eligible")),
+        -(row.get("primary_metric") if row.get("primary_metric") is not None else -1.0),
+        row.get("label") or "",
+    ))
+    return {
+        "experiment_id": experiment_id,
+        "chunking": chunking_rows,
+        "phases": phase_rows,
+    }
+
+
+def _empty_figure(title: str, message: str):
+    import plotly.graph_objects as go
+
+    fig = go.Figure()
+    fig.add_annotation(
+        text=message, x=0.5, y=0.5, xref="paper", yref="paper",
+        showarrow=False, align="center",
+    )
+    fig.update_layout(
+        title=title, template="plotly_white",
+        xaxis={"visible": False}, yaxis={"visible": False},
+        margin={"l": 35, "r": 25, "t": 55, "b": 35},
+    )
+    return fig
+
+
+def phase_progress_figure(rows: Sequence[Mapping[str, Any]]):
+    import plotly.graph_objects as go
+
+    if not rows:
+        return _empty_figure("Avanzamento delle fasi", "In attesa dei primi artefatti...")
+    labels, values, colors, descriptions = [], [], [], []
+    for row in rows:
+        branch = str(row.get("branch") or "root")
+        label = f"{row.get('phase')} · {branch}"
+        labels.append(label)
+        values.append(float(row.get("percent") or 0.0))
+        colors.append(_STATUS_COLORS.get(str(row.get("status")), "#64748b"))
+        descriptions.append(
+            f"{row.get('completed', 0)}/{row.get('total', 0)} configurazioni · "
+            f"{row.get('status')}"
+        )
+    fig = go.Figure(go.Bar(
+        x=values, y=labels, orientation="h",
+        marker_color=colors, text=[f"{v:.1f}%" for v in values],
+        textposition="auto", customdata=descriptions,
+        hovertemplate="%{y}<br>%{customdata}<br>Avanzamento %{x:.1f}%<extra></extra>",
+    ))
+    fig.update_layout(
+        title="Avanzamento per fase e branch",
+        xaxis={"title": "Configurazioni terminali / selezionate (%)", "range": [0, 100]},
+        yaxis={"autorange": "reversed"},
+        template="plotly_white", margin={"l": 170, "r": 25, "t": 55, "b": 45},
+    )
+    return fig
+
+
+def lineage_figure(nodes: Sequence[Mapping[str, Any]]):
+    import plotly.graph_objects as go
+
+    if not nodes:
+        return _empty_figure("DAG / Lineage", "I nodi appariranno quando le configurazioni inizieranno.")
+    phases = ("chunking", "embedding", "query_processing", "retrieval", "reranking", "prompting")
+    phase_x = {phase: index for index, phase in enumerate(phases)}
+    positions: dict[str, tuple[int, int]] = {}
+    counters: dict[tuple[str, str], int] = {}
+    for node in nodes:
+        phase = str(node.get("phase") or "")
+        branch = str(node.get("experiment") or node.get("branch") or "root")
+        group = (phase, branch)
+        counters[group] = counters.get(group, 0) + 1
+        positions[str(node["node_id"])] = (phase_x.get(phase, 0), -counters[group])
+    edge_x, edge_y = [], []
+    for node in nodes:
+        child_id = str(node.get("node_id"))
+        for parent_id in node.get("parent_node_ids") or []:
+            if parent_id not in positions:
+                continue
+            x0, y0 = positions[parent_id]
+            x1, y1 = positions[child_id]
+            edge_x.extend([x0, x1, None])
+            edge_y.extend([y0, y1, None])
+    fig = go.Figure()
+    if edge_x:
+        fig.add_trace(go.Scatter(
+            x=edge_x, y=edge_y, mode="lines",
+            line={"width": 1.2, "color": "#94a3b8"},
+            hoverinfo="skip", name="Dipendenze",
+        ))
+    for status, color in _STATUS_COLORS.items():
+        selected = [
+            node for node in nodes
+            if str(node.get("status") or "pending") == status
+        ]
+        if not selected:
+            continue
+        ids = [str(node["node_id"]) for node in selected]
+        fig.add_trace(go.Scatter(
+            x=[positions[node_id][0] for node_id in ids],
+            y=[positions[node_id][1] for node_id in ids],
+            mode="markers+text",
+            text=[str(node.get("configuration_id", ""))[-10:] for node in selected],
+            textposition="top center",
+            customdata=ids,
+            marker={"size": 15, "color": color, "line": {"width": 1, "color": "#334155"}},
+            hovertext=[
+                f"{node.get('phase')} · {node.get('configuration_id')}"
+                f"<br>Stato: {node.get('status')}"
+                f"<br>Branch: {node.get('branch') or node.get('experiment')}"
+                f"<br>Genitori: {len(node.get('parent_node_ids') or [])}"
+                f"<br>Artefatti input: {len(node.get('input_artifact_ids') or [])}"
+                f"<br>Artefatti output: {len(node.get('output_artifact_ids') or [])}"
+                + (
+                    f"<br>Motivo: {node.get('skip_reason')}"
+                    if node.get("skip_reason") else ""
+                )
+                + (
+                    f"<br>Errore: {node.get('failure_reason')}"
+                    if node.get("failure_reason") else ""
+                )
+                for node in selected
+            ],
+            hoverinfo="text", name=status,
+        ))
+    fig.update_layout(
+        title="Dipendenze tra configurazioni e fasi (colore = stato)",
+        template="plotly_white",
+        xaxis={
+            "tickmode": "array", "tickvals": list(range(len(phases))),
+            "ticktext": [phase.replace("_", " ").title() for phase in phases],
+            "range": [-0.5, len(phases) - 0.5],
+        },
+        yaxis={"visible": False},
+        margin={"l": 15, "r": 20, "t": 55, "b": 70},
+        legend={"orientation": "h", "y": -0.18},
+        hovermode="closest",
+    )
+    return fig
+
+
+def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    import plotly.graph_objects as go
+
+    if not rows:
+        return {
+            key: _empty_figure(title, "In attesa del completamento della prima configurazione...")
+            for key, title in (
+                ("rank", "Ranking chunking · Gold Span Integrity (single chunk)"),
+                ("fragmentation", "Frammentazione delle evidenze gold"),
+                ("preservation", "Copertura e integrità delle evidenze gold"),
+                ("boundary", "Tagli delle frasi gold sui confini dei chunk"),
+                ("runtime", "Tempo di esecuzione per configurazione"),
+                ("structure", "Struttura dei chunk e ridondanza"),
+            )
+        }
+
+    labels = [str(row.get("label") or row.get("configuration_id")) for row in rows]
+    eligible_idx = [i for i, row in enumerate(rows) if row.get("eligible")]
+    skipped_idx = [i for i, row in enumerate(rows) if not row.get("eligible")]
+
+    rank = go.Figure()
+    for title, indices, color in (
+        ("Idonee · incluse nel ranking", eligible_idx, "#2563eb"),
+        ("Non idonee · escluse dal ranking", skipped_idx, "#9ca3af"),
+    ):
+        vals = [rows[i].get("primary_metric") for i in indices]
+        rank.add_trace(go.Bar(
+            name=title,
+            x=[labels[i] for i in indices],
+            y=vals,
+            marker_color=color,
+            text=[f"{v:.3f}" if isinstance(v, (int, float)) else "n/d" for v in vals],
+            textposition="outside",
+            customdata=[
+                rows[i].get("skip_reason") or "Idonea"
+                for i in indices
+            ],
+            hovertemplate="%{x}<br>Gold integrity: %{y:.4f}<br>%{customdata}<extra></extra>",
+        ))
+    rank.update_layout(
+        title="Ranking chunking · Gold Span Integrity (single chunk)",
+        barmode="group", template="plotly_white",
+        yaxis={"title": "Quota di frasi gold preservate in un singolo chunk", "range": [0, 1]},
+        xaxis={"title": "Configurazione", "tickangle": -25},
+        margin={"l": 55, "r": 25, "t": 60, "b": 150},
+        legend={"orientation": "h", "y": 1.12},
+    )
+
+    fragmentation = go.Figure()
+    annotators = sorted({
+        annotator
+        for row in rows
+        for annotator in (row.get("annotator_metrics") or {})
+    })
+    for annotator in annotators:
+        values = [
+            ((row.get("annotator_metrics") or {}).get(annotator) or {}).get(
+                "gold_sentence_fragmentation_rate"
+            )
+            for row in rows
+        ]
+        if any(value is not None for value in values):
+            fragmentation.add_trace(go.Bar(
+                name=annotator, x=labels, y=values,
+                customdata=[row.get("status") for row in rows],
+                hovertemplate="%{x}<br>Annotazione: " + annotator
+                + "<br>Frammentazione: %{y:.3f}<br>Stato: %{customdata}<extra></extra>",
+            ))
+    fragmentation.update_layout(
+        title="Frammentazione gold per variante di annotazione",
+        barmode="group", template="plotly_white",
+        yaxis={"title": "Gold fragmentation rate", "range": [0, 1]},
+        xaxis={"title": "Configurazione", "tickangle": -25},
+        margin={"l": 55, "r": 25, "t": 60, "b": 150},
+        legend={"orientation": "h", "y": 1.12},
+    ) if annotators else None
+    if not annotators:
+        fragmentation = _empty_figure("Frammentazione delle evidenze gold", "Metriche gold non ancora disponibili.")
+
+    preservation = go.Figure()
+    for annotator in annotators:
+        for metric, label in (
+            ("gold_span_coverage", "Gold Span Coverage"),
+            ("gold_span_integrity_single_chunk", "Gold Integrity · single chunk"),
+        ):
+            values = [
+                ((row.get("annotator_metrics") or {}).get(annotator) or {}).get(metric)
+                for row in rows
+            ]
+            if any(value is not None for value in values):
+                preservation.add_trace(go.Bar(
+                    name=f"{annotator} · {label}", x=labels, y=values,
+                ))
+    if preservation.data:
+        preservation.update_layout(
+            title="Copertura dell'unione e integrità in un singolo chunk",
+            barmode="group", template="plotly_white",
+            yaxis={"title": "Quota", "range": [0, 1]},
+            xaxis={"title": "Configurazione", "tickangle": -25},
+            margin={"l": 55, "r": 25, "t": 60, "b": 150},
+            legend={"orientation": "h", "y": 1.15},
+        )
+    else:
+        preservation = _empty_figure("Copertura e integrità gold", "Metriche gold non ancora disponibili.")
+
+    boundary = go.Figure()
+    for annotator in annotators:
+        values = [
+            ((row.get("annotator_metrics") or {}).get(annotator) or {}).get(
+                "gold_boundary_break_rate"
+            )
+            for row in rows
+        ]
+        if any(value is not None for value in values):
+            boundary.add_trace(go.Bar(name=annotator, x=labels, y=values))
+    if boundary.data:
+        boundary.update_layout(
+            title="Gold boundary break rate · offset sorgente verificati",
+            barmode="group", template="plotly_white",
+            yaxis={"title": "Frasi gold tagliate da un confine chunk", "range": [0, 1]},
+            xaxis={"title": "Configurazione", "tickangle": -25},
+            margin={"l": 55, "r": 25, "t": 60, "b": 150},
+            legend={"orientation": "h", "y": 1.12},
+        )
+    else:
+        boundary = _empty_figure("Tagli delle frasi gold", "Metriche di confine non ancora disponibili.")
+
+    runtime = go.Figure(go.Bar(
+        x=labels,
+        y=[row.get("chunking_elapsed_s") for row in rows],
+        marker_color=[
+            _STATUS_COLORS.get(str(row.get("status")), "#64748b")
+            for row in rows
+        ],
+        customdata=[
+            row.get("skip_reason") or row.get("status") for row in rows
+        ],
+        hovertemplate="%{x}<br>Tempo: %{y:.2f} s<br>%{customdata}<extra></extra>",
+    ))
+    runtime.update_layout(
+        title="Tempo totale di chunking per configurazione",
+        template="plotly_white",
+        yaxis={"title": "Secondi"},
+        xaxis={"title": "Configurazione", "tickangle": -25},
+        margin={"l": 55, "r": 25, "t": 60, "b": 150},
+    )
+
+    structure = go.Figure()
+    structure.add_trace(go.Bar(
+        name="Chunk medi per task",
+        x=labels, y=[row.get("mean_chunks_per_task") for row in rows],
+        marker_color="#0f766e", yaxis="y",
+    ))
+    structure.add_trace(go.Scatter(
+        name="Lunghezza media chunk",
+        x=labels, y=[row.get("mean_chunk_length") for row in rows],
+        mode="lines+markers", line={"color": "#d97706", "width": 2},
+        yaxis="y2",
+    ))
+    structure.update_layout(
+        title="Numero di chunk e lunghezza media",
+        template="plotly_white", barmode="group",
+        yaxis={"title": "Chunk medi per domanda"},
+        yaxis2={"title": "Lunghezza media (token)", "overlaying": "y", "side": "right"},
+        xaxis={"title": "Configurazione", "tickangle": -25},
+        margin={"l": 55, "r": 60, "t": 60, "b": 150},
+        legend={"orientation": "h", "y": 1.12},
+    )
+    return {
+        "rank": rank,
+        "fragmentation": fragmentation,
+        "preservation": preservation,
+        "boundary": boundary,
+        "runtime": runtime,
+        "structure": structure,
+    }
+
+
+def phase_primary_figure(
+    rows: Sequence[Mapping[str, Any]],
+    phase: str,
+):
+    import plotly.graph_objects as go
+
+    selected = [row for row in rows if row.get("phase") == phase]
+    selected = [
+        row for row in selected
+        if row.get("primary_metric") is not None
+    ]
+    if not selected:
+        return _empty_figure(
+            f"Metrica primaria · {phase}",
+            "Nessuna metrica primaria disponibile per questa fase. I grafici si aggiornano quando vengono salvati gli artefatti.",
+        )
+    direction = str(selected[0].get("primary_metric_direction") or "max")
+    selected.sort(
+        key=lambda row: _number(row.get("primary_metric")) or 0.0,
+        reverse=(direction != "min"),
+    )
+    labels = [
+        str(row.get("label") or row.get("configuration_id"))
+        + (f" · {row.get('branch')}" if row.get("branch") not in {None, "root"} else "")
+        for row in selected
+    ]
+    fig = go.Figure(go.Bar(
+        x=labels,
+        y=[row.get("primary_metric") for row in selected],
+        marker_color=[
+            _STATUS_COLORS.get(str(row.get("status")), "#64748b")
+            for row in selected
+        ],
+        customdata=[
+            f"Stato: {row.get('status')} · Tempo medio task: {row.get('execution_time_mean_s')}"
+            for row in selected
+        ],
+        hovertemplate="%{x}<br>Metrica: %{y:.4f}<br>%{customdata}<extra></extra>",
+    ))
+    fig.update_layout(
+        title=f"{selected[0].get('primary_metric_label')} · {phase}",
+        template="plotly_white",
+        xaxis={"title": "Configurazione", "tickangle": -25},
+        yaxis={"title": selected[0].get("primary_metric_label")},
+        margin={"l": 55, "r": 25, "t": 60, "b": 155},
+    )
+    return fig
+
+
+def chunking_table_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    output = []
+    for row in rows:
+        under = row.get("under_minimum_tasks") or []
+        task_names = ", ".join(
+            str(item.get("task_id") or item.get("question_index"))
+            for item in under[:5]
+        )
+        output.append({
+            "configurazione": row.get("label"),
+            "stato": row.get("status"),
+            "idonea": row.get("eligible"),
+            "task": row.get("task_count"),
+            "chunk_totali": row.get("total_chunks"),
+            "min_chunk_per_task": row.get("minimum_chunks_per_question"),
+            "soglia": row.get("required_minimum"),
+            "task_sotto_soglia": row.get("under_minimum_task_count"),
+            "task_esempio": task_names,
+            "gold_integrity_single": row.get("primary_metric"),
+            "gold_fragmentation": row.get("mean_gold_fragmentation_rate"),
+            "tempo_s": row.get("chunking_elapsed_s"),
+            "motivo": row.get("skip_reason"),
+        })
+    return output
+
+
+__all__ = [
+    "build_live_analytics",
+    "chunking_figures",
+    "chunking_table_rows",
+    "lineage_figure",
+    "phase_primary_figure",
+    "phase_progress_figure",
+]
