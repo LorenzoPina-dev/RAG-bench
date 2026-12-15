@@ -302,6 +302,10 @@ def test_load_validation_selection_rejects_changed_source_artifact_id(tmp_path):
         primary_metric="recall_at_10",
     )
 
+    # freeze_experiment_selection opens and updates its own store instance.
+    # Reload so this mutation does not overwrite the persisted snapshot with
+    # stale in-memory metadata from the fixture setup.
+    store = ExperimentStore(tmp_path, "validation-artifact-id-check", resume=True)
     stage = store.metadata["stages"]["chunking/metrics"]
     stage["artifact_id"] = "sha256:changed"
     store._save_metadata()
