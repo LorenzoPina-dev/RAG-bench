@@ -1,0 +1,85 @@
+:root {
+  --bench-ink: #14223b;
+  --bench-navy: #111e34;
+  --bench-blue: #244eb8;
+  --bench-muted: #52637c;
+  --bench-border: #dae4f0;
+  --bench-canvas: #f1f5fa;
+  --bench-card: #ffffff;
+}
+html, body {
+  margin: 0;
+  background: var(--bench-canvas);
+  color: var(--bench-ink);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+body > #react-entry-point { min-height: 100vh; }
+#react-entry-point > ._dash-loading { color: var(--bench-blue); }
+#react-entry-point > div {
+  box-sizing: border-box;
+  max-width: 1600px !important;
+  padding: 30px 36px !important;
+}
+h2 {
+  color: var(--bench-ink);
+  font-size: 32px;
+  font-weight: 750;
+  letter-spacing: -1px;
+  margin: 0 0 8px;
+}
+h3 {
+  color: var(--bench-ink);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -.25px;
+  margin: 28px 0 12px;
+}
+h4 { color: var(--bench-ink); font-size: 15px; margin: 22px 0 10px; }
+p { color: var(--bench-muted); line-height: 1.55; }
+button, .dash-button {
+  background: var(--bench-blue);
+  border: 1px solid var(--bench-blue);
+  border-radius: 7px;
+  color: #fff;
+  cursor: pointer;
+  font-weight: 650;
+  padding: 10px 16px;
+}
+button:hover { background: #193e9b; }
+input, textarea, .Select-control, .Select-menu-outer, .dash-dropdown {
+  border-color: var(--bench-border) !important;
+  border-radius: 7px !important;
+}
+input, textarea { padding: 9px 11px !important; }
+.dash-tabs { border-bottom: 1px solid var(--bench-border) !important; }
+.tab {
+  color: #61728a !important;
+  border: 0 !important;
+  padding: 13px 17px !important;
+  font-weight: 600 !important;
+}
+.tab--selected {
+  color: var(--bench-blue) !important;
+  border-bottom: 2px solid var(--bench-blue) !important;
+}
+.dash-table-container .dash-spreadsheet-container .dash-spreadsheet-inner table {
+  font-family: inherit;
+  --accent: var(--bench-blue);
+}
+.dash-table-container .dash-header {
+  background: #f6f8fc !important;
+  color: #61728a !important;
+  font-weight: 700 !important;
+}
+.dash-table-container .dash-cell {
+  border-color: #e8edf4 !important;
+  color: var(--bench-ink);
+  font-size: 12px;
+}
+.js-plotly-plot { border-radius: 10px; }
+#start-run { margin-top: 16px; }
+@media (max-width: 760px) {
+  #react-entry-point > div { padding: 18px 14px !important; }
+  h2 { font-size: 26px; }
+  .tab { padding: 10px 8px !important; font-size: 12px; }
+}
