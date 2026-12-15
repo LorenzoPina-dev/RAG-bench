@@ -71,7 +71,43 @@ class HierarchicalLeafChunker:
     def get_nodes_from_documents(
         self, documents, show_progress: bool = False, **kwargs
     ):
+        """Parse content without metadata, then restore source metadata on leaves.
+
+        LlamaIndex's built-in hierarchical parser subtracts serialized document
+        metadata from every level's chunk budget. Provenance metadata can be
+        longer than a small leaf chunk (for example 88 tokens vs 64), even
+        though it is not part of the source text being segmented. Keep a
+        metadata-free copy for parsing and reattach the original metadata only
+        after leaf chunks have been created.
+        """
+        from llama_index.core.schema import Document
+
+        content_documents = []
+        metadata_by_source_id = {}
+        for document in documents:
+            source_id = str(getattr(document, "id_", "") or "")
+            kwargs_for_document = {"id_": source_id} if source_id else {}
+            content_document = Document(
+                text=document.get_content(),
+                **kwargs_for_document,
+            )
+            content_documents.append(content_document)
+            metadata_by_source_id[content_document.id_] = dict(
+                getattr(document, "metadata", {}) or {}
+            )
+
         nodes = self._parser.get_nodes_from_documents(
-            documents, show_progress=show_progress, **kwargs
+            content_documents, show_progress=show_progress, **kwargs
         )
-        return get_leaf_nodes(nodes)
+        leaves = get_leaf_nodes(nodes)
+        for node in leaves:
+            source_id = getattr(node, "ref_doc_id", None)
+            if not source_id:
+                source_node = getattr(node, "source_node", None)
+                source_id = getattr(source_node, "node_id", None)
+            source_metadata = metadata_by_source_id.get(str(source_id), {})
+            node.metadata = {
+                **source_metadata,
+                **dict(getattr(node, "metadata", {}) or {}),
+            }
+        return leaves
