@@ -1741,8 +1741,10 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                                     ("Query", "query_count"),
                                     ("Recall", "recall"),
                                     ("Recall 95% CI", "recall_ci"),
+                                    ("Recall duplicate IDs", "recall_duplicate_query_count"),
                                     ("nDCG", "ndcg"),
                                     ("nDCG 95% CI", "ndcg_ci"),
+                                    ("nDCG duplicate IDs", "ndcg_duplicate_query_count"),
                                     ("Latenza media (s)", "latency_s"),
                                 ]
                             ],
@@ -2318,8 +2320,10 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 "query_count": row.get("query_count"),
                 "recall": round(row["recall"], 4) if row.get("recall") is not None else None,
                 "recall_ci": format_ci(row.get("recall_ci_low"), row.get("recall_ci_high")),
+                "recall_duplicate_query_count": row.get("recall_duplicate_query_count"),
                 "ndcg": round(row["ndcg"], 4) if row.get("ndcg") is not None else None,
                 "ndcg_ci": format_ci(row.get("ndcg_ci_low"), row.get("ndcg_ci_high")),
+                "ndcg_duplicate_query_count": row.get("ndcg_duplicate_query_count"),
                 "latency_s": round(row["latency_s"], 4) if row.get("latency_s") is not None else None,
             }
             for row in rows
@@ -2363,6 +2367,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 "delta_recall": round(row["delta_recall"], 4) if row.get("delta_recall") is not None else None,
                 "delta_recall_ci": fmt_ci(row.get("delta_recall_ci_low"), row.get("delta_recall_ci_high")),
                 "recall_cohort_overlap_count": row.get("recall_cohort_overlap_count"),
+                "recall_duplicate_query_count": row.get("recall_duplicate_query_count"),
                 "validation_ndcg": round(row["validation_ndcg"], 4) if row.get("validation_ndcg") is not None else None,
                 "validation_ndcg_ci": fmt_ci(row.get("validation_ndcg_ci_low"), row.get("validation_ndcg_ci_high")),
                 "test_ndcg": round(row["test_ndcg"], 4) if row.get("test_ndcg") is not None else None,
@@ -2370,6 +2375,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 "delta_ndcg": round(row["delta_ndcg"], 4) if row.get("delta_ndcg") is not None else None,
                 "delta_ndcg_ci": fmt_ci(row.get("delta_ndcg_ci_low"), row.get("delta_ndcg_ci_high")),
                 "ndcg_cohort_overlap_count": row.get("ndcg_cohort_overlap_count"),
+                "ndcg_duplicate_query_count": row.get("ndcg_duplicate_query_count"),
                 "comparison_note": row.get("comparison_note"),
             })
         return retrieval_matrix_figure(test_rows, "recall"), table
