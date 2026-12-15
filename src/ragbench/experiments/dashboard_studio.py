@@ -705,6 +705,14 @@ def retrieval_interaction_rows(
             query_metrics = values["query_metrics"]
             recall_values = [item["recall"] for item in query_metrics if item["recall"] is not None]
             ndcg_values = [item["ndcg"] for item in query_metrics if item["ndcg"] is not None]
+            recall_query_ids = [
+                str(item["query_id"]) for item in query_metrics if item["recall"] is not None
+            ]
+            ndcg_query_ids = [
+                str(item["query_id"]) for item in query_metrics if item["ndcg"] is not None
+            ]
+            recall_duplicate_count = len(recall_query_ids) - len(set(recall_query_ids))
+            ndcg_duplicate_count = len(ndcg_query_ids) - len(set(ndcg_query_ids))
             row_seed = (
                 str(metadata.get("dataset_id") or metadata.get("subset") or ""),
                 str(metadata.get("dataset_revision") or ""),
@@ -712,11 +720,13 @@ def retrieval_interaction_rows(
                 configuration_id,
                 store_id,
             )
-            recall_ci = _bootstrap_mean_ci(
-                recall_values, seed_parts=(*row_seed, "recall")
+            recall_ci = (
+                _bootstrap_mean_ci(recall_values, seed_parts=(*row_seed, "recall"))
+                if recall_duplicate_count == 0 else (None, None)
             )
-            ndcg_ci = _bootstrap_mean_ci(
-                ndcg_values, seed_parts=(*row_seed, "ndcg")
+            ndcg_ci = (
+                _bootstrap_mean_ci(ndcg_values, seed_parts=(*row_seed, "ndcg"))
+                if ndcg_duplicate_count == 0 else (None, None)
             )
             rows.append({
                 "experiment_id": store_id,
@@ -731,7 +741,9 @@ def retrieval_interaction_rows(
                 "retrieval_configuration_id": configuration_id,
                 "query_count": len({str(item["query_id"]) for item in query_metrics}),
                 "recall_n": len(recall_values),
+                "recall_duplicate_query_count": recall_duplicate_count,
                 "ndcg_n": len(ndcg_values),
+                "ndcg_duplicate_query_count": ndcg_duplicate_count,
                 "recall": mean(recall_values) if recall_values else None,
                 "recall_ci_low": recall_ci[0],
                 "recall_ci_high": recall_ci[1],
@@ -798,6 +810,16 @@ def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dic
                 metric: sorted(set(validation_queries[metric]).intersection(test_queries[metric]))
                 for metric in ("recall", "ndcg")
             }
+            duplicate_queries = {
+                "recall": (
+                    int(validation.get("recall_duplicate_query_count") or 0)
+                    + int(row.get("recall_duplicate_query_count") or 0)
+                ),
+                "ndcg": (
+                    int(validation.get("ndcg_duplicate_query_count") or 0)
+                    + int(row.get("ndcg_duplicate_query_count") or 0)
+                ),
+            }
             same_dataset_revision = bool(validation) and (
                 validation.get("dataset") == row.get("dataset")
                 and validation.get("dataset_revision") == row.get("dataset_revision")
@@ -818,6 +840,7 @@ def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dic
                 "delta_recall_ci_low": None,
                 "delta_recall_ci_high": None,
                 "recall_cohort_overlap_count": len(overlaps["recall"]),
+                "recall_duplicate_query_count": duplicate_queries["recall"],
                 "validation_ndcg": validation.get("ndcg"),
                 "test_ndcg": row.get("ndcg"),
                 "delta_ndcg": None,
@@ -830,6 +853,7 @@ def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dic
                 "delta_ndcg_ci_low": None,
                 "delta_ndcg_ci_high": None,
                 "ndcg_cohort_overlap_count": len(overlaps["ndcg"]),
+                "ndcg_duplicate_query_count": duplicate_queries["ndcg"],
                 "independent_split_comparison_valid": same_dataset_revision,
             }
             if same_dataset_revision:
@@ -838,7 +862,7 @@ def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dic
                     test_mean = row.get(metric)
                     if validation_mean is not None and test_mean is not None:
                         item[f"delta_{metric}"] = test_mean - validation_mean
-                    if not overlaps[metric]:
+                    if not overlaps[metric] and duplicate_queries[metric] == 0:
                         ci = _bootstrap_independent_delta_ci(
                             list(validation_queries[metric].values()),
                             list(test_queries[metric].values()),
@@ -857,6 +881,12 @@ def validation_confirmation_comparison_rows(output_root: str | Path) -> list[dic
                 if not same_dataset_revision
                 else (
                     "Query IDs overlap across splits: independent delta CI suppressed."
+                    if any(overlaps.values())
+                    else (
+                        "Duplicate query IDs within a split: delta CI suppressed."
+                        if any(duplicate_queries.values())
+                        else "Independent split bootstrap; test minus validation."
+                    )
                     if any(overlaps.values())
                     else "Independent split bootstrap; test minus validation."
                 )
