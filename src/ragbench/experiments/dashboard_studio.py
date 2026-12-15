@@ -907,12 +907,10 @@ def chunking_panel_scores(
     rows: Sequence[Mapping[str, Any]],
     metric: str = "recall",
 ) -> list[dict[str, Any]]:
-    """Compute an equal-weight macro score on a shared query cohort.
+    """Compute equal-weight retrieval macro scores and query-bootstrap CIs.
 
-    Exactly one identical Dense, BM25 and Hybrid baseline must be present for
-    every chunker configuration. The query cohort is the intersection of
-    evaluable query IDs across the complete chunker × retriever matrix within
-    each dataset. A partial matrix or inconsistent baseline is never scored.
+    The same Dense/BM25/Hybrid configuration IDs and the intersection of
+    evaluable query IDs are used for every chunker configuration in a dataset.
     """
     if metric not in {"recall", "ndcg"}:
         raise ValueError("Chunking panel metric must be 'recall' or 'ndcg'.")
@@ -992,6 +990,7 @@ def chunking_panel_scores(
         cohort = common_query_ids or set()
         if not cohort:
             complete_matrix = False
+        ordered_cohort = sorted(cohort)
         for chunking_id in chunking_ids:
             family = next(
                 (
@@ -1001,6 +1000,7 @@ def chunking_panel_scores(
                 "",
             )
             scores: dict[str, float | None] = {}
+            intervals: dict[str, tuple[float | None, float | None]] = {}
             retrieval_ids: dict[str, str | None] = {}
             for retriever in families:
                 candidates = dataset_rows.get((dataset, chunking_id, retriever)) or []
@@ -1009,18 +1009,51 @@ def chunking_panel_scores(
                     if len(candidates) == 1 else None
                 )
                 values = query_maps.get((chunking_id, retriever), {})
+                metric_values = [values[query_id] for query_id in ordered_cohort if query_id in values]
                 scores[retriever] = (
-                    sum(values[query_id] for query_id in cohort) / len(cohort)
-                    if complete_matrix and cohort and cohort.issubset(values)
+                    sum(metric_values) / len(metric_values)
+                    if complete_matrix and cohort and len(metric_values) == len(cohort)
                     else None
                 )
+                intervals[retriever] = (
+                    _bootstrap_mean_ci(
+                        metric_values,
+                        seed_parts=(
+                            dataset, chunking_id, retriever, metric,
+                            "fixed-retrieval-panel",
+                        ),
+                    )
+                    if scores[retriever] is not None else (None, None)
+                )
+
             complete = (
                 complete_matrix
                 and all(scores[retriever] is not None for retriever in families)
             )
+            macro_query_metrics = []
+            macro_query_scores = []
+            if complete:
+                for query_id in ordered_cohort:
+                    per_query_scores = [
+                        query_maps[(chunking_id, retriever)][query_id]
+                        for retriever in families
+                    ]
+                    macro_value = sum(per_query_scores) / len(families)
+                    macro_query_metrics.append({
+                        "query_id": query_id,
+                        "score": macro_value,
+                    })
+                    macro_query_scores.append(macro_value)
             macro_score = (
-                sum(float(scores[retriever]) for retriever in families) / 3.0
-                if complete else None
+                sum(macro_query_scores) / len(macro_query_scores)
+                if macro_query_scores else None
+            )
+            macro_ci = (
+                _bootstrap_mean_ci(
+                    macro_query_scores,
+                    seed_parts=(dataset, chunking_id, metric, "retriever-macro-panel"),
+                )
+                if complete else (None, None)
             )
             output.append({
                 "dataset": dataset,
@@ -1028,20 +1061,36 @@ def chunking_panel_scores(
                 "chunking_configuration_id": chunking_id,
                 "metric": metric,
                 "dense_score": scores["Dense"],
+                "dense_ci_low": intervals["Dense"][0],
+                "dense_ci_high": intervals["Dense"][1],
                 "bm25_score": scores["BM25"],
+                "bm25_ci_low": intervals["BM25"][0],
+                "bm25_ci_high": intervals["BM25"][1],
                 "hybrid_score": scores["Hybrid"],
+                "hybrid_ci_low": intervals["Hybrid"][0],
+                "hybrid_ci_high": intervals["Hybrid"][1],
                 "macro_score": macro_score,
+                "macro_ci_low": macro_ci[0],
+                "macro_ci_high": macro_ci[1],
                 "retrieval_configuration_ids": retrieval_ids,
                 "complete_panel": complete,
                 "common_query_count": len(cohort),
+                "macro_query_metrics": macro_query_metrics,
                 "panel_missing_combinations": ", ".join(sorted(set(incomplete_combinations))),
                 "duplicate_query_combinations": ", ".join(sorted(set(duplicate_query_groups))),
+                # Backwards-compatible labels used by the dashboard table.
+                "missing_retrievers": ", ".join(sorted(set(incomplete_combinations))),
+                "duplicate_retrievers": ", ".join(sorted(set(duplicate_query_groups))),
+                "changed_baselines": ", ".join(sorted(set(incomplete_combinations))),
                 "baseline_errors": baseline_errors,
                 "baseline_configuration_ids": {
                     family_name: next(iter(ids)) if len(ids) == 1 else None
                     for family_name, ids in baseline_ids.items()
                 },
                 "panel_weighting": {"Dense": 1 / 3, "BM25": 1 / 3, "Hybrid": 1 / 3},
+                "ci_confidence": 0.95,
+                "bootstrap_method": "percentile bootstrap over common query cohort",
+                "bootstrap_replicates": 1000,
             })
     return sorted(
         output,
@@ -1058,7 +1107,7 @@ def chunking_panel_family_winners(
     rows: Sequence[Mapping[str, Any]],
     metric: str = "recall",
 ) -> dict[str, dict[str, Any]]:
-    """Select one representative per family by equal dataset/retriever macro mean."""
+    """Select a family winner using equal dataset weights and hierarchical CI."""
     scored = chunking_panel_scores(rows, metric)
     all_datasets = {str(row.get("dataset") or "") for row in scored}
     grouped: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
@@ -1078,16 +1127,36 @@ def chunking_panel_family_winners(
             dataset: float(by_dataset[dataset]["macro_score"])
             for dataset in sorted(all_datasets)
         }
+        dataset_query_scores = {
+            dataset: [
+                float(query["score"])
+                for query in by_dataset[dataset].get("macro_query_metrics") or []
+                if _finite_metric(query.get("score")) is not None
+            ]
+            for dataset in sorted(all_datasets)
+        }
+        macro_ci = _bootstrap_hierarchical_ci(
+            dataset_query_scores,
+            seed_parts=(family, configuration_id, metric, "equal-dataset-query-bootstrap"),
+        )
         candidate = {
             "chunker": family,
             "chunking_configuration_id": configuration_id,
             "metric": metric,
             "macro_score": sum(dataset_scores.values()) / len(dataset_scores),
+            "macro_ci_low": macro_ci[0],
+            "macro_ci_high": macro_ci[1],
             "dataset_scores": dataset_scores,
             "dataset_count": len(dataset_scores),
+            "query_count_by_dataset": {
+                dataset: len(values) for dataset, values in dataset_query_scores.items()
+            },
             "retrieval_configuration_ids": dict(
                 by_dataset[sorted(by_dataset)[0]].get("baseline_configuration_ids") or {}
             ),
+            "ci_confidence": 0.95,
+            "bootstrap_method": "hierarchical equal-dataset / query percentile bootstrap",
+            "bootstrap_replicates": 1000,
         }
         candidates.setdefault(family, []).append(candidate)
 
