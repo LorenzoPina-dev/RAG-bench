@@ -72,6 +72,8 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
         "pipeline-task-detail",
         "artifact-catalog-table",
         "selection-experiment-id",
+        "load-frozen-selection",
+        "frozen-selection-load-status",
         "config-ids-embedding",
     ):
         assert component_id in components
