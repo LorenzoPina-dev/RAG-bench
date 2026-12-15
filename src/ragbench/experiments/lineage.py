@@ -70,6 +70,7 @@ def record_configuration_node(
     status: str = "completed",
     started_at: str | None = None,
     failure_reason: str | None = None,
+    skip_reason: str | None = None,
 ) -> dict[str, Any]:
     """Create/update a DAG node, preserving its original start and transition history."""
     if phase not in _PARENT_PHASES:
@@ -93,6 +94,7 @@ def record_configuration_node(
             "status": status,
             "timestamp": now,
             **({"failure_reason": failure_reason} if failure_reason else {}),
+            **({"skip_reason": skip_reason} if skip_reason else {}),
         })
     timestamps = dict(existing.get("timestamps") or {})
     first_started = (
@@ -127,6 +129,8 @@ def record_configuration_node(
     }
     if failure_reason:
         node["failure_reason"] = failure_reason
+    if skip_reason or existing.get("skip_reason"):
+        node["skip_reason"] = skip_reason or existing.get("skip_reason")
     nodes[node_id] = node
     store._save_metadata()
     return node
@@ -258,10 +262,17 @@ def record_phase_configuration_nodes(
             record for record in artifact_records.get("eligibility", [])
             if str(record.get("configuration_id") or "") == configuration_id
         ]
+        skip_reason = None
         if phase == "chunking" and eligibility_rows and not bool(
             eligibility_rows[0].get("eligible")
         ):
             node_status = "skipped"
+            eligibility = eligibility_rows[0]
+            skip_reason = str(eligibility.get("reason") or "configuration_not_eligible")
+            observed = eligibility.get("minimum_chunks_per_question")
+            required = eligibility.get("required_minimum")
+            if observed is not None and required is not None:
+                skip_reason += f": minimum observed={observed}, required={required}"
         else:
             node_status = "skipped" if metrics_statuses == {"skipped"} else "completed"
         recorded.append(record_configuration_node(
@@ -273,6 +284,7 @@ def record_phase_configuration_nodes(
             output_artifact_ids=output_ids,
             metrics_artifact_id=metrics_id,
             status=node_status,
+            skip_reason=skip_reason,
         ))
     return recorded
 
