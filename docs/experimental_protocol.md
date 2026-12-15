@@ -32,7 +32,9 @@ a frozen selection snapshot in a completed comparison experiment and may only
 execute the exact selected configuration IDs. Dataset revision, subset and seed must
 match. The selection ID includes the subset identity; legacy snapshots without
 a subset identity are rejected for a new confirmation run. The test experiment is stored separately and records the validation
-experiment and selection ID. For branch-based experiments, the snapshot keeps
+experiment and selection ID. Snapshots use schema version 2; their selection
+signature covers the selected IDs, subset identity and source metrics artifact
+IDs. Loading verifies provenance completeness and the signature. For branch-based experiments, the snapshot keeps
 the provenance of every selected phase/configuration artifact, including
 multiple branch artifacts that share a retrieval configuration ID.
 
@@ -55,7 +57,11 @@ YAML grid:
 - Hybrid baseline: RRF, Top-10, candidate pool 20, with the grid's fixed
   dense-weight setting.
 
-The baselines are resolved deterministically from the declared configuration
+The runner persists a `configuration_plan` in the root experiment manifest
+containing every runnable ID requested per phase. The Validation Lab freeze
+action checks that all planned chunker IDs and all three baseline retrieval IDs
+have actual output rows before selecting winners; a missing planned run blocks
+the freeze. The baselines are resolved deterministically from the declared configuration
 grid, not from observed validation or test performance. One identical
 retrieval configuration ID per Dense/BM25/Hybrid family must be used for every
 chunker. The score is rejected when a baseline is missing, duplicated or
