@@ -239,3 +239,70 @@ def test_frozen_configuration_ids_must_remain_runnable_in_current_grid():
                 "retrieval": ["retrieval-dense"],
             },
         )
+
+
+
+def test_load_validation_selection_rejects_missing_source_metrics_artifact(tmp_path):
+    store = ExperimentStore(
+        tmp_path,
+        "validation-artifact-check",
+        metadata={
+            "split_role": "comparison",
+            "split": "validation",
+            "dataset_id": "ragbench",
+            "dataset_revision": "rev-1",
+            "subset": "techqa",
+            "seed": 42,
+        },
+    )
+    store.write_parquet(
+        "chunking",
+        "metrics",
+        [{"configuration_id": "chunk-fixed", "status": "completed"}],
+        configuration_id="chunking-batch",
+    )
+    store.finish()
+    freeze_experiment_selection(
+        tmp_path,
+        "validation-artifact-check",
+        selected_configurations={"chunking": "chunk-fixed"},
+        primary_metric="recall_at_10",
+    )
+
+    store.artifact_path("chunking", "metrics").unlink()
+    with pytest.raises(ValueError, match="Cannot read source metrics artifact"):
+        load_validation_selection(tmp_path, "validation-artifact-check")
+
+
+def test_load_validation_selection_rejects_changed_source_artifact_id(tmp_path):
+    store = ExperimentStore(
+        tmp_path,
+        "validation-artifact-id-check",
+        metadata={
+            "split_role": "comparison",
+            "split": "validation",
+            "dataset_id": "ragbench",
+            "dataset_revision": "rev-1",
+            "subset": "techqa",
+            "seed": 42,
+        },
+    )
+    store.write_parquet(
+        "chunking",
+        "metrics",
+        [{"configuration_id": "chunk-fixed", "status": "completed"}],
+        configuration_id="chunking-batch",
+    )
+    store.finish()
+    freeze_experiment_selection(
+        tmp_path,
+        "validation-artifact-id-check",
+        selected_configurations={"chunking": "chunk-fixed"},
+        primary_metric="recall_at_10",
+    )
+
+    stage = store.metadata["stages"]["chunking/metrics"]
+    stage["artifact_id"] = "sha256:changed"
+    store._save_metadata()
+    with pytest.raises(ValueError, match="artifact is missing or has changed"):
+        load_validation_selection(tmp_path, "validation-artifact-id-check")
