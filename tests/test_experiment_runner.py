@@ -6,6 +6,7 @@ import pytest
 from ragbench.core.configuration import generate_phase_configs, load_benchmark_config
 import ragbench.api as api
 import ragbench.experiments.runner as runner
+from ragbench.experiments.phase_engines import _dataset_input_id
 from ragbench.experiments.runner import (
     _prepare_chunk_input,
     _prepare_stage_inputs,
@@ -34,7 +35,13 @@ def test_phase_runner_persists_results_and_skips_matching_completed_stage(
                       input_artifact_id=None, resume=False):
         config_id = configuration_ids[0]
         fingerprint = stable_hash([config_id], 64)
-        source_id = input_artifact_id or f"sha256:{stable_hash(['task-1'], 64)}"
+        source_id = input_artifact_id or _dataset_input_id(
+            samples,
+            dataset_id=benchmark_config.settings.dataset_id,
+            revision=benchmark_config.settings.revision,
+            phase="chunking",
+            model_name=benchmark_config.settings.embedding_model,
+        )
         artifact_names = {
             "eligibility": f"eligibility_{config_id}",
             "chunks": f"chunks_{config_id}",
@@ -213,7 +220,7 @@ def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
 
 def test_chunking_artifact_is_pinned_as_downstream_input(tmp_path):
     sample = SimpleNamespace(task_id="task-1", sample_id="task-1")
-    sample_input_id = f"sha256:{stable_hash(['task-1'], 64)}"
+    sample_input_id = _dataset_input_id([sample])
     store = ExperimentStore(tmp_path, "stage-chain")
     records = [
         {
@@ -262,7 +269,14 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
     benchmark = load_benchmark_config()
     sample = SimpleNamespace(task_id="task-1", sample_id="task-1")
     store = ExperimentStore(tmp_path, "phase-inputs")
-    input_id = f"sha256:{stable_hash(['task-1'], 64)}"
+    input_id = _dataset_input_id([sample])
+    query_input_id = _dataset_input_id(
+        [sample],
+        dataset_id=benchmark.settings.dataset_id,
+        revision=benchmark.settings.revision,
+        phase="query_processing",
+        model_name=benchmark.settings.llm,
+    )
     chunk_records = [
         {
             "configuration_id": "recursive-base",
@@ -313,7 +327,7 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
         "transformed_queries",
         query_artifacts,
         configuration_id="query-grid",
-        input_artifact_ids=[input_id],
+        input_artifact_ids=[query_input_id],
     )
     store.write_parquet(
         "query_processing",
@@ -323,7 +337,7 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
             for config_id in (query_id, alternate_query_id)
         ],
         configuration_id="query-grid",
-        input_artifact_ids=[input_id],
+        input_artifact_ids=[query_input_id],
     )
     independent_query_input = _prepare_stage_inputs(
         store, "retrieval", [sample], benchmark, "techqa", None,
@@ -479,7 +493,20 @@ def test_benchmark_passes_chunk_embedding_and_query_artifacts_to_retrieval(
     def fake_phase(phase, samples, **kwargs):
         observed[phase] = kwargs
         store = kwargs["store"]
-        dataset_input_id = f"sha256:{stable_hash(['task-1'], 64)}"
+        chunking_input_id = _dataset_input_id(
+            samples,
+            dataset_id=benchmark.settings.dataset_id,
+            revision=benchmark.settings.revision,
+            phase="chunking",
+            model_name=benchmark.settings.embedding_model,
+        )
+        query_input_id = _dataset_input_id(
+            samples,
+            dataset_id=benchmark.settings.dataset_id,
+            revision=benchmark.settings.revision,
+            phase="query_processing",
+            model_name=benchmark.settings.llm,
+        )
         if phase == "chunking":
             store.write_parquet(
                 "chunking", "chunks",
@@ -492,7 +519,7 @@ def test_benchmark_passes_chunk_embedding_and_query_artifacts_to_retrieval(
                         "question_id": 0, "task_id": "task-1",
                     },
                 }],
-                configuration_id="chunk-grid", input_artifact_ids=[dataset_input_id],
+                configuration_id="chunk-grid", input_artifact_ids=[chunking_input_id],
             )
         elif phase == "embedding":
             vectors = [{
@@ -522,7 +549,7 @@ def test_benchmark_passes_chunk_embedding_and_query_artifacts_to_retrieval(
             }]
             store.write_parquet(
                 "query_processing", "transformed_queries", query_records,
-                configuration_id="query-grid", input_artifact_ids=[dataset_input_id],
+                configuration_id="query-grid", input_artifact_ids=[query_input_id],
             )
             store.write_parquet(
                 "query_processing", "metrics",
@@ -531,7 +558,7 @@ def test_benchmark_passes_chunk_embedding_and_query_artifacts_to_retrieval(
                     "status": "completed",
                     "metrics": {"query_processing": {"transform_success": 1.0}},
                 }],
-                configuration_id="query-grid", input_artifact_ids=[dataset_input_id],
+                configuration_id="query-grid", input_artifact_ids=[query_input_id],
             )
         return {"phase": phase}
 

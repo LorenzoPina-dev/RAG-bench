@@ -25,8 +25,44 @@ def _task_id(sample: Any) -> str:
     return str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
 
 
-def _dataset_input_id(samples: Sequence[Any]) -> str:
-    return "sha256:" + stable_hash([_task_id(sample) for sample in samples], 64)
+def _dataset_input_id(
+    samples: Sequence[Any],
+    *,
+    dataset_id: str | None = None,
+    revision: str | None = None,
+    phase: str = "chunking",
+    model_name: str | None = None,
+) -> str:
+    """Fingerprint source content, not only task IDs, for safe artifact reuse."""
+    payload = []
+    for sample in samples:
+        row = {
+            "task_id": _task_id(sample),
+            "sample_id": str(getattr(sample, "sample_id", "") or ""),
+            "question": str(getattr(sample, "question", "") or ""),
+        }
+        if phase != "query_processing":
+            # Chunk boundaries and alignment metrics depend on these source
+            # documents and all independently stored annotation variants.
+            row.update({
+                "documents": [str(value or "") for value in (getattr(sample, "documents", None) or [])],
+                "gold_variants": list(getattr(sample, "gold_variants", None) or []),
+                "relevant_sentence_ids": list(getattr(sample, "relevant_sentence_ids", None) or []),
+                "utilized_sentence_ids": list(getattr(sample, "utilized_sentence_ids", None) or []),
+                "verified_reference_answer": getattr(sample, "verified_reference_answer", None),
+                "original_generated_response": getattr(sample, "original_generated_response", None),
+                "metadata": dict(getattr(sample, "metadata", {}) or {}),
+            })
+        payload.append(row)
+    fingerprint = {
+        "schema": "ragbench-source-input-v2",
+        "dataset_id": dataset_id,
+        "revision": revision,
+        "phase": phase,
+        "model_name": model_name,
+        "samples": payload,
+    }
+    return "sha256:" + stable_hash(fingerprint, 64)
 
 
 def _phase_rows(benchmark_config: Any, phase: str,
@@ -250,7 +286,13 @@ def run_chunking_phase(
 
     samples = list(samples)
     rows = _phase_rows(benchmark_config, "chunking", configuration_ids)
-    input_id = input_artifact_id or _dataset_input_id(samples)
+    input_id = input_artifact_id or _dataset_input_id(
+        samples,
+        dataset_id=benchmark_config.settings.dataset_id,
+        revision=benchmark_config.settings.revision,
+        phase="chunking",
+        model_name=benchmark_config.settings.embedding_model,
+    )
     config_fingerprint = _artifact_fingerprint(rows)
     artifact_names = ("eligibility", "chunks", "configuration_summary", "metrics")
     if resume:
@@ -767,7 +809,13 @@ def run_query_processing_phase(
 
     samples = list(samples)
     rows = _phase_rows(benchmark_config, "query_processing", configuration_ids)
-    input_id = _dataset_input_id(samples)
+    input_id = _dataset_input_id(
+        samples,
+        dataset_id=benchmark_config.settings.dataset_id,
+        revision=benchmark_config.settings.revision,
+        phase="query_processing",
+        model_name=benchmark_config.settings.llm,
+    )
     config_fingerprint = _artifact_fingerprint(rows)
     artifact_names = ("transformed_queries", "configuration_summary", "metrics")
     if resume:

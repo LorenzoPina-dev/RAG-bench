@@ -192,8 +192,8 @@ def test_checkpoint_requires_matching_full_input_fingerprint(tmp_path):
 def test_phase_resume_skips_configurations_with_completed_checkpoints(
     tmp_path, monkeypatch
 ):
-    from dataclasses import asdict
-
+    import ragbench.experiments.phase_engines as phase_engines
+    import ragbench.query_processing.factory as query_factory
     import ragbench.experiments.runner as runner
     from ragbench.core.configuration import generate_phase_configs, load_benchmark_config
 
@@ -208,51 +208,29 @@ def test_phase_resume_skips_configurations_with_completed_checkpoints(
         sample_id="task-checkpoint",
         question="A question?",
         documents=["A source document."],
+        gold_variants=[],
     )
-    chunk_records = [
-        {
-            "configuration_id": "chunk-source",
-            "chunk_id": "chunk-source-1",
-            "task_id": "task-checkpoint",
-            "question_id": 0,
-            "text": "Persisted source chunk",
-            "metadata": {
-                "chunker": "recursive",
-                "chunker_params": {"chunk_size": 128, "chunk_overlap": 16},
-            },
-        }
-    ]
     store = ExperimentStore(tmp_path, "phase-resume")
-    calls = []
+    transform_calls = []
 
-    def fake_run(phase, samples, **kwargs):
-        calls.append(phase)
-        cfg = kwargs["configurations"][0]
-        result = {
-            "config": asdict(cfg),
-            "dettagli": [
-                {
-                    "task_id": "task-checkpoint",
-                    "sample_id": "task-checkpoint",
-                    "question": "A question?",
-                    "transformed_query": "A rewritten question?",
-                    "subquestions": [],
-                    "retrieved": [],
-                    "total_latency_s": 0.1,
-                    "retrieval": {"sentence": {"evaluable": True}},
-                }
-            ],
-        }
-        kwargs["on_result"](cfg, result)
-        return [result]
+    class FakeTransform:
+        def run(self, _bundle):
+            transform_calls.append("query")
+            return SimpleNamespace(query_str="A rewritten question?")
 
-    monkeypatch.setattr("ragbench.experiments.esegui_esperimento", fake_run)
-    original_write_stage = runner._write_stage
+    monkeypatch.setattr(
+        query_factory,
+        "costruisci_query_transform",
+        lambda *_args, **_kwargs: FakeTransform(),
+    )
+    original_write_phase = phase_engines._write_phase
 
     def simulated_interruption(*args, **kwargs):
         raise RuntimeError("simulated interruption after checkpoint")
 
-    monkeypatch.setattr(runner, "_write_stage", simulated_interruption)
+    # The independent query engine checkpoints task output before final phase
+    # artifacts are written. Interrupt at that exact boundary.
+    monkeypatch.setattr(phase_engines, "_write_phase", simulated_interruption)
     with pytest.raises(RuntimeError, match="simulated interruption"):
         runner.run_benchmark_phase(
             "query_processing",
@@ -260,35 +238,80 @@ def test_phase_resume_skips_configurations_with_completed_checkpoints(
             benchmark_config=benchmark,
             configuration_ids=[configuration_id],
             store=store,
-            input_artifact_id="sha256:chunk-input",
-            chunk_records=chunk_records,
-            chunk_configuration_id="chunk-source",
         )
 
-    assert store.read_checkpoint(
-        "query_processing", configuration_id, "wrong-fingerprint"
-    ) is None
     checkpoint_dir = store.root / ".checkpoints" / "query_processing"
     assert list(checkpoint_dir.glob("*.json"))
+    assert transform_calls == ["query"]
 
-    def unexpected_execution(*args, **kwargs):
-        raise AssertionError("completed configuration must not run again")
+    def unexpected_transform(*_args, **_kwargs):
+        raise AssertionError("completed query transform must not run again")
 
-    monkeypatch.setattr("ragbench.experiments.esegui_esperimento", unexpected_execution)
-    monkeypatch.setattr(runner, "_write_stage", original_write_stage)
+    monkeypatch.setattr(
+        query_factory,
+        "costruisci_query_transform",
+        unexpected_transform,
+    )
+    monkeypatch.setattr(phase_engines, "_write_phase", original_write_phase)
     resumed = runner.run_benchmark_phase(
         "query_processing",
         [sample],
         benchmark_config=benchmark,
         configuration_ids=[configuration_id],
         store=store,
-        input_artifact_id="sha256:chunk-input",
-        chunk_records=chunk_records,
-        chunk_configuration_id="chunk-source",
         resume=True,
     )
 
     assert resumed["phase"] == "query_processing"
-    assert calls == ["query_processing"]
+    assert transform_calls == ["query"]
     assert store.metadata["phase_progress"]["query_processing"]["status"] == "completed"
     assert not checkpoint_dir.exists()
+    assert store.read_parquet("query_processing", "transformed_queries")[0][
+        "transformed_query"
+    ] == "A rewritten question?"
+
+
+
+def test_dataset_input_fingerprint_tracks_phase_owned_content():
+    from ragbench.experiments.phase_engines import _dataset_input_id
+
+    original = SimpleNamespace(
+        task_id="task-1",
+        sample_id="task-1",
+        question="What changed?",
+        documents=["Document A"],
+        gold_variants=[{"annotating_model_name": "GPT", "documents_sentences": [["gold"]]}],
+        metadata={},
+    )
+    changed_corpus = SimpleNamespace(
+        task_id="task-1",
+        sample_id="task-1",
+        question="What changed?",
+        documents=["Document B"],
+        gold_variants=[{"annotating_model_name": "GPT", "documents_sentences": [["gold"]]}],
+        metadata={},
+    )
+    chunking_a = _dataset_input_id(
+        [original], dataset_id="dataset", revision="rev-1",
+        phase="chunking", model_name="embedding-model",
+    )
+    chunking_b = _dataset_input_id(
+        [changed_corpus], dataset_id="dataset", revision="rev-1",
+        phase="chunking", model_name="embedding-model",
+    )
+    query_a = _dataset_input_id(
+        [original], dataset_id="dataset", revision="rev-1",
+        phase="query_processing", model_name="llm-model",
+    )
+    query_b = _dataset_input_id(
+        [changed_corpus], dataset_id="dataset", revision="rev-1",
+        phase="query_processing", model_name="llm-model",
+    )
+    query_new_model = _dataset_input_id(
+        [original], dataset_id="dataset", revision="rev-1",
+        phase="query_processing", model_name="another-llm",
+    )
+
+    assert chunking_a != chunking_b
+    assert query_a == query_b
+    assert query_a != query_new_model

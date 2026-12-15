@@ -657,6 +657,26 @@ def run_benchmark_phase(
             "llm": benchmark_config.settings.llm,
         },
     )
+    # A caller-supplied store must still be pinned to the current source/model
+    # identity. Never silently attach new phase artifacts to a different dataset.
+    resolved_split = split or benchmark_config.settings.split_roles["comparison"]
+    expected_store_identity = {
+        "dataset_id": benchmark_config.settings.dataset_id,
+        "dataset_revision": benchmark_config.settings.revision,
+        "subset": subset,
+        "split": resolved_split,
+        "embedding_model": benchmark_config.settings.embedding_model,
+        "llm": benchmark_config.settings.llm,
+    }
+    for key, value in expected_store_identity.items():
+        previous = store.metadata.get(key)
+        if previous not in (None, value):
+            raise ValueError(
+                f"Experiment store {key}={previous!r} does not match "
+                f"the active benchmark value {value!r}."
+            )
+        store.metadata[key] = value
+    store._save_metadata()
 
     # These phases have independent engines; they never invoke the end-to-end
     # RAG executor or build an index as a side effect.
@@ -1084,11 +1104,14 @@ def prepare_chunk_input(
                 "chunking_configuration_id requires a completed chunking phase."
             )
         return None
-    sample_identity = [
-        str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
-        for sample in samples
-    ]
-    expected_input_id = f"sha256:{stable_hash(sample_identity, 64)}"
+    from .phase_engines import _dataset_input_id
+    expected_input_id = _dataset_input_id(
+        samples,
+        dataset_id=store.metadata.get("dataset_id"),
+        revision=store.metadata.get("dataset_revision"),
+        phase="chunking",
+        model_name=store.metadata.get("embedding_model"),
+    )
     if chunk_stage.get("status") != "completed" or chunk_stage.get(
         "input_artifact_ids"
     ) != [expected_input_id]:
@@ -1197,10 +1220,14 @@ def prepare_stage_inputs(
         raise ValueError(
             f"Saved {source_phase} outputs require the matching saved chunk artifact."
         )
-    expected_query_input = "sha256:" + stable_hash([
-        str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
-        for sample in samples
-    ], 64)
+    from .phase_engines import _dataset_input_id
+    expected_query_input = _dataset_input_id(
+        samples,
+        dataset_id=benchmark.settings.dataset_id,
+        revision=benchmark.settings.revision,
+        phase="query_processing",
+        model_name=benchmark.settings.llm,
+    )
     for artifact_name in artifact_names:
         artifact = store.metadata["stages"].get(f"{source_phase}/{artifact_name}")
         if not artifact or artifact.get("status") != "completed":

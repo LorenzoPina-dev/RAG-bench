@@ -136,7 +136,7 @@ Ogni artefatto è registrato nello store dell'esperimento con:
 - stato e metadati della fase;
 - sintesi in `summary.json`.
 
-Gli artefatti finali sono scritti come Parquet e indicizzati nei metadati dello store. Il downstream deve validare la provenienza: per esempio, il set di vettori deve corrispondere esattamente agli stessi `chunk_id` dell'artefatto chunk selezionato. Una mancata corrispondenza genera un errore, non un fallback silenzioso.
+Gli artefatti finali sono scritti come Parquet e indicizzati nei metadati dello store. Le fingerprint degli input identificano contenuto sorgente, dataset, revisione e modello pertinente, non soltanto i `task_id`: chunking include documenti e varianti gold, query processing include la domanda e il modello LLM. In questo modo una modifica al corpus invalida chunking e gli strati downstream, ma non invalida inutilmente la trasformazione della stessa domanda. Il downstream valida inoltre la provenienza: per esempio, il set di vettori deve corrispondere esattamente agli stessi `chunk_id` dell'artefatto chunk selezionato. Una mancata corrispondenza genera un errore, non un fallback silenzioso.
 
 Le modalità di selezione upstream sono:
 - `top`: una configurazione;
