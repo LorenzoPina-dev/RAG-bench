@@ -5,6 +5,7 @@ import pytest
 from ragbench.experiments.dashboard_studio import (
     chunking_panel_family_winners,
     chunking_panel_scores,
+    validate_chunking_panel_coverage,
     retrieval_interaction_rows,
     retrieval_matrix_figure,
     validation_confirmation_comparison_rows,
@@ -423,3 +424,56 @@ def test_validation_test_duplicate_query_ids_suppress_bootstrap_intervals(tmp_pa
     assert dense["delta_recall_ci_low"] is None
     assert dense["delta_recall_ci_high"] is None
     assert "Duplicate query IDs" in dense["comparison_note"]
+
+
+
+def test_fixed_panel_coverage_requires_every_planned_chunker_config_and_baseline():
+    plan = {
+        "chunking": ["chunk-fixed-1", "chunk-recursive-1"],
+        "retrieval": ["dense-fixed", "bm25-fixed", "hybrid-fixed"],
+        "embedding": ["embed-fixed"],
+    }
+    baselines = {
+        "dense": "dense-fixed",
+        "sparse": "bm25-fixed",
+        "hybrid": "hybrid-fixed",
+    }
+    rows = []
+    for chunk_id in plan["chunking"]:
+        for retriever, retrieval_id in (
+            ("Dense", "dense-fixed"),
+            ("BM25", "bm25-fixed"),
+            ("Hybrid", "hybrid-fixed"),
+        ):
+            rows.append({
+                "chunking_configuration_id": chunk_id,
+                "retriever": retriever,
+                "retrieval_configuration_id": retrieval_id,
+                "embedding_configuration_id": "embed-fixed",
+            })
+
+    coverage = validate_chunking_panel_coverage(
+        plan,
+        rows,
+        panel_chunking_ids=plan["chunking"],
+        panel_baseline_ids=baselines,
+    )
+    assert coverage["chunking"] == set(plan["chunking"])
+    assert coverage["retrieval"] == set(plan["retrieval"])
+    assert coverage["embedding"] == {"embed-fixed"}
+
+    with pytest.raises(ValueError, match="risultati incompleti"):
+        validate_chunking_panel_coverage(
+            plan,
+            rows[:-1],
+            panel_chunking_ids=plan["chunking"],
+            panel_baseline_ids=baselines,
+        )
+
+    with pytest.raises(ValueError, match="manifest non contiene"):
+        validate_chunking_panel_coverage(
+            {**plan, "chunking": ["chunk-fixed-1"]},
+            rows,
+            panel_chunking_ids=plan["chunking"],
+            panel_baseline_ids=baselines,
+        )
