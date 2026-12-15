@@ -54,6 +54,8 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
         "overview-recent-activity",
         "overview-open-lineage",
         "overview-open-runs",
+        "overview-new-experiment",
+        "workspace-page-actions",
         "overview-diagnostics",
         "workspace-page-description",
         "studio-preview-dataset",
@@ -128,6 +130,12 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
     tab_labels = {tab.value: tab.label for tab in tabs.children}
     assert tab_labels["configuration"] == "Configurazione run"
     assert tab_labels["progress"] == "Avanzamento"
+    navigation_callback = next(
+        callback
+        for callback in app.callback_map.values()
+        if any(item["id"] == "overview-new-experiment" for item in callback["inputs"])
+    )
+    assert navigation_callback is not None
     visible_component_text = " ".join(
         str(getattr(component, "children", ""))
         for component in _walk_components(app.layout)
