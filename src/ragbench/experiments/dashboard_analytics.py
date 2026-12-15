@@ -94,6 +94,17 @@ def _first_number(value: Mapping[str, Any], paths: Sequence[Sequence[str]]) -> f
     return None
 
 
+def _first_metric(value: Mapping[str, Any], paths: Sequence[Sequence[str]]) -> float | None:
+    for path in paths:
+        candidate = _path_value(value, path)
+        if isinstance(candidate, bool):
+            return float(candidate)
+        result = _number(candidate)
+        if result is not None:
+            return result
+    return None
+
+
 def _config_label(node: Mapping[str, Any]) -> str:
     strategy = str(node.get("strategy") or "")
     configuration = node.get("configuration") or {}
@@ -197,7 +208,7 @@ def _phase_primary(phase: str, metrics: Mapping[str, Any]) -> tuple[str, str, fl
     label, direction, paths = candidates.get(
         phase, ("Metrica primaria", "max", ())
     )
-    return label, direction, _first_number(metrics, paths)
+    return label, direction, _first_metric(metrics, paths)
 
 
 def build_live_analytics(
@@ -241,7 +252,10 @@ def build_live_analytics(
             config = node.get("configuration") or {}
             strategy = str(
                 node.get("strategy")
-                or (metadata.get("upstream_configuration_ids") or {}).get(phase)
+                or next(
+                    (record.get("strategy") for record in metric_records if record.get("strategy")),
+                    None,
+                )
                 or config.get("strategy")
                 or ""
             )
