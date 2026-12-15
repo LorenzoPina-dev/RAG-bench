@@ -442,6 +442,36 @@ def test_chunking_panel_candidate_comparisons_use_paired_equal_dataset_bootstrap
     assert chunking_panel_pairwise_comparisons(rows, "recall") == comparisons
 
 
+def test_chunking_panel_candidate_comparison_suppresses_mismatched_query_cohorts():
+    rows = []
+    retrieval_ids = {"Dense": "dense-fixed", "BM25": "bm25-fixed", "Hybrid": "hybrid-fixed"}
+    candidate_queries = {
+        "Dense": {"q1": 0.8, "q2": 0.7},
+        "BM25": {"q1": 0.6, "q2": 0.7},
+        "Hybrid": {"q1": 0.7, "q2": 0.5},
+    }
+    reference_queries = {
+        "Dense": {"q1": 0.7, "q3": 0.6},
+        "BM25": {"q1": 0.5, "q3": 0.6},
+        "Hybrid": {"q1": 0.6, "q3": 0.4},
+    }
+    for chunking_id, metrics in (
+        ("fixed-a", candidate_queries),
+        ("fixed-b", reference_queries),
+    ):
+        for retriever, retrieval_id in retrieval_ids.items():
+            rows.append(
+                _panel_row("fixed", chunking_id, retriever, retrieval_id, metrics[retriever])
+            )
+
+    comparison = chunking_panel_pairwise_comparisons(rows, "recall")[0]
+    assert comparison["comparison_valid"] is False
+    assert comparison["delta_macro_score"] is None
+    assert comparison["delta_ci_low"] is None
+    assert comparison["delta_ci_high"] is None
+    assert "Query cohort differs" in comparison["comparison_note"]
+
+
 def test_validation_test_duplicate_query_ids_suppress_bootstrap_intervals(tmp_path):
     validation = _write_retrieval_store(
         tmp_path,
