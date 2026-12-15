@@ -1095,8 +1095,12 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     ], style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(180px,1fr))", "gap": "12px"}),
                     html.Div([
                         html.Label("Validation selection source (obbligatorio per Test)"),
-                        dcc.Input(id="selection-experiment-id", type="text", placeholder="ID dell'esperimento validation congelato", value="", className="bench-text-input"),
-                        html.P("Le run Test vengono create in un nuovo experiment store e consumano lo snapshot dell'esperimento validation indicato."),
+                        html.Div([
+                            dcc.Input(id="selection-experiment-id", type="text", placeholder="ID dell'esperimento validation congelato", value="", className="bench-text-input"),
+                            html.Button("Carica snapshot congelato", id="load-frozen-selection", n_clicks=0),
+                        ], className="bench-freeze-actions"),
+                        html.Div(id="frozen-selection-load-status", className="bench-inline-summary"),
+                        html.P("Il caricamento precompila split Test, fasi e configurazioni congelate. La run Test viene salvata in uno store separato."),
                     ], className="bench-input-panel"),
                     html.H3("Fasi"),
                     dcc.Checklist(id="phases", options=phase_options,
@@ -1619,6 +1623,85 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         else:
             diagnostics.append(html.Div("Nessun errore o motivo di skip registrato.", className="bench-empty-state"))
         return banner, cards, snapshot.get("rows") or [], diagnostics
+
+    @app.callback(
+        Output("phases", "value", allow_duplicate=True),
+        Output("config-ids-chunking", "value", allow_duplicate=True),
+        Output("config-ids-query_processing", "value", allow_duplicate=True),
+        Output("config-ids-retrieval", "value", allow_duplicate=True),
+        Output("config-ids-reranking", "value", allow_duplicate=True),
+        Output("config-ids-prompting", "value", allow_duplicate=True),
+        Output("config-ids-embedding", "value", allow_duplicate=True),
+        Output("split-role", "value", allow_duplicate=True),
+        Output("select-chunking", "value", allow_duplicate=True),
+        Output("select-query", "value", allow_duplicate=True),
+        Output("select-retrieval", "value", allow_duplicate=True),
+        Output("select-reranking", "value", allow_duplicate=True),
+        Output("studio-tabs", "value", allow_duplicate=True),
+        Output("frozen-selection-load-status", "children"),
+        Input("load-frozen-selection", "n_clicks"),
+        State("selection-experiment-id", "value"),
+        prevent_initial_call=True,
+    )
+    def load_frozen_test_selection(_click, selection_experiment_id):
+        if not selection_experiment_id:
+            return (no_update,) * 13 + ("Inserisci l'ID dell'esperimento validation.",)
+        try:
+            from ragbench.experiments.protocol import load_validation_selection
+
+            snapshot = load_validation_selection(root, str(selection_experiment_id).strip())
+            selected = {
+                phase: list(ids)
+                for phase, ids in (snapshot.get("selected_configurations") or {}).items()
+            }
+            phases = validate_phase_dependencies(tuple(selected))
+            retrieval_ids = selected.get("retrieval") or []
+            retrieval_by_id = {
+                str(row["configuration_id"]): row
+                for row in configuration_rows["retrieval"]
+            }
+            retrieval_by_id.update({
+                str(row["configuration_id"]): row
+                for row in generate_phase_configs(config, "retrieval")
+            })
+            dense_or_hybrid = any(
+                retrieval_by_id.get(config_id, {}).get("strategy") in {"dense", "hybrid"}
+                for config_id in retrieval_ids
+            )
+            if dense_or_hybrid and not selected.get("embedding"):
+                raise ValueError(
+                    "Lo snapshot contiene Dense/Hybrid ma non congela una configurazione embedding."
+                )
+            if any(config_id not in retrieval_by_id for config_id in retrieval_ids):
+                raise ValueError("Lo snapshot contiene un retrieval configuration ID non presente nella griglia corrente.")
+            values = {
+                phase: selected.get(phase, [])
+                for phase in ("chunking", "query_processing", "retrieval", "reranking", "prompting")
+            }
+            embedding_ids = selected.get("embedding", [])
+        except (ValueError, OSError) as exc:
+            return (no_update,) * 13 + (f"Snapshot non caricato: {exc}",)
+        total = sum(len(ids) for ids in selected.values())
+        return (
+            list(phases),
+            values["chunking"],
+            values["query_processing"],
+            values["retrieval"],
+            values["reranking"],
+            values["prompting"],
+            embedding_ids,
+            "confirmation",
+            "all",
+            "all",
+            "all",
+            "all",
+            "configuration",
+            (
+                f"Snapshot {snapshot['selection_id']} caricato · validation "
+                f"{snapshot['experiment_id']} · {total} configurazioni congelate · "
+                "nessun parametro può essere riottimizzato sul Test."
+            ),
+        )
 
     @app.callback(
         Output("phases", "value"),
