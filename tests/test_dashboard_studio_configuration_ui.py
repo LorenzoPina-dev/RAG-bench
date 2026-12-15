@@ -63,6 +63,7 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
         "chunking-panel-metric",
         "chunking-panel-score-graph",
         "chunking-panel-score-table",
+        "chunking-paired-comparison-table",
         "prepare-chunking-panel",
         "freeze-chunking-panel",
         "chunking-panel-action-status",
@@ -80,6 +81,9 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
     assert {f"nav-{key}" for key in ("overview", "studio", "validation", "test", "explorer", "lineage", "runs", "artifacts", "settings")}.issubset(components)
     retrieval_columns = {column["id"] for column in components["retrieval-interaction-table"].columns}
     assert {"recall_ci", "ndcg_ci"}.issubset(retrieval_columns)
+
+    paired_columns = {column["id"] for column in components["chunking-paired-comparison-table"].columns}
+    assert {"candidate_configuration_id", "reference_configuration_id", "delta_macro_ci", "multiple_comparison_adjustment"}.issubset(paired_columns)
 
     panel_columns = {column["id"] for column in components["chunking-panel-score-table"].columns}
     assert {"dense_ci", "bm25_ci", "hybrid_ci", "macro_ci", "common_query_count"}.issubset(panel_columns)
