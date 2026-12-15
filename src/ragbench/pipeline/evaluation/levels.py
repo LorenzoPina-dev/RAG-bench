@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from collections import OrderedDict
+from copy import deepcopy
+from threading import RLock
+from typing import Any, Callable, Dict, Optional
 
 import ragbench.config as config
 from ragbench.evaluation.metrics import (
@@ -14,6 +17,141 @@ from ragbench.evaluation.metrics import (
 )
 from ragbench.pipeline.evidence import diagnostiche_evidenza
 from ragbench.pipeline.types import ConfigEsperimento, EsitoPipeline
+from ragbench.utils.hashing import stable_hash
+
+
+# Metric computation is deterministic for fixed source documents, chunk
+# records, embeddings and gold alignment. Share results across staged
+# configurations without changing retrieval/generation timing measurements.
+_METRIC_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_METRIC_CACHE_MAXSIZE = 2048
+_METRIC_CACHE_LOCK = RLock()
+
+
+def _alignment_fingerprint(alignment: Any) -> Any:
+    if alignment is None:
+        return None
+
+    def sentence_payload(sentence: Any) -> dict[str, Any]:
+        return {
+            "sentence_id": getattr(sentence, "sentence_id", None),
+            "document_id": getattr(sentence, "document_id", None),
+            "question_id": getattr(sentence, "question_id", None),
+            "doc_idx": getattr(sentence, "doc_idx", None),
+            "sentence_text": getattr(sentence, "sentence_text", None),
+            "original_position": getattr(sentence, "original_position", None),
+            "metadata": dict(getattr(sentence, "metadata", {}) or {}),
+            "source_start": getattr(sentence, "source_start", None),
+            "source_end": getattr(sentence, "source_end", None),
+            "normalized_text": getattr(sentence, "normalized_text", None),
+        }
+
+    chunks = []
+    for chunk in getattr(alignment, "chunks", []) or []:
+        as_dict = getattr(chunk, "as_dict", None)
+        if callable(as_dict):
+            chunks.append(as_dict())
+        elif isinstance(chunk, dict):
+            chunks.append(dict(chunk))
+        else:
+            chunks.append({
+                "chunk_id": getattr(chunk, "chunk_id", None),
+                "sentence_ids": getattr(chunk, "sentence_ids", None),
+                "sentence_matches": getattr(chunk, "sentence_matches", None),
+                "text": getattr(chunk, "text", None),
+            })
+
+    return {
+        "question_id": getattr(alignment, "question_id", None),
+        "gold_sentence_ids": list(getattr(alignment, "gold_sentence_ids", []) or []),
+        "utilized_sentence_ids": list(getattr(alignment, "utilized_sentence_ids", []) or []),
+        "evaluable": bool(getattr(alignment, "evaluable", False)),
+        "reason": getattr(alignment, "reason", None),
+        "ambiguous_gold_sentence_ids": list(
+            getattr(alignment, "ambiguous_gold_sentence_ids", []) or []
+        ),
+        "sentence_to_chunks": dict(
+            getattr(alignment, "sentence_to_chunks", {}) or {}
+        ),
+        "unmatched_chunk_ids": list(
+            getattr(alignment, "unmatched_chunk_ids", []) or []
+        ),
+        "unmapped_gold_sentence_ids": list(
+            getattr(alignment, "unmapped_gold_sentence_ids", []) or []
+        ),
+        "unaligned_sentence_ids": list(
+            getattr(alignment, "unaligned_sentence_ids", []) or []
+        ),
+        "sentence_coverage_by_id": dict(
+            getattr(alignment, "sentence_coverage_by_id", {}) or {}
+        ),
+        "gold_chunk_ids": list(getattr(alignment, "gold_chunk_ids", []) or []),
+        "gold_chunk_ids_inclusive": list(
+            getattr(alignment, "gold_chunk_ids_inclusive", []) or []
+        ),
+        "chunks": chunks,
+        "sentence_records": [
+            sentence_payload(item)
+            for item in (getattr(alignment, "sentence_records", []) or [])
+        ],
+    }
+
+
+def _node_payload(node: Any, *, include_embedding: bool = False) -> dict[str, Any]:
+    if isinstance(node, dict):
+        metadata = dict(node.get("metadata") or {})
+        text = node.get("text", node.get("content", ""))
+        embedding = node.get("embedding")
+    else:
+        metadata = dict(getattr(node, "metadata", {}) or {})
+        text = node.get_content() if hasattr(node, "get_content") else str(node)
+        embedding = getattr(node, "embedding", None)
+    payload = {
+        "metadata": metadata,
+        "text": str(text or ""),
+        "node_id": getattr(node, "node_id", None),
+        "start_char_idx": getattr(node, "start_char_idx", None),
+        "end_char_idx": getattr(node, "end_char_idx", None),
+    }
+    if include_embedding:
+        try:
+            payload["embedding"] = list(embedding) if embedding is not None else None
+        except TypeError:
+            payload["embedding"] = repr(embedding)
+    return payload
+
+
+def _cached_metric(
+    namespace: str, payload: Any, compute: Callable[[], dict[str, Any]]
+) -> dict[str, Any]:
+    key = stable_hash(
+        {"cache_schema": 1, "namespace": namespace, "payload": payload}, 48
+    )
+    with _METRIC_CACHE_LOCK:
+        cached = _METRIC_CACHE.get(key)
+        if cached is not None:
+            _METRIC_CACHE.move_to_end(key)
+            return deepcopy(cached)
+        result = compute()
+        _METRIC_CACHE[key] = deepcopy(result)
+        while len(_METRIC_CACHE) > _METRIC_CACHE_MAXSIZE:
+            _METRIC_CACHE.popitem(last=False)
+        return deepcopy(result)
+
+
+def _cached_retrieval_metrics(
+    retrieved_ids: list[str], alignment: Any, k: int
+) -> Dict[str, Any]:
+    ordered_ids = [str(value) for value in retrieved_ids]
+    return _cached_metric(
+        "retrieval",
+        {
+            "ordered_chunk_ids": ordered_ids,
+            "k": int(k),
+            "alignment": _alignment_fingerprint(alignment),
+        },
+        lambda: valuta_retrieval_campione(ordered_ids, alignment, k=k),
+    )
 
 
 _RETRIEVAL_LEVELS = (
@@ -33,7 +171,7 @@ def valuta_retrieval(
     retrieval_mode: str,
 ) -> Dict[str, Any]:
     if retrieval_mode in ("controlled", "per_question"):
-        return valuta_retrieval_campione(retrieved_ids, alignment, k=k)
+        return _cached_retrieval_metrics(retrieved_ids, alignment, k)
 
     reason = "global_mode_requires_pooled_qrels"
     result = {
@@ -60,12 +198,24 @@ def valuta_chunking(
         cfg.chunker_kwargs.get("chunk_size")
         or cfg.chunker_kwargs.get("max_chunk_size")
     )
-    return calcola_metriche_chunking(
-        documents,
-        task_nodes,
-        target_chunk_size=int(target_chunk_size) if target_chunk_size else None,
-        expected_task_id=task_id,
-        alignment=alignment,
+    effective_target = int(target_chunk_size) if target_chunk_size else None
+    payload = {
+        "documents": [str(value or "") for value in documents],
+        "nodes": [_node_payload(node) for node in task_nodes],
+        "target_chunk_size": effective_target,
+        "expected_task_id": task_id,
+        "alignment": _alignment_fingerprint(alignment),
+    }
+    return _cached_metric(
+        "chunking",
+        payload,
+        lambda: calcola_metriche_chunking(
+            documents,
+            task_nodes,
+            target_chunk_size=effective_target,
+            expected_task_id=task_id,
+            alignment=alignment,
+        ),
     )
 
 
@@ -78,17 +228,60 @@ def valuta_embedding(
         if getattr(node, "embedding", None) is not None
     ]
     task_vectors = [list(node.embedding) for node in task_vector_nodes]
-    metrics = calcola_metriche_embedding(
-        task_vectors,
-        n_input_texts=len(task_nodes),
-        nodes=task_vector_nodes,
-        alignment=alignment,
+    payload = {
+        "n_input_texts": len(task_nodes),
+        "nodes": [
+            _node_payload(node, include_embedding=True)
+            for node in task_vector_nodes
+        ],
+        "alignment": _alignment_fingerprint(alignment),
+        "embedding_model": config.EMBED_MODEL,
+    }
+
+    def compute() -> Dict[str, Any]:
+        metrics = calcola_metriche_embedding(
+            task_vectors,
+            n_input_texts=len(task_nodes),
+            nodes=task_vector_nodes,
+            alignment=alignment,
+        )
+        metrics["embedding_model"] = config.EMBED_MODEL
+        metrics["embedding_latency_scope"] = (
+            "index_build; see run.embedding_build_metrics"
+        )
+        return metrics
+
+    return _cached_metric("embedding", payload, compute)
+
+
+def valuta_evidenza(
+    alignment: Any,
+    retrieved: list[Any],
+    *,
+    source_documents: list[str],
+    requested_k: int,
+) -> Dict[str, Any]:
+    """Memoize evidence diagnostics only when all inputs match exactly."""
+    retrieved_payload = [
+        item.as_dict() if callable(getattr(item, "as_dict", None))
+        else _node_payload(item)
+        for item in retrieved
+    ]
+    return _cached_metric(
+        "evidence",
+        {
+            "alignment": _alignment_fingerprint(alignment),
+            "retrieved": retrieved_payload,
+            "source_documents": [str(value or "") for value in source_documents],
+            "requested_k": int(requested_k),
+        },
+        lambda: diagnostiche_evidenza(
+            alignment,
+            retrieved,
+            source_documents=source_documents,
+            requested_k=requested_k,
+        ),
     )
-    metrics["embedding_model"] = config.EMBED_MODEL
-    metrics["embedding_latency_scope"] = (
-        "index_build; see run.embedding_build_metrics"
-    )
-    return metrics
 
 
 def valuta_query_processing(question: str, esito: EsitoPipeline) -> Dict[str, Any]:
@@ -136,11 +329,11 @@ def valuta_retrieval_intermedio(
         cfg.retrieval_mode in ("controlled", "per_question")
         and esito.candidate_ids is not None
     ):
-        candidate_pool = valuta_retrieval_campione(
-            esito.candidate_ids, alignment, k=cfg.pool_size
+        candidate_pool = _cached_retrieval_metrics(
+            esito.candidate_ids, alignment, cfg.pool_size
         )
-        before_reranking = valuta_retrieval_campione(
-            esito.candidate_ids[:k], alignment, k=k
+        before_reranking = _cached_retrieval_metrics(
+            esito.candidate_ids[:k], alignment, k
         )
 
     pre_budget_results = (
@@ -149,10 +342,10 @@ def valuta_retrieval_intermedio(
         else esito.retrieved
     )
     if cfg.retrieval_mode in ("controlled", "per_question"):
-        before_budget = valuta_retrieval_campione(
-            [item.chunk_id for item in pre_budget_results], alignment, k=k
+        before_budget = _cached_retrieval_metrics(
+            [item.chunk_id for item in pre_budget_results], alignment, k
         )
-        before_budget_evidence = diagnostiche_evidenza(
+        before_budget_evidence = valuta_evidenza(
             alignment,
             pre_budget_results,
             source_documents=documents,

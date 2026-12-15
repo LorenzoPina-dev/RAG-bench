@@ -73,6 +73,11 @@ class RetrievalRuntime:
         )
 
     def retriever_for_question_controlled(self, question_id: int):
+        if not self.nodes_for_question(question_id):
+            raise ValueError(
+                f"No chunks belong to question_id={question_id}; refusing to "
+                "fall back to the shared corpus."
+            )
         key = (
             self.cfg.retrieval,
             question_id,
@@ -109,6 +114,11 @@ class RetrievalRuntime:
             indice.chiudi()
 
     def global_retriever(self):
+        if self._task_ids:
+            raise ValueError(
+                "Global retrieval is disabled for benchmark samples; "
+                "retrieve through the active question filter."
+            )
         key = (
             "global",
             self.cfg.retrieval,
@@ -124,12 +134,24 @@ class RetrievalRuntime:
         return retriever
 
     def retriever_for(self, question_id: Optional[int]):
+        # A runtime initialized with task nodes is an evaluation runtime. A
+        # missing question ID must never silently search the complete index.
         if question_id is None:
+            if self._task_ids:
+                raise ValueError(
+                    "question_id is required when the runtime contains benchmark "
+                    "samples; global retrieval is not valid for per-question evaluation."
+                )
             return self.global_retriever()
         if self.cfg.retrieval_mode == "controlled":
             return self.retriever_for_question_controlled(question_id)
         if self.cfg.retrieval_mode == "per_question":
             return self.retriever_for_question_isolated(question_id)
         if self.cfg.retrieval_mode == "global":
-            return self.global_retriever()
+            raise ValueError(
+                "Global retrieval is disabled for benchmark samples. "
+                "Use retrieval_mode='controlled' to filter the shared index "
+                "to the active question, or 'per_question' for a temporary "
+                "question-only index."
+            )
         raise ValueError(f"retrieval_mode sconosciuto: {self.cfg.retrieval_mode}")

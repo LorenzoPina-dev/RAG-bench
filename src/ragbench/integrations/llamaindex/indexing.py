@@ -226,10 +226,18 @@ def costruisci_nodi(
         nodi, chunker_type, chunker_kwargs, samples
     )
 
-    # Calcola gli embedding solo per i testi non ancora in cache.
-    da_embedare = sorted(
-        {nodo.get_content() for nodo in nodi} - set(embeddings_per_testo)
-    )
+    # Reuse exact text/model vectors created by other chunking strategies.
+    # Embeddings encode only chunk text, never question IDs or metadata.
+    unique_chunk_texts = {nodo.get_content() for nodo in nodi}
+    shared_embedding_cache_hits = 0
+    for testo_chunk in unique_chunk_texts - set(embeddings_per_testo):
+        cached_embedding = chunk_cache.carica_embedding(testo_chunk, EMBED_MODEL)
+        if cached_embedding is not None:
+            embeddings_per_testo[testo_chunk] = cached_embedding
+            shared_embedding_cache_hits += 1
+
+    # Embed only genuinely unseen unique texts, in one batch.
+    da_embedare = sorted(unique_chunk_texts - set(embeddings_per_testo))
     embedding_started = time.perf_counter()
     if da_embedare:
         from llama_index.core.indices.utils import embed_nodes
@@ -239,6 +247,8 @@ def costruisci_nodi(
         for nodo in temporanei:
             embeddings_per_testo[nodo.get_content()] = calcolati[nodo.node_id]
     embedding_compute_s = time.perf_counter() - embedding_started
+    for testo_chunk, embedding in embeddings_per_testo.items():
+        chunk_cache.salva_embedding(testo_chunk, EMBED_MODEL, embedding)
     for nodo in nodi:
         nodo.embedding = embeddings_per_testo[nodo.get_content()]
 
@@ -279,6 +289,10 @@ def costruisci_nodi(
             "n_unique_texts": unique_text_count,
             "n_vectors_computed": len(da_embedare),
             "n_vectors_reused_from_cache": max(0, unique_text_count - len(da_embedare)),
+            "n_vectors_reused_from_shared_embedding_cache": shared_embedding_cache_hits,
+            "n_vectors_reused_from_document_chunk_cache": max(
+                0, unique_text_count - len(da_embedare) - shared_embedding_cache_hits
+            ),
             "embedding_compute_s": embedding_compute_s,
             "average_embedding_latency_s": (
                 embedding_compute_s / len(da_embedare) if da_embedare else None

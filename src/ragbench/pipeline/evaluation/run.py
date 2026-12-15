@@ -17,8 +17,8 @@ from ragbench.evaluation.metrics import (
     descriptive_stats,
     percentile,
 )
-from ragbench.pipeline.evidence import diagnostiche_evidenza
 from ragbench.pipeline.evaluation.levels import (
+    valuta_evidenza,
     valuta_chunking,
     valuta_embedding,
     valuta_generazione,
@@ -294,7 +294,7 @@ def valuta_su_dataset(
             variant_retrieval = valuta_retrieval(
                 retrieved_ids, variant_alignment, k, cfg.retrieval_mode
             )
-            variant_evidence = diagnostiche_evidenza(
+            variant_evidence = valuta_evidenza(
                 variant_alignment,
                 esito.retrieved,
                 source_documents=sample.documents,
@@ -336,7 +336,7 @@ def valuta_su_dataset(
                 "evidence": variant_evidence,
             })
 
-        evidence_diagnostics = diagnostiche_evidenza(
+        evidence_diagnostics = valuta_evidenza(
             alignment,
             esito.retrieved,
             source_documents=sample.documents,
@@ -344,10 +344,17 @@ def valuta_su_dataset(
         )
         evidence_diagnostics_all.append(evidence_diagnostics)
 
-        task_nodes = [
-            node for node in pipeline.indice.nodes
-            if int((node.metadata or {}).get("question_id", -1)) == idx
-        ]
+        # PipelineRAG creates this question-local grouping once. Reuse it
+        # rather than scanning the complete index for every task.
+        nodes_by_question = getattr(pipeline, "_nodi_per_domanda", None)
+        task_nodes = (
+            nodes_by_question.get(idx, [])
+            if isinstance(nodes_by_question, dict)
+            else [
+                node for node in pipeline.indice.nodes
+                if int((node.metadata or {}).get("question_id", -1)) == idx
+            ]
+        )
         chunking_diagnostics = valuta_chunking(
             sample.documents,
             task_nodes,
