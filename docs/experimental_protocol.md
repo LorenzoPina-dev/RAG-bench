@@ -121,10 +121,13 @@ independent resampling, because the two splits contain different queries.
 If query IDs overlap across splits or are duplicated within a split, the delta
 interval is suppressed and the reason is recorded.
 
-Paired bootstrap intervals for candidate-vs-candidate differences within the
-same validation split are not yet exposed in this dashboard panel. Bayesian/
-Optuna refinement and the full evidence-span/context-budget protocol remain
-work to do.
+The Validation Lab now exposes pairwise candidate-vs-candidate differences
+within each chunker family. These are computed from identical query IDs and
+use a paired hierarchical bootstrap (equal dataset weights, then query
+resampling within each dataset). The intervals are exploratory and currently
+have no multiple-comparison correction; they must not be interpreted as
+selection-adjusted confirmatory evidence. Bayesian/Optuna refinement and the
+full evidence-span/context-budget protocol remain work to do.
 
 Never select a winner from a metric that the dataset cannot support. Keep
 document-, chunk- and span-level relevance distinct. For overlapping chunks,
