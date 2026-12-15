@@ -67,6 +67,25 @@ def _alignment_fingerprint(alignment: Any) -> Any:
         "ambiguous_gold_sentence_ids": list(
             getattr(alignment, "ambiguous_gold_sentence_ids", []) or []
         ),
+        "sentence_to_chunks": dict(
+            getattr(alignment, "sentence_to_chunks", {}) or {}
+        ),
+        "unmatched_chunk_ids": list(
+            getattr(alignment, "unmatched_chunk_ids", []) or []
+        ),
+        "unmapped_gold_sentence_ids": list(
+            getattr(alignment, "unmapped_gold_sentence_ids", []) or []
+        ),
+        "unaligned_sentence_ids": list(
+            getattr(alignment, "unaligned_sentence_ids", []) or []
+        ),
+        "sentence_coverage_by_id": dict(
+            getattr(alignment, "sentence_coverage_by_id", {}) or {}
+        ),
+        "gold_chunk_ids": list(getattr(alignment, "gold_chunk_ids", []) or []),
+        "gold_chunk_ids_inclusive": list(
+            getattr(alignment, "gold_chunk_ids_inclusive", []) or []
+        ),
         "chunks": chunks,
         "sentence_records": [
             sentence_payload(item)

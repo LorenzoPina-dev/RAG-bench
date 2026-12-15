@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from ragbench.datasets.schemas import DatasetSample
 from ragbench.datasets.loader import _campo, normalizza_testo
@@ -489,18 +489,30 @@ class GroundTruthAlignmentEngine:
     def sentence_records(self, question_id: Any) -> List[SentenceRecord]:
         return self.sentences_by_question.get(str(question_id), [])
 
-    def align_index(self, sample_index: int, chunks: Sequence[Any]) -> AlignmentResult:
-        """Allinea i chunk usando l'indice posizionale del campione."""
+    def align_index(
+        self,
+        sample_index: int,
+        chunks: Sequence[Any],
+        gold_variant: Optional[Mapping[str, Any]] = None,
+    ) -> AlignmentResult:
+        """Align chunks against the task gold or one explicit annotator variant."""
         if not (0 <= sample_index < len(self.samples)):
             raise IndexError(f"Campione {sample_index} non presente")
         qkey = _question_key(self.samples[sample_index], sample_index)
-        return self._align_records(
-            qkey,
-            self.sentences_by_index.get(sample_index, []),
-            list(self.gold_by_index.get(sample_index, [])),
-            list(self.utilized_by_index.get(sample_index, [])),
-            chunks,
-        )
+        sentence_records = self.sentences_by_index.get(sample_index, [])
+        gold = list(self.gold_by_index.get(sample_index, []))
+        utilized = list(self.utilized_by_index.get(sample_index, []))
+        if gold_variant is not None:
+            gold = [str(key) for key in (gold_variant.get("relevant_sentence_ids") or [])]
+            utilized = [str(key) for key in (gold_variant.get("utilized_sentence_ids") or [])]
+            variant_sentences = gold_variant.get("documents_sentences")
+            if variant_sentences is not None:
+                variant_sample = {
+                    "documents": _campo(self.samples[sample_index], "documents", []) or [],
+                    "documents_sentences": variant_sentences,
+                }
+                sentence_records = self._estrai_sentenze(variant_sample, qkey)
+        return self._align_records(qkey, sentence_records, gold, utilized, chunks)
 
     def align(self, question_id: Any, chunks: Sequence[Any]) -> AlignmentResult:
         """Allinea i chunk di una domanda alle frasi originali.
@@ -634,17 +646,12 @@ class GroundTruthAlignmentEngine:
         # Evaluability is a property of the source annotation, not of the
         # chunker. A valid gold sentence that no chunk can represent is a
         # measured preservation/alignment failure, not a reason to drop the task.
-        evaluable = (
-            bool(gold)
-            and bool(sentence_records)
-            and not ambiguous_gold
-            and not missing_gold_records
-        )
+        evaluable = bool(gold)
         reason = None
-        if not sentence_records:
-            reason = "no_original_sentences"
-        elif not gold:
+        if not gold:
             reason = "no_relevant_sentence_annotations"
+        elif not sentence_records:
+            reason = "no_original_sentences"
         elif ambiguous_gold:
             reason = "ambiguous_duplicate_gold_sentence_ids"
         elif missing_gold_records:

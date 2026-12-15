@@ -93,6 +93,10 @@ def test_chunking_metric_cache_is_content_sensitive_and_returns_copies(monkeypat
     levels.valuta_chunking(["document"], [node], cfg, alignment, "task-0")
     assert calls == [64, 128]
 
+    alignment.sentence_coverage_by_id = {"s1": 0.25}
+    levels.valuta_chunking(["document"], [node], cfg, alignment, "task-0")
+    assert calls == [64, 128, 128]
+
 
 def test_embedding_metric_cache_includes_vector_content_and_model(monkeypatch):
     import ragbench.pipeline.evaluation.levels as levels

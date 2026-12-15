@@ -344,8 +344,8 @@ def valuta_su_dataset(
         )
         evidence_diagnostics_all.append(evidence_diagnostics)
 
-        # PipelineRAG builds this question-local grouping once at init.
-        # Reuse it instead of rescanning every chunk for each question.
+        # PipelineRAG creates this question-local grouping once. Reuse it
+        # rather than scanning the complete index for every task.
         nodes_by_question = getattr(pipeline, "_nodi_per_domanda", None)
         task_nodes = (
             nodes_by_question.get(idx, [])
@@ -659,7 +659,9 @@ def valuta_su_dataset(
     by_annotator = {}
     for annotator, values in sorted(annotator_evaluations.items()):
         by_annotator[annotator] = {
-            "n_gold_evaluations": len(values["retrieval"]),
+            "n_gold_evaluations": sum(
+                bool(item.get("mapping_evaluable")) for item in values["retrieval"]
+            ),
             "chunk": aggrega_metriche(values["retrieval"], "chunk"),
             "sentence": aggrega_metriche(values["retrieval"], "sentence"),
             "chunk_strict": aggrega_metriche(values["retrieval"], "chunk_strict"),

@@ -730,7 +730,7 @@ def _alignment_for_variant(base_alignment: Any, variant: Any) -> Any:
     missing = sorted({sid for sid in gold if counts.get(sid, 0) == 0})
     coverage = getattr(base_alignment, "sentence_coverage_by_id", {}) or {}
     unmapped = [sid for sid in gold if coverage.get(sid, 0.0) == 0.0]
-    evaluable = bool(gold) and bool(sentence_records) and not ambiguous and not missing
+    evaluable = bool(gold)
     reason = None
     if not sentence_records:
         reason = "no_original_sentences"

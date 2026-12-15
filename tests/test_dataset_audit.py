@@ -105,12 +105,16 @@ def test_conflicting_gold_is_not_double_counted_as_missing_gold():
     assert summary["annotation_conflict_rate"] == 1.0
     assert summary["missing_gold_tasks"] == 0
     assert summary["missing_gold_rate"] == 0.0
-    assert summary["gold_non_evaluable_tasks"] == 1
+    assert summary["gold_non_evaluable_tasks"] == 0
     assert summary["gold_evaluable_rows"] == 2
     assert summary["gold_non_evaluable_rows"] == 0
     assert summary["evaluable_row_rate"] == 1.0
     assert summary["non_evaluable_row_rate"] == 0.0
     assert audit["task_records"][0]["gold_evaluable_variants"] == 2
+    assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
+    variants = canonical[0]["_ragbench_task"]["annotation_variants"]
+    assert [item["payload"]["all_relevant_sentence_keys"] for item in variants] == [["0a"], ["0b"]]
+    assert canonical[0]["documents_sentences"][0][1][0] == "0b"
     assert audit["task_records"][0]["gold_non_evaluable_variants"] == 0
 
 
@@ -136,4 +140,4 @@ def test_annotated_rows_are_distinct_from_source_aligned_gold():
     assert summary["gold_non_evaluable_rows"] == 0
     assert summary["gold_source_aligned_rows"] == 0
     assert summary["gold_source_unaligned_rows"] == 1
-    assert summary["gold_non_evaluable_tasks"] == 1
+    assert summary["gold_non_evaluable_tasks"] == 0
