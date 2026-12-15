@@ -115,9 +115,12 @@ def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: 
             if key is not None and str(key).strip()
         ))
         gold_sentences_per_task.append(float(len(gold_keys)))
-        if not gold_keys and not conflict:
-            # Conflicting gold was deliberately cleared during canonicalization;
-            # count it as a conflict, not as genuinely missing source labels.
+        variant_gold_sets = [
+            _gold_keys({**row, **(variant.get("payload") or {})})
+            for variant in variants
+        ] or [gold_keys]
+        task_has_gold = any(bool(keys) for keys in variant_gold_sets)
+        if not task_has_gold:
             missing_gold_tasks += 1
 
         total_gold_references += len(gold_keys)
@@ -142,7 +145,7 @@ def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: 
         ]
         utilized_valid_references += len(utilized_keys) - len(utilized_invalid)
 
-        task_evaluable = bool(gold_keys) and not conflict and not invalid_refs_for_task
+        task_evaluable = task_has_gold
         if task_evaluable:
             evaluable += 1
         else:
@@ -156,6 +159,7 @@ def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: 
             "question_template_id": identity["question_template_id"],
             "annotation_conflict": conflict,
             "gold_evaluable": task_evaluable,
+            "gold_variant_count": len(variant_gold_sets),
             "raw_variant_count": int(metadata.get("raw_variant_count") or len(variants) or 1),
             "gold_evaluable_variants": variant_evaluable_count,
             "gold_source_aligned_variants": variant_source_aligned_count,
