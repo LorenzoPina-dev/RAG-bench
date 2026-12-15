@@ -164,6 +164,7 @@ def test_live_dashboard_figures_include_rank_fragmentation_runtime_and_lineage(t
     assert len(figures["fragmentation"].data) == 2
     assert len(figures["runtime"].data) == 1
     assert len(figures["preservation"].data) >= 2
+    assert len(figures["redundancy"].data) >= 1
 
     snapshot_nodes = list(store.metadata["lineage_nodes"].values())
     dag = lineage_figure(snapshot_nodes)
