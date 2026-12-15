@@ -3316,7 +3316,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("artifact-detail-summary", "children"),
         Output("artifact-detail", "children"),
         Input("artifact-catalog-table", "active_cell"),
-        Input("artifact-catalog-table", "derived_virtual_data"),
+        Input("artifact-catalog-table", "derived_viewport_data"),
     )
     def show_artifact_detail(active_cell, rows):
         if not active_cell or not rows:
