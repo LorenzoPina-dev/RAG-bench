@@ -606,50 +606,71 @@ def chunking_panel_scores(
     rows: Sequence[Mapping[str, Any]],
     metric: str = "recall",
 ) -> list[dict[str, Any]]:
-    """Compute an equal-weight macro score across one fixed 3-retriever panel.
+    """Score each chunker config using one pinned Dense/BM25/Hybrid baseline.
 
-    A chunker receives a score only if exactly one Dense, one BM25 and one
-    Hybrid baseline result exists for the same dataset/configuration. Missing
-    or duplicated baseline runs are not silently averaged or substituted.
+    A row receives a score only when exactly one baseline exists for each
+    retriever and the same three retrieval configuration IDs are used across
+    every chunker and dataset. Missing/changed baselines remain unscored.
     """
     if metric not in {"recall", "ndcg"}:
         raise ValueError("Chunking panel metric must be 'recall' or 'ndcg'.")
+    families = ("Dense", "BM25", "Hybrid")
+    baseline_ids: dict[str, set[str]] = {family: set() for family in families}
     grouped: dict[tuple[str, str, str], dict[str, list[Mapping[str, Any]]]] = {}
+    all_datasets = set()
     for row in rows:
         chunking_id = str(row.get("chunking_configuration_id") or "")
         dataset = str(row.get("dataset") or "")
         family = str(row.get("chunker") or "")
         retriever = str(row.get("retriever") or "")
-        if not chunking_id or not family or retriever not in {"Dense", "BM25", "Hybrid"}:
+        retrieval_id = str(row.get("retrieval_configuration_id") or "")
+        if dataset:
+            all_datasets.add(dataset)
+        if retriever in baseline_ids and retrieval_id:
+            baseline_ids[retriever].add(retrieval_id)
+        if not chunking_id or not family or retriever not in families:
             continue
-        key = (dataset, family, chunking_id)
-        grouped.setdefault(key, {}).setdefault(retriever, []).append(row)
+        grouped.setdefault((dataset, family, chunking_id), {}).setdefault(retriever, []).append(row)
 
+    baseline_errors = {
+        family: sorted(ids)
+        for family, ids in baseline_ids.items()
+        if len(ids) != 1
+    }
     output = []
     for (dataset, family, chunking_id), by_retriever in grouped.items():
         scores: dict[str, float | None] = {}
         retrieval_ids: dict[str, str | None] = {}
         missing: list[str] = []
         duplicates: list[str] = []
-        for retriever in ("Dense", "BM25", "Hybrid"):
+        changed_baselines: list[str] = []
+        for retriever in families:
             candidates = by_retriever.get(retriever) or []
             if not candidates:
                 missing.append(retriever)
                 scores[retriever] = None
                 retrieval_ids[retriever] = None
-            elif len(candidates) != 1:
+                continue
+            if len(candidates) != 1:
                 duplicates.append(retriever)
                 scores[retriever] = None
                 retrieval_ids[retriever] = None
-            else:
-                value = _finite_metric(candidates[0].get(metric))
-                scores[retriever] = value
-                retrieval_ids[retriever] = str(candidates[0].get("retrieval_configuration_id") or "")
-                if value is None:
-                    missing.append(f"{retriever} metric={metric}")
-        complete = not missing and not duplicates
+                continue
+            retrieval_id = str(candidates[0].get("retrieval_configuration_id") or "")
+            retrieval_ids[retriever] = retrieval_id or None
+            expected = next(iter(baseline_ids[retriever])) if len(baseline_ids[retriever]) == 1 else None
+            if expected is None or retrieval_id != expected:
+                changed_baselines.append(retriever)
+            value = _finite_metric(candidates[0].get(metric))
+            scores[retriever] = value
+            if value is None:
+                missing.append(f"{retriever} metric={metric}")
+
+        complete = (
+            not missing and not duplicates and not changed_baselines and not baseline_errors
+        )
         macro_score = (
-            sum(float(scores[name]) for name in ("Dense", "BM25", "Hybrid")) / 3.0
+            sum(float(scores[name]) for name in families) / 3.0
             if complete else None
         )
         output.append({
@@ -665,6 +686,13 @@ def chunking_panel_scores(
             "complete_panel": complete,
             "missing_retrievers": ", ".join(missing),
             "duplicate_retrievers": ", ".join(duplicates),
+            "changed_baselines": ", ".join(changed_baselines),
+            "baseline_configuration_ids": {
+                key: (next(iter(ids)) if len(ids) == 1 else None)
+                for key, ids in baseline_ids.items()
+            },
+            "baseline_errors": baseline_errors,
+            "dataset_count_in_experiment": len(all_datasets),
             "panel_weighting": {"Dense": 1 / 3, "BM25": 1 / 3, "Hybrid": 1 / 3},
         })
     return sorted(
@@ -682,14 +710,45 @@ def chunking_panel_family_winners(
     rows: Sequence[Mapping[str, Any]],
     metric: str = "recall",
 ) -> dict[str, dict[str, Any]]:
-    """Return one highest macro-score representative per chunker family."""
-    winners: dict[str, dict[str, Any]] = {}
-    for row in chunking_panel_scores(rows, metric):
-        if not row.get("complete_panel") or row.get("macro_score") is None:
+    """Select one representative per family by equal dataset/retriever macro mean."""
+    scored = chunking_panel_scores(rows, metric)
+    all_datasets = {str(row.get("dataset") or "") for row in scored}
+    grouped: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for row in scored:
+        if row.get("complete_panel") and row.get("macro_score") is not None:
+            grouped.setdefault(
+                (str(row.get("chunker") or ""), str(row.get("chunking_configuration_id") or "")),
+                [],
+            ).append(row)
+
+    candidates: dict[str, list[dict[str, Any]]] = {}
+    for (family, configuration_id), dataset_rows in grouped.items():
+        by_dataset = {str(row.get("dataset") or ""): row for row in dataset_rows}
+        if set(by_dataset) != all_datasets or not all_datasets:
             continue
-        key = f"{row.get('dataset')}::{row.get('chunker')}"
-        if key not in winners or float(row["macro_score"]) > float(winners[key]["macro_score"]):
-            winners[key] = dict(row)
+        dataset_scores = {
+            dataset: float(by_dataset[dataset]["macro_score"])
+            for dataset in sorted(all_datasets)
+        }
+        candidate = {
+            "chunker": family,
+            "chunking_configuration_id": configuration_id,
+            "metric": metric,
+            "macro_score": sum(dataset_scores.values()) / len(dataset_scores),
+            "dataset_scores": dataset_scores,
+            "dataset_count": len(dataset_scores),
+            "retrieval_configuration_ids": dict(
+                by_dataset[sorted(by_dataset)[0]].get("baseline_configuration_ids") or {}
+            ),
+        }
+        candidates.setdefault(family, []).append(candidate)
+
+    winners: dict[str, dict[str, Any]] = {}
+    for family, family_rows in candidates.items():
+        winners[family] = max(
+            family_rows,
+            key=lambda row: (float(row["macro_score"]), str(row["chunking_configuration_id"])),
+        )
     return winners
 
 
