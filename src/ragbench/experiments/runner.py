@@ -1519,6 +1519,7 @@ def run_benchmark(
     esegui_ragas: bool | None = None,
     chunking_configuration_id: str | None = None,
     upstream_configuration_ids: Mapping[str, str] | None = None,
+    selection_experiment_id: str | None = None,
 ) -> dict[str, Any]:
     """Load one RAGBench subset, run requested phases, and store resumable outputs."""
     benchmark = load_benchmark_config(config_dir)
@@ -1528,38 +1529,6 @@ def run_benchmark(
         )
     if split_role not in benchmark.settings.split_roles:
         raise ValueError(f"Unknown split role {split_role!r}.")
-    from .protocol import assert_split_role_allowed
-
-    store_metadata_path = Path(output_root or benchmark.settings.output_dir) / str(
-        experiment_id or ""
-    ) / "metadata.json"
-    frozen_selection = None
-    if experiment_id and store_metadata_path.is_file():
-        try:
-            frozen_selection = json.loads(store_metadata_path.read_text(encoding="utf-8")).get(
-                "validation_selection"
-            )
-        except (OSError, ValueError, TypeError):
-            frozen_selection = None
-    requested_selection = {
-        phase: list(ids)
-        for phase, ids in (configuration_ids or {}).items()
-        if ids
-    }
-    requested_phase_names = set(phases or benchmark.default_phases)
-    if split_role == "confirmation" and requested_phase_names != set(requested_selection):
-        raise ValueError(
-            "Confirmation/test requires explicit frozen configuration IDs for every requested phase."
-        )
-    assert_split_role_allowed(
-        split_role=split_role,
-        split_roles=benchmark.settings.split_roles,
-        selection_snapshot=frozen_selection,
-        selected_configuration_ids=requested_selection,
-        dataset_id=benchmark.settings.dataset_id,
-        dataset_revision=benchmark.settings.revision,
-        seed=benchmark.settings.seed,
-    )
     requested = ordered_phases(tuple(phases or ()), benchmark.default_phases)
     retrieval_rows = [
         row for row in generate_phase_configs(benchmark, "retrieval")
@@ -1575,6 +1544,41 @@ def run_benchmark(
         and "embedding" not in requested
     ):
         requested = ordered_phases(tuple((*requested, "embedding")), benchmark.default_phases)
+    if subset not in benchmark.settings.subsets:
+        raise ValueError(f"Unsupported subset {subset!r}.")
+
+    selection_snapshot = None
+    if split_role == "confirmation":
+        if not selection_experiment_id:
+            raise ValueError(
+                "Confirmation/test requires selection_experiment_id pointing to the completed validation experiment."
+            )
+        from .protocol import assert_split_role_allowed, load_validation_selection
+
+        selection_snapshot = load_validation_selection(
+            output_root or benchmark.settings.output_dir,
+            selection_experiment_id,
+        )
+        requested_selection = {
+            phase: list(ids)
+            for phase, ids in (configuration_ids or {}).items()
+            if ids
+        }
+        if set(requested) != set(requested_selection):
+            raise ValueError(
+                "Confirmation/test requires explicit frozen configuration IDs for every requested phase."
+            )
+        assert_split_role_allowed(
+            split_role=split_role,
+            split_roles=benchmark.settings.split_roles,
+            selection_snapshot=selection_snapshot,
+            selected_configuration_ids=requested_selection,
+            dataset_id=benchmark.settings.dataset_id,
+            dataset_revision=benchmark.settings.revision,
+            seed=benchmark.settings.seed,
+        )
+    elif selection_experiment_id:
+        raise ValueError("selection_experiment_id is only valid for confirmation/test runs.")
     if subset not in benchmark.settings.subsets:
         raise ValueError(f"Unsupported subset {subset!r}.")
     upstream_consumers = {
@@ -1619,6 +1623,14 @@ def run_benchmark(
             "embedding_model": benchmark.settings.embedding_model,
             "llm": benchmark.settings.llm,
             "mode": benchmark.settings.mode,
+            **(
+                {
+                    "validation_experiment_id": selection_experiment_id,
+                    "validation_selection_id": selection_snapshot["selection_id"],
+                    "validation_selection_primary_metric": selection_snapshot["primary_metric"],
+                }
+                if selection_snapshot else {}
+            ),
         },
     )
     from ragbench.api import load_samples
