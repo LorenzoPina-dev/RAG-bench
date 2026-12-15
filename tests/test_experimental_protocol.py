@@ -132,7 +132,20 @@ def test_freeze_validation_selection_reads_completed_comparison_artifacts(tmp_pa
         [{"configuration_id": "chunk-fixed", "status": "completed"}],
         configuration_id="chunking-batch",
     )
-    store.write_parquet(
+    store.finish()
+    branch = ExperimentStore(
+        tmp_path,
+        "validation-exp__retrieval",
+        metadata={
+            "split_role": "comparison",
+            "split": "validation",
+            "dataset_id": "ragbench",
+            "dataset_revision": "rev-1",
+            "seed": 42,
+            "parent_experiment_id": "validation-exp",
+        },
+    )
+    branch.write_parquet(
         "retrieval",
         "metrics",
         [
@@ -141,7 +154,9 @@ def test_freeze_validation_selection_reads_completed_comparison_artifacts(tmp_pa
         ],
         configuration_id="retrieval-batch",
     )
-    store.finish()
+    branch.finish()
+    store.metadata["branch_experiments"] = ["validation-exp__retrieval"]
+    store._save_metadata()
 
     frozen = freeze_experiment_selection(
         tmp_path,
@@ -153,7 +168,8 @@ def test_freeze_validation_selection_reads_completed_comparison_artifacts(tmp_pa
         primary_metric="recall_at_10",
     )
     assert frozen["experiment_id"] == "validation-exp"
-    assert frozen["validation_run_ids"] == ["validation-exp"]
+    assert frozen["validation_run_ids"] == ["validation-exp", "validation-exp__retrieval"]
+    assert frozen["configuration_provenance"]["retrieval"]["retrieval-dense"]["experiment_id"] == "validation-exp__retrieval"
     assert load_validation_selection(tmp_path, "validation-exp") == frozen
     with pytest.raises(ValueError, match="already frozen"):
         freeze_experiment_selection(
