@@ -1,4 +1,5 @@
 from ragbench.experiments.dashboard_analytics import (
+    _phase_primary,
     build_live_analytics,
     chunking_figures,
     chunking_table_rows,
@@ -177,15 +178,23 @@ def test_live_dashboard_figures_include_rank_fragmentation_runtime_and_lineage(t
 
 
 def test_phase_primary_chart_uses_boolean_query_success_as_zero_one():
+    label, direction, value = _phase_primary(
+        "query_processing",
+        {"query_processing_metrics": {"transform_success": True}},
+    )
+    assert label == "Transform success rate"
+    assert direction == "max"
+    assert value == 1.0
+
     figure = phase_primary_figure([
         {
             "phase": "query_processing",
             "label": "rewriting · num_rewrites=2",
             "status": "completed",
-            "primary_metric": 0.75,
-            "primary_metric_label": "Transform success rate",
-            "primary_metric_direction": "max",
+            "primary_metric": value,
+            "primary_metric_label": label,
+            "primary_metric_direction": direction,
         }
     ], "query_processing")
     assert len(figure.data) == 1
-    assert list(figure.data[0].y) == [0.75]
+    assert list(figure.data[0].y) == [1.0]
