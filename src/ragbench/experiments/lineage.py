@@ -16,23 +16,33 @@ _PARENT_PHASES: dict[str, tuple[str, ...]] = {
 }
 
 
-def record_configuration_node(
-    store: Any, *, phase: str, configuration_id: str,
-    configuration: Mapping[str, Any], input_artifact_ids: Sequence[str],
-    output_artifact_ids: Sequence[str], metrics_artifact_id: str | None,
-    status: str = "completed", started_at: str | None = None,
-) -> dict[str, Any]:
-    """Record one deterministic DAG node for a phase configuration."""
-    if phase not in _PARENT_PHASES:
-        raise ValueError(f"Unknown DAG phase: {phase}")
-    if status not in {"pending", "running", "completed", "failed", "skipped"}:
-        raise ValueError(f"Invalid DAG node status: {status}")
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _node_identity(store: Any, phase: str, configuration_id: str, config_hash: str) -> str:
+    return (
+        f"{phase}:{configuration_id}:"
+        + stable_hash({
+            "experiment": store.experiment_id,
+            "phase": phase,
+            "configuration_id": configuration_id,
+            "config_hash": config_hash,
+        }, 16)
+    )
+
+
+def _parent_nodes(
+    store: Any,
+    phase: str,
+    input_ids: set[str],
+) -> list[str]:
     nodes = store.metadata.setdefault("lineage_nodes", {})
     upstream_ids = dict(store.metadata.get("upstream_configuration_ids") or {})
-    branch_phase, branch_config = store.metadata.get("branch_from_phase"), store.metadata.get("branch_configuration_id")
+    branch_phase = store.metadata.get("branch_from_phase")
+    branch_config = store.metadata.get("branch_configuration_id")
     if branch_phase and branch_config:
         upstream_ids.setdefault(str(branch_phase), str(branch_config))
-    input_ids = {str(value) for value in input_artifact_ids if value}
     parents: set[str] = set()
     for parent_phase in _PARENT_PHASES[phase]:
         expected_config = upstream_ids.get(parent_phase)
@@ -42,45 +52,150 @@ def record_configuration_node(
             and (expected_config is None or node.get("configuration_id") == expected_config)
         ]
         for parent_id, parent in candidates:
-            if (
-                expected_config is not None
-                or input_ids.intersection(str(value) for value in parent.get("output_artifact_ids", []))
-                or len(candidates) == 1
-            ):
+            outputs = {str(value) for value in parent.get("output_artifact_ids", [])}
+            if expected_config is not None or input_ids.intersection(outputs) or len(candidates) == 1:
                 parents.add(str(parent_id))
+    return sorted(parents)
+
+
+def record_configuration_node(
+    store: Any,
+    *,
+    phase: str,
+    configuration_id: str,
+    configuration: Mapping[str, Any],
+    input_artifact_ids: Sequence[str],
+    output_artifact_ids: Sequence[str] = (),
+    metrics_artifact_id: str | None = None,
+    status: str = "completed",
+    started_at: str | None = None,
+    failure_reason: str | None = None,
+) -> dict[str, Any]:
+    """Create/update a DAG node, preserving its original start and transition history."""
+    if phase not in _PARENT_PHASES:
+        raise ValueError(f"Unknown DAG phase: {phase}")
+    if status not in {"pending", "running", "completed", "failed", "skipped"}:
+        raise ValueError(f"Invalid DAG node status: {status}")
+    nodes = store.metadata.setdefault("lineage_nodes", {})
     config_hash = stable_hash(dict(configuration), 64)
-    node_id = f"{phase}:{configuration_id}:{stable_hash({'experiment': store.experiment_id, 'phase': phase, 'configuration_id': configuration_id, 'config_hash': config_hash}, 16)}"
-    now = datetime.now(timezone.utc).isoformat()
-    node = {
-        "node_id": node_id, "experiment_id": store.experiment_id,
-        "phase": phase, "configuration_id": configuration_id,
-        "configuration": dict(configuration),
-        "parent_node_ids": sorted(parents),
-        "input_artifact_ids": sorted(input_ids),
-        "output_artifact_ids": sorted({str(value) for value in output_artifact_ids if value}),
-        "metrics_artifact_id": metrics_artifact_id, "status": status,
-        "config_hash": config_hash,
-        "timestamps": {
-            "started_at": started_at or now,
-            "completed_at": now if status in {"completed", "failed", "skipped"} else None,
-            "updated_at": now,
-        },
-    }
-    existing = nodes.get(node_id)
-    if existing and existing.get("status") == "completed" and node["status"] != "completed":
+    node_id = _node_identity(store, phase, configuration_id, config_hash)
+    now = _now()
+    input_ids = sorted({str(value) for value in input_artifact_ids if value})
+    output_ids = sorted({str(value) for value in output_artifact_ids if value})
+    existing = nodes.get(node_id) or {}
+    previous_status = existing.get("status")
+    if previous_status in {"completed", "failed", "skipped"} and status == "running":
         return existing
+
+    events = list(existing.get("events") or [])
+    if not events or previous_status != status:
+        events.append({
+            "status": status,
+            "timestamp": now,
+            **({"failure_reason": failure_reason} if failure_reason else {}),
+        })
+    timestamps = dict(existing.get("timestamps") or {})
+    first_started = (
+        timestamps.get("started_at")
+        or started_at
+        or now
+    )
+    timestamps.update({
+        "started_at": first_started,
+        "updated_at": now,
+        "completed_at": (
+            timestamps.get("completed_at") or now
+            if status in {"completed", "failed", "skipped"}
+            else timestamps.get("completed_at")
+        ),
+    })
+    node = {
+        "node_id": node_id,
+        "experiment_id": store.experiment_id,
+        "phase": phase,
+        "configuration_id": configuration_id,
+        "configuration": dict(configuration),
+        "parent_node_ids": existing.get("parent_node_ids")
+            or _parent_nodes(store, phase, set(input_ids)),
+        "input_artifact_ids": input_ids or list(existing.get("input_artifact_ids") or []),
+        "output_artifact_ids": output_ids or list(existing.get("output_artifact_ids") or []),
+        "metrics_artifact_id": metrics_artifact_id or existing.get("metrics_artifact_id"),
+        "status": status,
+        "config_hash": config_hash,
+        "timestamps": timestamps,
+        "events": events,
+    }
+    if failure_reason:
+        node["failure_reason"] = failure_reason
     nodes[node_id] = node
     store._save_metadata()
     return node
 
 
+def start_configuration_node(
+    store: Any,
+    *,
+    phase: str,
+    row: Mapping[str, Any],
+    input_artifact_ids: Sequence[str],
+) -> dict[str, Any]:
+    """Persist a running node before doing potentially long configuration work."""
+    return record_configuration_node(
+        store,
+        phase=phase,
+        configuration_id=str(row["configuration_id"]),
+        configuration=dict(row.get("configuration") or {}),
+        input_artifact_ids=input_artifact_ids,
+        status="running",
+    )
+
+
+def mark_running_configuration_nodes_failed(
+    store: Any,
+    *,
+    phase: str,
+    error: BaseException | str,
+) -> list[str]:
+    """Close every active node for a failed phase and preserve the failure in history."""
+    message = (
+        f"{type(error).__name__}: {error}"
+        if isinstance(error, BaseException)
+        else str(error)
+    )
+    now = _now()
+    failed: list[str] = []
+    nodes = store.metadata.setdefault("lineage_nodes", {})
+    for node_id, node in nodes.items():
+        if node.get("phase") != phase or node.get("status") != "running":
+            continue
+        node["status"] = "failed"
+        node["failure_reason"] = message
+        timestamps = dict(node.get("timestamps") or {})
+        timestamps.update({"updated_at": now, "completed_at": now})
+        node["timestamps"] = timestamps
+        events = list(node.get("events") or [])
+        events.append({
+            "status": "failed",
+            "timestamp": now,
+            "failure_reason": message,
+        })
+        node["events"] = events
+        failed.append(str(node_id))
+    if failed:
+        store._save_metadata()
+    return failed
+
+
 def record_phase_configuration_nodes(
-    store: Any, *, phase: str, rows: Sequence[Mapping[str, Any]],
+    store: Any,
+    *,
+    phase: str,
+    rows: Sequence[Mapping[str, Any]],
     input_artifact_ids: Sequence[str],
     artifact_records: Mapping[str, Sequence[Mapping[str, Any]]],
     metrics_records: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Persist per-configuration Parquets and register their DAG nodes."""
+    """Persist per-configuration Parquets and complete the matching DAG nodes."""
     recorded = []
     for row in rows:
         configuration_id = str(row["configuration_id"])
@@ -95,9 +210,7 @@ def record_phase_configuration_nodes(
                 if phase == "chunking" and artifact_name == "configuration_summary"
                 else f"{artifact_name}_{configuration_id}"
             )
-            aggregate_stage = store.metadata.get("stages", {}).get(
-                f"{phase}/{artifact_name}"
-            )
+            aggregate_stage = store.metadata.get("stages", {}).get(f"{phase}/{artifact_name}")
             if (
                 phase == "embedding"
                 and len(rows) == 1
@@ -109,11 +222,14 @@ def record_phase_configuration_nodes(
                 artifact_id = str(aggregate_stage["artifact_id"])
             else:
                 artifact_id = store.write_parquet(
-                    phase, artifact_name_on_disk, selected,
+                    phase,
+                    artifact_name_on_disk,
+                    selected,
                     configuration_id=configuration_id,
                     input_artifact_ids=input_artifact_ids,
                 )
             output_ids.append(artifact_id)
+
         selected_metrics = [
             dict(record) for record in metrics_records
             if str(record.get("configuration_id") or "") == configuration_id
@@ -130,18 +246,40 @@ def record_phase_configuration_nodes(
             metrics_id = str(aggregate_metrics["artifact_id"])
         else:
             metrics_id = store.write_parquet(
-                phase, f"metrics_{configuration_id}", selected_metrics,
+                phase,
+                f"metrics_{configuration_id}",
+                selected_metrics,
                 configuration_id=configuration_id,
                 input_artifact_ids=input_artifact_ids,
             )
         output_ids.append(metrics_id)
+        metrics_statuses = {str(record.get("status") or "completed") for record in selected_metrics}
+        eligibility_rows = [
+            record for record in artifact_records.get("eligibility", [])
+            if str(record.get("configuration_id") or "") == configuration_id
+        ]
+        if phase == "chunking" and eligibility_rows and not bool(
+            eligibility_rows[0].get("eligible")
+        ):
+            node_status = "skipped"
+        else:
+            node_status = "skipped" if metrics_statuses == {"skipped"} else "completed"
         recorded.append(record_configuration_node(
-            store, phase=phase, configuration_id=configuration_id,
+            store,
+            phase=phase,
+            configuration_id=configuration_id,
             configuration=dict(row.get("configuration") or {}),
             input_artifact_ids=input_artifact_ids,
-            output_artifact_ids=output_ids, metrics_artifact_id=metrics_id,
+            output_artifact_ids=output_ids,
+            metrics_artifact_id=metrics_id,
+            status=node_status,
         ))
     return recorded
 
 
-__all__ = ["record_configuration_node", "record_phase_configuration_nodes"]
+__all__ = [
+    "mark_running_configuration_nodes_failed",
+    "record_configuration_node",
+    "record_phase_configuration_nodes",
+    "start_configuration_node",
+]

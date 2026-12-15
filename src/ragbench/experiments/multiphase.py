@@ -185,25 +185,31 @@ def run_benchmark_candidates(
             effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
         store.metadata["upstream_configuration_ids"] = effective_upstream_ids
         store._save_metadata()
-        phase_output = run_benchmark_phase(
-            phase,
-            samples,
-            subset=subset,
-            benchmark_config=benchmark,
-            configuration_ids=(configuration_ids or {}).get(phase),
-            store=store,
-            split=split,
-            esegui_ragas=esegui_ragas,
-            input_artifact_id=chunk_input["artifact_id"] if chunk_input else None,
-            chunk_records=chunk_input["records"] if chunk_input else None,
-            chunk_configuration_id=chunk_input["configuration_id"] if chunk_input else None,
-            embedding_records=embedding_input["records"] if embedding_input else None,
-            embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
-            stage_inputs=stage_input["records"] if stage_input else None,
-            stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
-            upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
-            resume=resume,
-        )
+        try:
+            phase_output = run_benchmark_phase(
+                phase,
+                samples,
+                subset=subset,
+                benchmark_config=benchmark,
+                configuration_ids=(configuration_ids or {}).get(phase),
+                store=store,
+                split=split,
+                esegui_ragas=esegui_ragas,
+                input_artifact_id=chunk_input["artifact_id"] if chunk_input else None,
+                chunk_records=chunk_input["records"] if chunk_input else None,
+                chunk_configuration_id=chunk_input["configuration_id"] if chunk_input else None,
+                embedding_records=embedding_input["records"] if embedding_input else None,
+                embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
+                stage_inputs=stage_input["records"] if stage_input else None,
+                stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
+                upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
+                resume=resume,
+            )
+        except Exception as exc:
+            from .lineage import mark_running_configuration_nodes_failed
+
+            mark_running_configuration_nodes_failed(store, phase=phase, error=exc)
+            raise
         phase_output["selected_upstream_configuration_id"] = (
             stage_input["configuration_id"] if stage_input else chunk_configuration_id
         )

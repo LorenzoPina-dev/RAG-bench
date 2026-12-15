@@ -427,6 +427,9 @@ def valuta_su_dataset(
                 sample.original_generated_response,
             "verified_reference_answer": reference,
             "answer": esito.answer,
+            "generation_prompts": list(esito.generation_prompts or []),
+            "prompt_capture_status": esito.prompt_capture_status,
+            "llm_model": config.LLM_MODEL,
             # Mantiene il campo legacy, ma ora contiene solo il gold verificato.
             "reference": reference,
             "transformed_query": esito.transformed_query,

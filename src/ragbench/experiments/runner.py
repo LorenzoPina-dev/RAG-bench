@@ -338,6 +338,10 @@ def _write_stage(
                         ],
                         "prompt_strategy": row["strategy"],
                         "configuration": row["configuration"],
+                        "rendered_prompts": list(detail.get("generation_prompts") or []),
+                        "prompt_capture_status": detail.get("prompt_capture_status"),
+                        "llm_model": detail.get("llm_model") or model_name,
+                        "prompt_event_count": len(detail.get("generation_prompts") or []),
                     }
                 )
                 answer_rows.append(
@@ -346,6 +350,7 @@ def _write_stage(
                         "answer": detail.get("answer"),
                         "reference_answer": detail.get("verified_reference_answer"),
                         "metrics": detail.get("generation_metrics"),
+                        "prompt_capture_status": detail.get("prompt_capture_status"),
                     }
                 )
             elif phase == "reranking":
@@ -948,6 +953,57 @@ def run_benchmark_phase(
         row["configuration_id"]: row
         for row in generate_phase_configs(benchmark_config, phase)
     }
+    from .lineage import record_configuration_node, start_configuration_node
+
+    def record_completed_configuration_node(
+        configuration_id: str,
+        result: Mapping[str, Any],
+    ) -> None:
+        row = rows_by_name.get(configuration_id)
+        if row is None:
+            raise ValueError(f"No phase configuration metadata for {configuration_id!r}.")
+        task_records, _ = _phase_records(
+            phase,
+            row,
+            result,
+            experiment_id=store.experiment_id,
+            input_artifact_id=input_id,
+            model_name=benchmark_config.settings.llm,
+        )
+        metrics_id = store.write_parquet(
+            phase,
+            f"metrics_{configuration_id}",
+            task_records,
+            configuration_id=configuration_id,
+            input_artifact_ids=artifact_input_ids,
+        )
+        record_configuration_node(
+            store,
+            phase=phase,
+            configuration_id=configuration_id,
+            configuration=dict(row.get("configuration") or {}),
+            input_artifact_ids=artifact_input_ids,
+            output_artifact_ids=[metrics_id],
+            metrics_artifact_id=metrics_id,
+            status="completed",
+        )
+
+    # Restored configurations have completed checkpoints; restore their DAG
+    # state before any new configuration begins.
+    for restored_result in results:
+        restored_id = str((restored_result.get("config") or {}).get("nome") or "")
+        if restored_id:
+            record_completed_configuration_node(restored_id, restored_result)
+
+    for cfg in remaining_configs:
+        row = rows_by_name.get(cfg.nome)
+        if row is not None:
+            start_configuration_node(
+                store,
+                phase=phase,
+                row=row,
+                input_artifact_ids=artifact_input_ids,
+            )
 
     def observe_index(cfg: ConfigEsperimento, index: Any) -> None:
         row = rows_by_name.get(cfg.nome)
@@ -978,6 +1034,7 @@ def run_benchmark_phase(
             checkpoint_fingerprint(cfg),
             {"result": checkpoint_result, "chunks": config_chunks},
         )
+        record_completed_configuration_node(cfg.nome, checkpoint_result)
         completed_configuration_ids.append(cfg.nome)
         store.update_phase_progress(
             phase,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import time
+from datetime import datetime, timezone
 from collections import defaultdict
 from statistics import mean
 from typing import Any, Mapping, Sequence
@@ -223,6 +224,163 @@ def _chunk_documents_cached(
     }
 
 
+def _embedding_resource_snapshot() -> dict[str, Any]:
+    """Best-effort process/accelerator memory sample; unavailable stays None."""
+    snapshot: dict[str, Any] = {
+        "process_rss_bytes": None,
+        "process_vms_bytes": None,
+        "cuda_available": False,
+        "cuda_memory_allocated_bytes": None,
+        "cuda_memory_reserved_bytes": None,
+        "cuda_device_name": None,
+    }
+    try:
+        import os
+        import psutil
+
+        memory = psutil.Process(os.getpid()).memory_info()
+        snapshot["process_rss_bytes"] = int(memory.rss)
+        snapshot["process_vms_bytes"] = int(memory.vms)
+    except (ImportError, OSError, AttributeError):
+        pass
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            snapshot["cuda_available"] = True
+            snapshot["cuda_memory_allocated_bytes"] = int(torch.cuda.memory_allocated())
+            snapshot["cuda_memory_reserved_bytes"] = int(torch.cuda.memory_reserved())
+            snapshot["cuda_device_name"] = str(torch.cuda.get_device_name())
+    except (ImportError, RuntimeError, AttributeError):
+        pass
+    return snapshot
+
+
+def _inspect_embedding_model(
+    model: Any,
+    model_name: str,
+    texts: Sequence[str],
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Read model/tokenizer metadata only from the loaded model object."""
+    inner = getattr(model, "_model", None)
+    first_module = None
+    get_first_module = getattr(inner, "_first_module", None)
+    if callable(get_first_module):
+        try:
+            first_module = get_first_module()
+        except Exception:
+            first_module = None
+
+    auto_model = (
+        getattr(first_module, "auto_model", None)
+        or getattr(inner, "auto_model", None)
+    )
+    model_config = (
+        getattr(auto_model, "config", None)
+        or getattr(inner, "config", None)
+        or getattr(model, "config", None)
+    )
+    tokenizer = (
+        getattr(model, "_tokenizer", None)
+        or getattr(model, "tokenizer", None)
+        or getattr(inner, "tokenizer", None)
+        or getattr(first_module, "tokenizer", None)
+    )
+    tokenizer_kwargs = getattr(tokenizer, "init_kwargs", {}) if tokenizer is not None else {}
+    revision = (
+        getattr(model_config, "_commit_hash", None)
+        or getattr(model_config, "commit_hash", None)
+        or (tokenizer_kwargs.get("_commit_hash") if isinstance(tokenizer_kwargs, Mapping) else None)
+    )
+    model_identifier = (
+        getattr(model_config, "_name_or_path", None)
+        or getattr(tokenizer, "name_or_path", None)
+        or model_name
+    )
+    max_length = (
+        getattr(model, "max_length", None)
+        or getattr(inner, "max_seq_length", None)
+        or getattr(tokenizer, "model_max_length", None)
+    )
+    try:
+        max_length = int(max_length) if max_length is not None else None
+        if max_length is not None and not 1 <= max_length <= 1_000_000:
+            max_length = None
+    except (TypeError, ValueError, OverflowError):
+        max_length = None
+
+    token_details: dict[str, dict[str, Any]] = {}
+    if tokenizer is not None and max_length is not None:
+        for text_value in texts:
+            try:
+                encode = getattr(tokenizer, "encode", None)
+                if callable(encode):
+                    token_ids = encode(str(text_value), add_special_tokens=True)
+                else:
+                    encoded = tokenizer(
+                        str(text_value), add_special_tokens=True, truncation=False
+                    )
+                    token_ids = encoded.get("input_ids") if isinstance(encoded, Mapping) else None
+                if token_ids is not None and len(token_ids) > 0 and isinstance(token_ids[0], list):
+                    token_ids = token_ids[0]
+                count = len(token_ids) if token_ids is not None else None
+                token_details[str(text_value)] = {
+                    "input_tokens": count,
+                    "would_truncate": bool(count is not None and count > max_length),
+                    "truncation_status": "estimated_from_loaded_tokenizer",
+                }
+            except Exception:
+                token_details[str(text_value)] = {
+                    "input_tokens": None,
+                    "would_truncate": None,
+                    "truncation_status": "tokenizer_count_failed",
+                }
+    else:
+        status = "tokenizer_unavailable" if tokenizer is None else "max_input_length_unavailable"
+        for text_value in texts:
+            token_details[str(text_value)] = {
+                "input_tokens": None,
+                "would_truncate": None,
+                "truncation_status": status,
+            }
+
+    device = "unknown"
+    try:
+        device = str(
+            getattr(model, "device", None)
+            or getattr(inner, "device", None)
+            or "unknown"
+        )
+    except Exception:
+        pass
+    diagnostics = {
+        "embedding_model": str(model_name),
+        "model_identifier": str(model_identifier),
+        "model_revision": str(revision) if revision else None,
+        "model_revision_status": "resolved" if revision else "not_exposed_by_loaded_model",
+        "device": device,
+        "tokenizer_available": tokenizer is not None,
+        "max_input_tokens": max_length,
+        "truncation_diagnostic_status": (
+            "estimated_from_loaded_tokenizer"
+            if tokenizer is not None and max_length is not None
+            else "unavailable"
+        ),
+    }
+    return diagnostics, token_details
+
+
+def _cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float | None:
+    if not left or not right or len(left) != len(right):
+        return None
+    left_norm = math.sqrt(sum(float(value) ** 2 for value in left))
+    right_norm = math.sqrt(sum(float(value) ** 2 for value in right))
+    if left_norm <= 0.0 or right_norm <= 0.0:
+        return None
+    dot = sum(float(a) * float(b) for a, b in zip(left, right))
+    return dot / (left_norm * right_norm)
+
+
 def _numeric_mean(rows: Sequence[Mapping[str, Any]]) -> dict[str, float]:
     keys = {
         key for row in rows for key, value in row.items()
@@ -311,6 +469,18 @@ def run_chunking_phase(
     if resume:
         reusable = _reusable(store, "chunking", artifact_names, config_fingerprint, [input_id])
         if reusable:
+            from .lineage import record_phase_configuration_nodes
+            record_phase_configuration_nodes(
+                store,
+                phase="chunking",
+                rows=rows,
+                input_artifact_ids=[input_id],
+                artifact_records={
+                    name: store.read_parquet("chunking", name)
+                    for name in ("eligibility", "chunks", "configuration_summary")
+                },
+                metrics_records=store.read_parquet("chunking", "metrics"),
+            )
             store.update_phase_progress(
                 "chunking", status="completed", total_configurations=len(rows),
                 completed_configuration_ids=[str(item["configuration_id"]) for item in rows],
@@ -339,6 +509,8 @@ def run_chunking_phase(
     eligibility: list[dict[str, Any]] = []
     configuration_summaries: list[dict[str, Any]] = []
     min_chunks = int(benchmark_config.settings.minimum_chunks_per_question)
+
+    from .lineage import record_configuration_node, start_configuration_node
 
     for row in rows:
         configuration_id = str(row["configuration_id"])
@@ -371,6 +543,12 @@ def run_chunking_phase(
                 )
                 continue
 
+        start_configuration_node(
+            store,
+            phase="chunking",
+            row=row,
+            input_artifact_ids=[input_id],
+        )
         strategy = str(row["strategy"])
         params = dict(row["configuration"])
         splitter = crea_splitter(
@@ -411,7 +589,11 @@ def run_chunking_phase(
             task = _task_id(sample)
             task_nodes = by_question.get(question_id, [])
             task_chunk_counts.append(len(task_nodes))
-            variants = list(getattr(sample, "gold_variants", None) or [])
+            variants = list(
+                getattr(sample, "gold_variants", None)
+                or (getattr(sample, "metadata", None) or {}).get("gold_variants")
+                or []
+            )
             variant_metrics: dict[str, Any] = {}
             computed: list[dict[str, Any]] = []
             if variants:
@@ -534,21 +716,33 @@ def run_chunking_phase(
         }
         # Persist every configuration independently before phase aggregation.
         # A resumed run can skip finished chunkers without recomputing them.
-        store.write_parquet(
-            "chunking", per_config_names["eligibility"], [eligibility[-1]],
-            configuration_id=configuration_id, input_artifact_ids=[input_id],
-        )
-        store.write_parquet(
-            "chunking", per_config_names["chunks"], config_chunk_records,
-            configuration_id=configuration_id, input_artifact_ids=[input_id],
-        )
-        store.write_parquet(
-            "chunking", per_config_names["configuration_summary"], [config_summary],
-            configuration_id=configuration_id, input_artifact_ids=[input_id],
-        )
-        store.write_parquet(
-            "chunking", per_config_names["metrics"], task_rows,
-            configuration_id=configuration_id, input_artifact_ids=[input_id],
+        per_config_artifact_ids = [
+            store.write_parquet(
+                "chunking", per_config_names["eligibility"], [eligibility[-1]],
+                configuration_id=configuration_id, input_artifact_ids=[input_id],
+            ),
+            store.write_parquet(
+                "chunking", per_config_names["chunks"], config_chunk_records,
+                configuration_id=configuration_id, input_artifact_ids=[input_id],
+            ),
+            store.write_parquet(
+                "chunking", per_config_names["configuration_summary"], [config_summary],
+                configuration_id=configuration_id, input_artifact_ids=[input_id],
+            ),
+            store.write_parquet(
+                "chunking", per_config_names["metrics"], task_rows,
+                configuration_id=configuration_id, input_artifact_ids=[input_id],
+            ),
+        ]
+        record_configuration_node(
+            store,
+            phase="chunking",
+            configuration_id=configuration_id,
+            configuration=params,
+            input_artifact_ids=[input_id],
+            output_artifact_ids=per_config_artifact_ids,
+            metrics_artifact_id=per_config_artifact_ids[-1],
+            status="completed" if eligible_config else "skipped",
         )
         store.update_phase_progress(
             "chunking", status="running", total_configurations=len(rows),
@@ -605,10 +799,55 @@ def run_embedding_phase(
     )
     input_ids = [str(input_artifact_id)]
     config_fingerprint = _artifact_fingerprint(rows)
-    artifact_names = ("vectors", "configuration_summary", "metrics")
+    artifact_names = ("vectors", "query_vectors", "configuration_summary", "batches", "metrics")
     if resume:
         reusable = _reusable(store, "embedding", artifact_names, config_fingerprint, input_ids)
+        legacy_reusable = _reusable(
+            store,
+            "embedding",
+            ("vectors", "configuration_summary", "metrics"),
+            config_fingerprint,
+            input_ids,
+        )
+        if legacy_reusable and not reusable:
+            from .lineage import record_phase_configuration_nodes
+            record_phase_configuration_nodes(
+                store,
+                phase="embedding",
+                rows=rows,
+                input_artifact_ids=input_ids,
+                artifact_records={
+                    name: store.read_parquet("embedding", name)
+                    for name in ("vectors", "configuration_summary")
+                },
+                metrics_records=store.read_parquet("embedding", "metrics"),
+            )
+            store.update_phase_progress(
+                "embedding", status="completed", total_configurations=1,
+                completed_configuration_ids=[str(row["configuration_id"])],
+            )
+            return {
+                "experiment_id": store.experiment_id,
+                "phase": "embedding",
+                "results": [],
+                "artifact_id": legacy_reusable,
+                "directory": str(store.root),
+                "resumed": True,
+                "observability_status": "legacy_artifact_missing_batch_and_query_gold_diagnostics",
+            }
         if reusable:
+            from .lineage import record_phase_configuration_nodes
+            record_phase_configuration_nodes(
+                store,
+                phase="embedding",
+                rows=rows,
+                input_artifact_ids=input_ids,
+                artifact_records={
+                    name: store.read_parquet("embedding", name)
+                    for name in ("vectors", "query_vectors", "configuration_summary", "batches")
+                },
+                metrics_records=store.read_parquet("embedding", "metrics"),
+            )
             store.update_phase_progress(
                 "embedding", status="completed", total_configurations=1,
                 completed_configuration_ids=[str(row["configuration_id"])],
@@ -619,6 +858,14 @@ def run_embedding_phase(
                 "directory": str(store.root), "resumed": True,
             }
 
+    from .lineage import start_configuration_node
+
+    start_configuration_node(
+        store,
+        phase="embedding",
+        row=row,
+        input_artifact_ids=input_ids,
+    )
     model_name = str(row["configuration"]["model"])
     unique_texts = sorted({
         str(item.get("text") or "")
@@ -649,9 +896,43 @@ def run_embedding_phase(
         if saved_summary_id else []
     )
     saved_summary = saved_summary_rows[0] if saved_summary_rows else {}
+    saved_query_vectors_id = (
+        store.reusable_artifact(
+            "embedding", "query_vectors",
+            configuration_id=config_fingerprint,
+            input_artifact_ids=input_ids,
+        )
+        if resume else None
+    )
+    if (
+        resume
+        and saved_vectors_id
+        and saved_summary_id
+        and not store.metadata.get("stages", {}).get("embedding/batches")
+    ):
+        raise ValueError(
+            "A partial legacy embedding artifact set has no batch diagnostics. "
+            "Resume it in a new experiment ID to avoid overwriting immutable artifacts."
+        )
+
+    model = None
+
+    def load_embedding_model():
+        nonlocal model
+        if model is None:
+            if model_name == runtime.EMBED_MODEL:
+                model = get_embed_model()
+            else:
+                from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+                model = HuggingFaceEmbedding(model_name=model_name)
+        return model
 
     cache_hits = 0
     missing: list[str] = []
+    batch_records: list[dict[str, Any]] = []
+    model_diagnostics: dict[str, Any] = {}
+    token_diagnostics_by_text: dict[str, dict[str, Any]] = {}
+    embedding_config_hash: str | None = None
     if saved_vectors_id:
         vector_records = store.read_parquet("embedding", "vectors")
         expected_ids = {str(item.get("chunk_id") or "") for item in chunks}
@@ -662,15 +943,51 @@ def run_embedding_phase(
             )
         if any(str(item.get("embedding_model") or "") != model_name for item in vector_records):
             raise ValueError("Persisted vectors use a different embedding model.")
+        chunks_by_id = {str(item.get("chunk_id") or ""): item for item in chunks}
+        for vector_record in vector_records:
+            chunk = chunks_by_id.get(str(vector_record.get("chunk_id") or ""))
+            if chunk is None:
+                continue
+            token_diagnostics_by_text[str(chunk.get("text") or "")] = {
+                "input_tokens": vector_record.get("input_token_count"),
+                "would_truncate": vector_record.get("would_truncate"),
+                "truncation_status": vector_record.get("truncation_status")
+                    or "not_recorded_in_cached_artifact",
+            }
         embedding_elapsed = float(saved_summary.get("embedding_elapsed_s") or 0.0)
         cache_hits = int(saved_summary.get("cache_hits") or len(unique_texts))
+        model_diagnostics = {
+            "embedding_model": model_name,
+            "model_identifier": saved_summary.get("model_identifier", model_name),
+            "model_revision": saved_summary.get("model_revision"),
+            "model_revision_status": saved_summary.get(
+                "model_revision_status", "not_recorded_in_cached_artifact"
+            ),
+            "device": saved_summary.get("device", "not_recorded"),
+            "tokenizer_available": saved_summary.get("tokenizer_available"),
+            "max_input_tokens": saved_summary.get("max_input_tokens"),
+            "truncation_diagnostic_status": saved_summary.get(
+                "truncation_diagnostic_status", "not_recorded_in_cached_artifact"
+            ),
+        }
+        embedding_config_hash = str(saved_summary.get("embedding_config_hash") or "")
+        batches_stage = store.metadata.get("stages", {}).get("embedding/batches")
+        if isinstance(batches_stage, Mapping) and batches_stage.get("status") == "completed":
+            batch_records = store.read_parquet("embedding", "batches")
     else:
-        if model_name == runtime.EMBED_MODEL:
-            model = get_embed_model()
-        else:
-            from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-            model = HuggingFaceEmbedding(model_name=model_name)
-
+        model = load_embedding_model()
+        model_diagnostics, token_diagnostics_by_text = _inspect_embedding_model(
+            model, model_name, unique_texts
+        )
+        embedding_config_hash = stable_hash({
+            "model": model_name,
+            "revision": model_diagnostics.get("model_revision"),
+            "batch_size": max(1, int(row["configuration"].get("batch_size", 64))),
+            "max_input_tokens": model_diagnostics.get("max_input_tokens"),
+            "truncation_diagnostic_status": model_diagnostics.get(
+                "truncation_diagnostic_status"
+            ),
+        }, 64)
         vectors_by_text: dict[str, list[float]] = {}
         for text_value in unique_texts:
             cached = chunk_cache.carica_embedding(text_value, model_name)
@@ -683,9 +1000,14 @@ def run_embedding_phase(
         embedding_started = time.perf_counter()
         if missing:
             batch_size = max(1, int(row["configuration"].get("batch_size", 64)))
-            for offset in range(0, len(missing), batch_size):
+            for batch_index, offset in enumerate(range(0, len(missing), batch_size), start=1):
                 batch_texts = missing[offset : offset + batch_size]
+                resources_before = _embedding_resource_snapshot()
+                started_at = datetime.now(timezone.utc).isoformat()
+                batch_started = time.perf_counter()
                 batch_vectors = model.get_text_embedding_batch(batch_texts)
+                batch_elapsed = time.perf_counter() - batch_started
+                resources_after = _embedding_resource_snapshot()
                 if len(batch_vectors) != len(batch_texts):
                     raise ValueError(
                         "Embedding model returned an unexpected number of vectors."
@@ -695,6 +1017,23 @@ def run_embedding_phase(
                     values = [float(value) for value in vector]
                     vectors_by_text[text_value] = values
                     chunk_cache.salva_embedding(text_value, model_name, values)
+                batch_records.append({
+                    "configuration_id": row["configuration_id"],
+                    "embedding_model": model_name,
+                    "embedding_model_revision": model_diagnostics.get("model_revision"),
+                    "embedding_config_hash": embedding_config_hash,
+                    "batch_index": batch_index,
+                    "batch_input_texts": len(batch_texts),
+                    "configured_batch_size": batch_size,
+                    "elapsed_s": batch_elapsed,
+                    "texts_per_second": (
+                        len(batch_texts) / batch_elapsed if batch_elapsed > 0 else None
+                    ),
+                    "started_at": started_at,
+                    "completed_at": datetime.now(timezone.utc).isoformat(),
+                    "resources_before": resources_before,
+                    "resources_after": resources_after,
+                })
         embedding_elapsed = time.perf_counter() - embedding_started
 
         vector_records = []
@@ -711,17 +1050,122 @@ def run_embedding_phase(
                 "task_id": str(chunk["task_id"]),
                 "question_id": chunk.get("question_id"),
                 "embedding_model": model_name,
+                "embedding_model_revision": model_diagnostics.get("model_revision"),
+                "embedding_config_hash": embedding_config_hash,
+                "input_token_count": token_diagnostics_by_text.get(text_value, {}).get("input_tokens"),
+                "would_truncate": token_diagnostics_by_text.get(text_value, {}).get("would_truncate"),
+                "truncation_status": token_diagnostics_by_text.get(text_value, {}).get("truncation_status"),
                 "vector": vector,
                 "embedding_dimension": len(vector),
                 "vector_norm": math.sqrt(sum(float(value) ** 2 for value in vector)),
             })
 
-    by_task: dict[str, list[list[float]]] = defaultdict(list)
-    for record in vector_records:
-        by_task[str(record.get("task_id") or "")].append(
-            [float(value) for value in record.get("vector") or []]
+    sample_indexes = {_task_id(sample): index for index, sample in enumerate(samples)}
+    query_embedding_started = time.perf_counter()
+    if saved_query_vectors_id:
+        query_vector_records = store.read_parquet("embedding", "query_vectors")
+        expected_tasks = {_task_id(sample) for sample in samples}
+        actual_tasks = [str(record.get("task_id") or "") for record in query_vector_records]
+        if set(actual_tasks) != expected_tasks or len(actual_tasks) != len(set(actual_tasks)):
+            raise ValueError(
+                "Persisted query embeddings do not match the current task cohort."
+            )
+        if any(str(record.get("embedding_model") or "") != model_name for record in query_vector_records):
+            raise ValueError("Persisted query vectors use a different embedding model.")
+        query_embedding_elapsed_s = float(
+            saved_summary.get("query_embedding_elapsed_s") or 0.0
         )
+    else:
+        query_model = load_embedding_model()
+        _, query_token_diagnostics = _inspect_embedding_model(
+            query_model,
+            model_name,
+            [str(getattr(sample, "question", "") or "") for sample in samples],
+        )
+        if not model_diagnostics:
+            model_diagnostics, inspected_tokens = _inspect_embedding_model(
+                query_model, model_name, unique_texts
+            )
+            if not token_diagnostics_by_text:
+                token_diagnostics_by_text = inspected_tokens
+        query_vector_records = []
+        query_embedding_started = time.perf_counter()
+        query_methods = [
+            ("get_query_embedding", getattr(query_model, "get_query_embedding", None)),
+            ("get_text_embedding", getattr(query_model, "get_text_embedding", None)),
+        ]
+        for sample in samples:
+            task = _task_id(sample)
+            question = str(getattr(sample, "question", "") or "")
+            query_vector = None
+            query_method = None
+            query_error = None
+            query_started = time.perf_counter()
+            if question.strip():
+                for method_name_candidate, method in query_methods:
+                    if not callable(method):
+                        continue
+                    try:
+                        query_vector = [
+                            float(value) for value in method(question)
+                        ]
+                        query_method = method_name_candidate
+                        break
+                    except Exception as exc:
+                        query_error = f"{type(exc).__name__}: {exc}"
+            query_elapsed = time.perf_counter() - query_started
+            query_status = (
+                "completed" if query_vector
+                else "unavailable"
+            )
+            query_vector_records.append({
+                "configuration_id": row["configuration_id"],
+                "task_id": task,
+                "question_id": sample_indexes.get(task),
+                "query_text": question,
+                "embedding_model": model_name,
+                "embedding_model_revision": model_diagnostics.get("model_revision"),
+                "embedding_config_hash": embedding_config_hash,
+                "query_embedding_method": query_method,
+                "query_input_token_count": query_token_diagnostics.get(question, {}).get("input_tokens"),
+                "query_would_truncate": query_token_diagnostics.get(question, {}).get("would_truncate"),
+                "query_truncation_status": query_token_diagnostics.get(question, {}).get("truncation_status"),
+                "status": query_status,
+                "unavailable_reason": (
+                    None if query_vector
+                    else query_error or "query_embedding_method_unavailable_or_empty_query"
+                ),
+                "embedding_latency_s": query_elapsed,
+                "vector": query_vector,
+                "embedding_dimension": len(query_vector) if query_vector else None,
+                "vector_norm": (
+                    math.sqrt(sum(float(value) ** 2 for value in query_vector))
+                    if query_vector else None
+                ),
+            })
+        query_embedding_elapsed_s = time.perf_counter() - query_embedding_started
 
+    query_vectors_by_task = {
+        str(record.get("task_id") or ""): [
+            float(value) for value in record.get("vector") or []
+        ]
+        for record in query_vector_records
+        if record.get("status") == "completed" and record.get("vector")
+    }
+    query_vector_records_by_task = {
+        str(record.get("task_id") or ""): record for record in query_vector_records
+    }
+    vectors_by_chunk_id = {
+        str(record.get("chunk_id") or ""): [float(value) for value in record.get("vector") or []]
+        for record in vector_records
+    }
+    chunks_by_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for chunk in chunks:
+        chunks_by_task[str(chunk.get("task_id") or "")].append(chunk)
+    from llama_index.core.schema import TextNode
+    from ragbench.evaluation.validation import GroundTruthAlignmentEngine
+
+    alignment_engine = GroundTruthAlignmentEngine(samples)
     metrics = []
     unique_texts_by_task = {
         _task_id(sample): {
@@ -760,18 +1204,181 @@ def run_embedding_phase(
 
     for sample in samples:
         task = _task_id(sample)
-        vectors = by_task.get(task, [])
-        task_missing = computed_by_task.get(task, 0)
+        task_chunks = chunks_by_task.get(task, [])
+        task_vectors_by_chunk_id = {
+            str(chunk.get("chunk_id") or ""): vectors_by_chunk_id[
+                str(chunk.get("chunk_id") or "")
+            ]
+            for chunk in task_chunks
+        }
+        vectors = [
+            vectors_by_chunk_id[str(chunk.get("chunk_id") or "")]
+            for chunk in task_chunks
+        ]
+        alignment_nodes = []
+        for chunk in task_chunks:
+            metadata = dict(chunk.get("metadata") or {})
+            metadata.setdefault("chunk_id", chunk.get("chunk_id"))
+            metadata.setdefault("task_id", task)
+            metadata.setdefault("question_id", chunk.get("question_id"))
+            alignment_nodes.append(TextNode(
+                text=str(chunk.get("text") or ""),
+                metadata=metadata,
+            ))
         task_elapsed = task_latency_by_id.get(task, 0.0)
-        diagnostic = calcola_metriche_embedding(vectors, n_input_texts=len(vectors))
+        sample_index = sample_indexes[task]
+        variants = list(
+            getattr(sample, "gold_variants", None)
+            or (getattr(sample, "metadata", None) or {}).get("gold_variants")
+            or []
+        )
+        by_annotator: dict[str, Any] = {}
+        alignments_by_annotator: dict[str, Any] = {}
+        if variants:
+            for variant_index, variant in enumerate(variants, start=1):
+                alignment = alignment_engine.align_index(
+                    sample_index, alignment_nodes, gold_variant=variant
+                )
+                variant_metrics = calcola_metriche_embedding(
+                    vectors, n_input_texts=len(vectors),
+                    nodes=alignment_nodes, alignment=alignment,
+                )
+                annotator = str(variant.get("annotating_model_name") or "").strip()
+                key = annotator or f"variant_{variant_index}"
+                if key in by_annotator:
+                    key = f"{key}#{variant_index}"
+                by_annotator[key] = variant_metrics
+                alignments_by_annotator[key] = alignment
+        else:
+            alignment = alignment_engine.align_index(sample_index, alignment_nodes)
+            by_annotator["canonical"] = calcola_metriche_embedding(
+                vectors, n_input_texts=len(vectors),
+                nodes=alignment_nodes, alignment=alignment,
+            )
+            alignments_by_annotator["canonical"] = alignment
+        query_vector = query_vectors_by_task.get(task)
+        query_vector_record = query_vector_records_by_task.get(task)
+        query_gold_by_annotator: dict[str, Any] = {}
+        for annotator, alignment in alignments_by_annotator.items():
+            gold_chunk_ids = [
+                str(value) for value in (getattr(alignment, "gold_chunk_ids", None) or [])
+            ]
+            if not query_vector:
+                query_gold = {
+                    "status": "query_embedding_unavailable",
+                    "unavailable_reason": (
+                        query_vector_record.get("unavailable_reason")
+                        if query_vector_record else "query_vector_record_missing"
+                    ),
+                    "n_gold_chunks": len(gold_chunk_ids),
+                    "retrieval_performed": False,
+                    "metric_scope": "query_embedding_vs_gold_aligned_chunk_vectors",
+                }
+            elif not gold_chunk_ids:
+                query_gold = {
+                    "status": "no_gold_aligned_chunks",
+                    "n_gold_chunks": 0,
+                    "mean_gold_chunk_cosine_similarity": None,
+                    "max_gold_chunk_cosine_similarity": None,
+                    "per_chunk": [],
+                    "retrieval_performed": False,
+                    "metric_scope": "query_embedding_vs_gold_aligned_chunk_vectors",
+                }
+            else:
+                per_chunk = []
+                missing_gold_vector_count = 0
+                for chunk_id in gold_chunk_ids:
+                    chunk_vector = task_vectors_by_chunk_id.get(chunk_id)
+                    similarity = (
+                        _cosine_similarity(query_vector, chunk_vector)
+                        if chunk_vector is not None else None
+                    )
+                    if similarity is None:
+                        missing_gold_vector_count += 1
+                    else:
+                        per_chunk.append({
+                            "chunk_id": chunk_id,
+                            "cosine_similarity": similarity,
+                        })
+                similarities = [
+                    float(item["cosine_similarity"]) for item in per_chunk
+                ]
+                query_gold = {
+                    "status": (
+                        "completed" if similarities and not missing_gold_vector_count
+                        else "partial" if similarities
+                        else "gold_chunk_vectors_unavailable"
+                    ),
+                    "n_gold_chunks": len(gold_chunk_ids),
+                    "n_compared_gold_chunks": len(similarities),
+                    "missing_gold_vector_count": missing_gold_vector_count,
+                    "mean_gold_chunk_cosine_similarity": (
+                        mean(similarities) if similarities else None
+                    ),
+                    "max_gold_chunk_cosine_similarity": (
+                        max(similarities) if similarities else None
+                    ),
+                    "per_chunk": per_chunk,
+                    "retrieval_performed": False,
+                    "metric_scope": "query_embedding_vs_gold_aligned_chunk_vectors",
+                }
+            query_gold_by_annotator[annotator] = query_gold
+            by_annotator[annotator]["query_gold_similarity"] = query_gold
+
+        diagnostic = dict(next(iter(by_annotator.values()))) if by_annotator else (
+            calcola_metriche_embedding(vectors, n_input_texts=len(vectors))
+        )
+        task_unique_texts = sorted(unique_texts_by_task.get(task, set()))
+        token_rows = [
+            token_diagnostics_by_text.get(text_value, {})
+            for text_value in task_unique_texts
+        ]
+        known_token_counts = [
+            int(item["input_tokens"]) for item in token_rows
+            if isinstance(item.get("input_tokens"), int)
+        ]
+        known_truncations = [
+            item["would_truncate"] for item in token_rows
+            if isinstance(item.get("would_truncate"), bool)
+        ]
         diagnostic.update({
             "embedding_model": model_name,
+            "embedding_model_revision": model_diagnostics.get("model_revision"),
+            "embedding_model_revision_status": model_diagnostics.get("model_revision_status"),
+            "embedding_config_hash": embedding_config_hash,
             "embedding_latency_s": task_elapsed,
             "embedding_throughput_unique_texts_s": (
                 task_missing / task_elapsed if task_elapsed > 0 else None
             ),
             "unique_texts_in_task": len(unique_texts_by_task.get(task, set())),
             "computed_unique_texts_in_task": task_missing,
+            "by_annotator": by_annotator,
+            "query_gold_similarity_by_annotator": query_gold_by_annotator,
+            "query_embedding_status": (
+                query_vector_record.get("status") if query_vector_record
+                else "query_vector_record_missing"
+            ),
+            "query_embedding_method": (
+                query_vector_record.get("query_embedding_method")
+                if query_vector_record else None
+            ),
+            "query_embedding_latency_s": (
+                query_vector_record.get("embedding_latency_s")
+                if query_vector_record else None
+            ),
+            "query_gold_similarity_scope": "diagnostic_only_no_retrieval_or_ranking",
+            "input_token_count_total": sum(known_token_counts) if known_token_counts else None,
+            "input_token_count_mean": (
+                sum(known_token_counts) / len(known_token_counts) if known_token_counts else None
+            ),
+            "truncation_evaluable_texts": len(known_truncations),
+            "truncated_text_count": sum(known_truncations) if known_truncations else None,
+            "truncated_text_rate": (
+                sum(known_truncations) / len(known_truncations) if known_truncations else None
+            ),
+            "truncation_diagnostic_status": model_diagnostics.get(
+                "truncation_diagnostic_status", "unavailable"
+            ),
         })
         metrics.append(make_result_record(
             experiment_id=store.experiment_id,
@@ -793,9 +1400,34 @@ def run_embedding_phase(
         ))
 
     dimension_values = sorted({int(item["embedding_dimension"]) for item in vector_records})
+    successful_query_embeddings = sum(
+        1 for item in query_vector_records if item.get("status") == "completed"
+    )
+    token_rows_all = list(token_diagnostics_by_text.values())
+    token_counts_all = [
+        int(item["input_tokens"]) for item in token_rows_all
+        if isinstance(item.get("input_tokens"), int)
+    ]
+    truncation_values_all = [
+        item["would_truncate"] for item in token_rows_all
+        if isinstance(item.get("would_truncate"), bool)
+    ]
+    resource_before = batch_records[0]["resources_before"] if batch_records else None
+    resource_after = batch_records[-1]["resources_after"] if batch_records else None
+    batch_elapsed_total = sum(
+        float(item.get("elapsed_s") or 0.0) for item in batch_records
+    )
+    batch_text_total = sum(
+        int(item.get("batch_input_texts") or 0) for item in batch_records
+    )
+    aggregate_batch_throughput = (
+        batch_text_total / batch_elapsed_total if batch_elapsed_total > 0 else None
+    )
     summary = saved_summary_rows or [{
         "configuration_id": row["configuration_id"],
         "embedding_model": model_name,
+        **model_diagnostics,
+        "embedding_config_hash": embedding_config_hash,
         "chunks": len(vector_records),
         "unique_texts": len(unique_texts),
         "computed_unique_texts": len(missing),
@@ -803,6 +1435,31 @@ def run_embedding_phase(
         "embedding_elapsed_s": embedding_elapsed,
         "throughput_unique_texts_s": len(missing) / embedding_elapsed if embedding_elapsed > 0 else None,
         "embedding_dimensions": dimension_values,
+        "batch_count": len(batch_records),
+        "aggregate_batch_throughput_texts_s": aggregate_batch_throughput,
+        "query_embeddings": successful_query_embeddings,
+        "query_embedding_elapsed_s": query_embedding_elapsed_s,
+        "query_embedding_throughput_tasks_s": (
+            successful_query_embeddings / query_embedding_elapsed_s
+            if query_embedding_elapsed_s > 0 else None
+        ),
+        "query_gold_similarity_scope": "diagnostic_only_no_retrieval_or_ranking",
+        "input_token_count_total": sum(token_counts_all) if token_counts_all else None,
+        "input_token_count_mean": (
+            sum(token_counts_all) / len(token_counts_all) if token_counts_all else None
+        ),
+        "truncation_evaluable_texts": len(truncation_values_all),
+        "truncated_text_count": sum(truncation_values_all) if truncation_values_all else None,
+        "truncated_text_rate": (
+            sum(truncation_values_all) / len(truncation_values_all)
+            if truncation_values_all else None
+        ),
+        "resource_snapshot_before": resource_before,
+        "resource_snapshot_after": resource_after,
+        "resource_measurement_status": (
+            "measured_during_embedding_batches"
+            if batch_records else "no_embedding_batches_executed_cache_only"
+        ),
         "invalid_vectors": sum(
             1 for item in vector_records
             if not item["vector"] or any(not math.isfinite(float(x)) for x in item["vector"])
@@ -812,14 +1469,23 @@ def run_embedding_phase(
     }]
     metrics_id = _write_phase(
         store, "embedding", rows, input_ids,
-        {"vectors": vector_records, "configuration_summary": summary},
+        {
+            "vectors": vector_records,
+            "query_vectors": query_vector_records,
+            "configuration_summary": summary,
+            "batches": batch_records,
+        },
         metrics,
         {
             "tasks": len(samples), "chunks_embedded": len(vector_records),
             "unique_texts": len(unique_texts), "cache_hits": cache_hits,
             "computed_unique_texts": len(missing),
             "embedding_model": model_name,
-            "metrics_scope": "corpus_chunk_vectors_only_no_retrieval_ranking_or_generation",
+            "embedding_model_revision": model_diagnostics.get("model_revision"),
+            "embedding_config_hash": embedding_config_hash,
+            "batch_count": len(batch_records),
+            "query_embeddings": successful_query_embeddings,
+            "metrics_scope": "corpus_and_query_vectors_with_batch_resource_truncation_independent_gold_alignment_and_query_gold_similarity_diagnostics",
         },
     )
     return {
@@ -858,6 +1524,18 @@ def run_query_processing_phase(
     if resume:
         reusable = _reusable(store, "query_processing", artifact_names, config_fingerprint, [input_id])
         if reusable:
+            from .lineage import record_phase_configuration_nodes
+            record_phase_configuration_nodes(
+                store,
+                phase="query_processing",
+                rows=rows,
+                input_artifact_ids=[input_id],
+                artifact_records={
+                    name: store.read_parquet("query_processing", name)
+                    for name in ("transformed_queries", "configuration_summary")
+                },
+                metrics_records=store.read_parquet("query_processing", "metrics"),
+            )
             store.update_phase_progress(
                 "query_processing", status="completed", total_configurations=len(rows),
                 completed_configuration_ids=[str(item["configuration_id"]) for item in rows],
@@ -871,8 +1549,16 @@ def run_query_processing_phase(
     transformed_rows: list[dict[str, Any]] = []
     metrics: list[dict[str, Any]] = []
     summaries: list[dict[str, Any]] = []
+    from .lineage import start_configuration_node
+
     for row in rows:
         configuration_id = str(row["configuration_id"])
+        start_configuration_node(
+            store,
+            phase="query_processing",
+            row=row,
+            input_artifact_ids=[input_id],
+        )
         strategy = str(row["strategy"])
         params = dict(row["configuration"])
         checkpoint_fingerprint = stable_hash(
@@ -1001,7 +1687,7 @@ def run_query_processing_phase(
                 str(item["configuration_id"]) for item in summaries
             ] + [configuration_id],
         )
-        summaries.append({
+        config_summary = {
             "configuration_id": row["configuration_id"],
             "strategy": strategy,
             "tasks": len(samples),
@@ -1010,7 +1696,42 @@ def run_query_processing_phase(
             "mean_transform_latency_s": mean(config_latencies) if config_latencies else None,
             "total_transform_latency_s": sum(config_latencies),
             "configuration_elapsed_s": config_elapsed,
-        })
+        }
+        summaries.append(config_summary)
+        per_config_artifact_ids = [
+            store.write_parquet(
+                "query_processing",
+                f"transformed_queries_{configuration_id}",
+                config_transformed_rows,
+                configuration_id=configuration_id,
+                input_artifact_ids=[input_id],
+            ),
+            store.write_parquet(
+                "query_processing",
+                f"configuration_summary_{configuration_id}",
+                [config_summary],
+                configuration_id=configuration_id,
+                input_artifact_ids=[input_id],
+            ),
+            store.write_parquet(
+                "query_processing",
+                f"metrics_{configuration_id}",
+                config_metric_rows,
+                configuration_id=configuration_id,
+                input_artifact_ids=[input_id],
+            ),
+        ]
+        from .lineage import record_configuration_node
+        record_configuration_node(
+            store,
+            phase="query_processing",
+            configuration_id=configuration_id,
+            configuration=params,
+            input_artifact_ids=[input_id],
+            output_artifact_ids=per_config_artifact_ids,
+            metrics_artifact_id=per_config_artifact_ids[-1],
+            status="completed",
+        )
 
     metrics_id = _write_phase(
         store, "query_processing", rows, [input_id],

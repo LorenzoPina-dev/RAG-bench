@@ -117,6 +117,109 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
     return {"rows": rows, "metadata": root_meta, "stores": len(stores), "nodes": dag_nodes}
 
 
+def load_node_task_records(
+    root: str | Path,
+    experiment_id: str,
+    node_id: str,
+) -> list[dict[str, Any]]:
+    """Load per-task metrics and linked per-task outputs for one DAG node."""
+    root_path = Path(root)
+
+    def read_stage_records(store_path: Path, stage: Mapping[str, Any]) -> list[dict[str, Any]]:
+        reference = stage.get("artifact_ref")
+        if isinstance(reference, Mapping):
+            source_id = str(reference.get("experiment_id") or "")
+            relative = Path(str(reference.get("artifact") or ""))
+            if (
+                not source_id or Path(source_id).name != source_id
+                or relative.is_absolute() or ".." in relative.parts or not relative.parts
+            ):
+                raise ValueError("Invalid DAG artifact reference.")
+            source_root = (root_path / source_id).resolve()
+            artifact_path = (source_root / relative).resolve()
+            if source_root not in artifact_path.parents:
+                raise ValueError("DAG artifact reference escapes its source store.")
+        else:
+            relative = Path(str(stage.get("artifact") or ""))
+            if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+                raise ValueError("Invalid DAG artifact path.")
+            artifact_path = (store_path / relative).resolve()
+            store_root = store_path.resolve()
+            if store_root not in artifact_path.parents:
+                raise ValueError("DAG artifact path escapes its store.")
+        from ragbench.storage.parquet import read_records
+
+        return read_records(artifact_path)
+
+    for store_path, metadata in _stores(root_path, experiment_id):
+        node = (metadata.get("lineage_nodes") or {}).get(node_id)
+        if not isinstance(node, dict):
+            continue
+        metrics_artifact_id = node.get("metrics_artifact_id")
+        if not metrics_artifact_id:
+            return []
+        stages = metadata.get("stages") or {}
+        metrics_stage = next(
+            (
+                stage for stage in stages.values()
+                if stage.get("artifact_id") == metrics_artifact_id
+            ),
+            None,
+        )
+        if metrics_stage is None:
+            return []
+        metric_records = read_stage_records(store_path, metrics_stage)
+        linked_stages = {
+            str(name).split("/", 1)[1]: stage
+            for name, stage in stages.items()
+            if stage.get("artifact_id") in set(node.get("output_artifact_ids") or [])
+            and stage.get("artifact_id") != metrics_artifact_id
+        }
+        linked_records = {
+            artifact_name: read_stage_records(store_path, stage)
+            for artifact_name, stage in linked_stages.items()
+        }
+
+        output = []
+        for record in metric_records:
+            task_id = str(
+                record.get("example_id")
+                or record.get("task_id")
+                or record.get("sample_id")
+                or ""
+            )
+            task_artifacts = {}
+            for artifact_name, artifact_rows in linked_records.items():
+                matches = [
+                    item for item in artifact_rows
+                    if str(
+                        item.get("example_id")
+                        or item.get("task_id")
+                        or item.get("sample_id")
+                        or ""
+                    ) == task_id
+                ]
+                if matches:
+                    task_artifacts[artifact_name] = (
+                        matches[0] if len(matches) == 1 else matches
+                    )
+            output.append({
+                "task_id": task_id,
+                "status": str(record.get("status") or "completed"),
+                "execution_time_s": record.get("execution_time"),
+                "metrics": json.dumps(
+                    record.get("metrics") or {}, ensure_ascii=False,
+                    separators=(",", ":"), default=str,
+                ),
+                "_record": {
+                    **dict(record),
+                    "task_artifacts": task_artifacts,
+                },
+            })
+        return output
+    return []
+
+
 def _lineage_figure(nodes):
     """Render the saved phase/configuration dependency graph."""
     import plotly.graph_objects as go
@@ -303,6 +406,15 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         ], data=[], page_size=15, sort_action="native",
            style_table={"overflowX": "auto"}),
         html.Pre(id="dag-node-detail", style={"whiteSpace": "pre-wrap", "overflowX": "auto"}),
+        html.H4("Task della configurazione selezionata"),
+        dash_table.DataTable(id="dag-task-table", columns=[
+            {"name": "Task ID", "id": "task_id"},
+            {"name": "Stato", "id": "status"},
+            {"name": "Tempo esecuzione (s)", "id": "execution_time_s"},
+            {"name": "Metriche (JSON)", "id": "metrics"},
+        ], data=[], page_size=10, sort_action="native",
+           style_table={"overflowX": "auto"}),
+        html.Pre(id="dag-task-detail", style={"whiteSpace": "pre-wrap", "overflowX": "auto"}),
     ], style={"fontFamily": "system-ui,sans-serif", "maxWidth": "1400px", "margin": "auto", "padding": "24px"})
 
     @app.callback(Output("config-ids", "options"), Output("config-ids", "value"),
@@ -393,17 +505,58 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
 
     @app.callback(
         Output("dag-node-detail", "children"),
+        Output("dag-task-table", "data"),
         Input("dag-table", "active_cell"),
         State("dag-table", "data"),
+        State("active-experiment", "data"),
     )
-    def show_dag_node(active_cell, rows):
-        if not active_cell or not rows:
-            return "Seleziona un nodo nella tabella per ispezionare gli artefatti e le dipendenze."
+    def show_dag_node(active_cell, rows, active):
+        if not active_cell or not rows or not active:
+            return (
+                "Seleziona un nodo nella tabella per ispezionare gli artefatti e le dipendenze.",
+                [],
+            )
         index = int(active_cell.get("row", -1))
         if not 0 <= index < len(rows):
-            return "Nodo non disponibile."
+            return "Nodo non disponibile.", []
         node = rows[index]
-        return json.dumps(node, ensure_ascii=False, indent=2, default=str)
+        tasks = load_node_task_records(root, active["experiment_id"], str(node["node_id"]))
+        return (
+            json.dumps(node, ensure_ascii=False, indent=2, default=str),
+            [
+                {key: value for key, value in task.items() if key != "_record"}
+                for task in tasks
+            ],
+        )
+
+    @app.callback(
+        Output("dag-task-detail", "children"),
+        Input("dag-task-table", "active_cell"),
+        State("dag-task-table", "data"),
+        State("dag-table", "active_cell"),
+        State("dag-table", "data"),
+        State("active-experiment", "data"),
+    )
+    def show_dag_task(task_cell, task_rows, node_cell, node_rows, active):
+        if (
+            not task_cell or not task_rows or not node_cell or not node_rows or not active
+        ):
+            return "Seleziona un task per visualizzare le metriche complete."
+        task_index = int(task_cell.get("row", -1))
+        node_index = int(node_cell.get("row", -1))
+        if not 0 <= task_index < len(task_rows) or not 0 <= node_index < len(node_rows):
+            return "Task o nodo non disponibile."
+        node_id = str(node_rows[node_index]["node_id"])
+        tasks = load_node_task_records(root, active["experiment_id"], node_id)
+        selected_id = task_rows[task_index].get("task_id")
+        selected = next(
+            (task for task in tasks if task.get("task_id") == selected_id),
+            None,
+        )
+        return json.dumps(
+            selected.get("_record") if selected else {},
+            ensure_ascii=False, indent=2, default=str,
+        )
 
     return app
 

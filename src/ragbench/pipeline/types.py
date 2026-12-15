@@ -61,3 +61,5 @@ class EsitoPipeline:
     reranking_cache_hit: bool = False
     generation_cache_hit: Optional[bool] = None
     candidate_pool: Optional[List[RetrievedChunk]] = None
+    generation_prompts: Optional[List[Dict[str, Any]]] = None
+    prompt_capture_status: str = "not_requested"

@@ -31,6 +31,7 @@ from ragbench.evaluation.metrics import (
 from ragbench.pipeline.context import seleziona_con_budget_contesto
 from ragbench.pipeline.evidence import diagnostiche_evidenza
 from ragbench.pipeline.types import ConfigEsperimento, EsitoPipeline
+from ragbench.pipeline.prompt_capture import PromptCaptureHandler
 from ragbench.retrieval import RetrievedChunk, normalizza_risultati
 
 
@@ -115,6 +116,7 @@ class PipelineRAG:
             self.synthesizer = None
         else:
             Settings.llm = get_llm()
+            self._prompt_capture_handler = PromptCaptureHandler()
             self.synthesizer = get_response_synthesizer(
                 llm=Settings.llm,
                 text_qa_template=self.prompt,
@@ -361,6 +363,11 @@ class PipelineRAG:
                 retrieval_cache_hit = candidati_cached is not None
                 reranking_cache_hit = True
                 generation_cache_hit = None if self.cfg.retrieval_only else True
+                generation_prompts = list(riga_gen.get("generation_prompts") or [])
+                prompt_capture_status = str(
+                    riga_gen.get("prompt_capture_status")
+                    or ("captured" if generation_prompts else "not_recorded_in_cached_run")
+                )
                 rerank_cached = (
                     calcola_metriche_reranking(
                         candidate_ids_cached,
@@ -423,6 +430,8 @@ class PipelineRAG:
                     retrieval_cache_hit=retrieval_cache_hit,
                     reranking_cache_hit=reranking_cache_hit,
                     generation_cache_hit=generation_cache_hit,
+                    generation_prompts=generation_prompts,
+                    prompt_capture_status=prompt_capture_status,
                 )
 
         # Livello retrieval: pool di candidati giÃ  calcolato per la stessa query.
@@ -574,16 +583,53 @@ class PipelineRAG:
         ):
             self._verifica_isolamento_task(selezionati, qid)
 
+        generation_prompts: list[dict[str, Any]] = []
         if self.cfg.retrieval_only or self.synthesizer is None:
             answer = ""
             timings["generation_s"] = 0.0
             generation_cache_hit = None
+            prompt_capture_status = "generation_disabled"
         else:
+            handler = getattr(self, "_prompt_capture_handler", None)
+            managers = []
+            for owner in (
+                self.synthesizer,
+                getattr(self.synthesizer, "_llm", None),
+                Settings.llm,
+            ):
+                manager = getattr(owner, "callback_manager", None)
+                if manager is not None and callable(getattr(manager, "add_handler", None)):
+                    if all(id(manager) != id(existing) for existing in managers):
+                        managers.append(manager)
+            attached = []
+            if handler is not None:
+                handler.start_capture()
+                for manager in managers:
+                    try:
+                        manager.add_handler(handler)
+                        attached.append(manager)
+                    except (AttributeError, TypeError, ValueError):
+                        continue
             t0 = time.perf_counter()
-            response = self.synthesizer.synthesize(original_bundle, nodes=selezionati)
-            timings["generation_s"] = time.perf_counter() - t0
+            try:
+                response = self.synthesizer.synthesize(original_bundle, nodes=selezionati)
+            finally:
+                timings["generation_s"] = time.perf_counter() - t0
+                if handler is not None:
+                    generation_prompts = handler.stop_capture()
+                for manager in reversed(attached):
+                    try:
+                        manager.remove_handler(handler)
+                    except (AttributeError, ValueError):
+                        pass
             answer = str(response)
             generation_cache_hit = False
+            prompt_capture_status = (
+                "captured" if generation_prompts
+                else "callback_events_not_observed"
+                if attached
+                else "callback_manager_unavailable"
+            )
         self._registra(
             "generazione",
             sid,
@@ -595,6 +641,9 @@ class PipelineRAG:
                 "selected": self._righe_da_nodi(selezionati),
                 "pre_budget_selected": self._righe_da_nodi(pre_budget_nodi),
                 "context_budget": context_budget_report,
+                "generation_prompts": generation_prompts,
+                "prompt_capture_status": prompt_capture_status,
+                "llm_model": config.LLM_MODEL,
             },
         )
         return EsitoPipeline(
@@ -613,6 +662,8 @@ class PipelineRAG:
             retrieval_cache_hit=retrieval_cache_hit,
             reranking_cache_hit=reranking_cache_hit,
             generation_cache_hit=generation_cache_hit,
+            generation_prompts=generation_prompts,
+            prompt_capture_status=prompt_capture_status,
         )
 
 
