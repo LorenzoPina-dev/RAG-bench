@@ -20,6 +20,7 @@ class DatasetSample:
     task_id: str = ""
     contract_id: Optional[str] = None
     question_template_id: Optional[str] = None
+    gold_variants: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def response(self) -> str:
