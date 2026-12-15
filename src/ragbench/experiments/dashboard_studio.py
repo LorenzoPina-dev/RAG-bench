@@ -1184,22 +1184,46 @@ def chunking_panel_score_figure(rows: Sequence[Mapping[str, Any]], metric: str =
         )
         return figure
     ordered = sorted(winners.values(), key=lambda row: row["chunker"])
+    ci_available = any(
+        row.get("macro_ci_low") is not None and row.get("macro_ci_high") is not None
+        for row in ordered
+    )
     figure = go.Figure(data=go.Bar(
         x=[row["chunker"].title() for row in ordered],
         y=[row["macro_score"] for row in ordered],
         text=[f"{row['macro_score']:.3f}" for row in ordered],
         textposition="outside",
+        error_y={
+            "type": "data",
+            "array": [
+                max(0.0, float(row["macro_ci_high"]) - float(row["macro_score"]))
+                if row.get("macro_ci_high") is not None else 0.0
+                for row in ordered
+            ],
+            "arrayminus": [
+                max(0.0, float(row["macro_score"]) - float(row["macro_ci_low"]))
+                if row.get("macro_ci_low") is not None else 0.0
+                for row in ordered
+            ],
+            "visible": ci_available,
+        },
         customdata=[
-            [row["chunking_configuration_id"], row["dataset_count"]]
+            [
+                row["chunking_configuration_id"],
+                row["dataset_count"],
+                row.get("macro_ci_low"),
+                row.get("macro_ci_high"),
+            ]
             for row in ordered
         ],
         hovertemplate=(
             "%{x}<br>Macro score: %{y:.3f}<br>"
+            "95% CI: [%{customdata[2]:.3f}, %{customdata[3]:.3f}]<br>"
             "Config: %{customdata[0]}<br>Dataset: %{customdata[1]}<extra></extra>"
         ),
     ))
     figure.update_layout(
-        title=f"Macro-media non pesata Dense / BM25 / Hybrid · {metric.upper()}",
+        title=f"Macro-media Dense / BM25 / Hybrid · {metric.upper()} (95% bootstrap CI)",
         yaxis={"title": metric.upper(), "range": [0, 1]},
         xaxis_title="Famiglia di chunking",
         paper_bgcolor="#ffffff",
@@ -1651,8 +1675,10 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                                 {"name": label, "id": key} for label, key in [
                                     ("Dataset", "dataset"), ("Famiglia", "chunker"),
                                     ("Configurazione", "chunking_configuration_id"),
-                                    ("Dense", "dense_score"), ("BM25", "bm25_score"),
-                                    ("Hybrid", "hybrid_score"), ("Macro-media", "macro_score"),
+                                    ("Dense", "dense_score"), ("Dense 95% CI", "dense_ci"),
+                                    ("BM25", "bm25_score"), ("BM25 95% CI", "bm25_ci"),
+                                    ("Hybrid", "hybrid_score"), ("Hybrid 95% CI", "hybrid_ci"),
+                                    ("Macro-media", "macro_score"), ("Macro 95% CI", "macro_ci"),
                                     ("Query comuni", "common_query_count"),
                                     ("Panel completo", "complete_panel"),
                                     ("Mancanti", "missing_retrievers"),
@@ -1760,7 +1786,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             dcc.Graph(id="test-retrieval-matrix", style={"height": "420px"}),
                             html.H3("Validation vs Test · configurazioni congelate"),
                             html.P(
-                                "Delta calcolato sulla stessa configurazione e sullo stesso identificatore di chunker/retriever. Gli intervalli di confidenza bootstrap non sono ancora implementati e non vengono simulati."
+                                "Gli split validation e test hanno query distinte: gli intervalli del delta usano bootstrap indipendente. Se gli ID query si sovrappongono, il CI del delta viene soppresso e l'anomalia è mostrata."
                             ),
                             dash_table.DataTable(
                                 id="test-validation-delta-table",
