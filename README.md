@@ -490,7 +490,9 @@ see [docs/experimental_protocol.md](docs/experimental_protocol.md) and
 **Current scope boundary:** the fixed panel is Top-10 / candidate-20 and uses
 Recall@K or nDCG@K. It is not yet a fixed context-token-budget or evidence-span
 benchmark. Context Assembly and End-to-End Evaluation are not yet first-class
-executable phases, and bootstrap confidence intervals remain to be implemented.
+executable phases. The dashboard currently reports 95% query-bootstrap CIs for
+the fixed retrieval panel and independent validation/test delta CIs; paired
+candidate-vs-candidate intervals within validation remain to be exposed.
 
 ## Audit e studio RAG-Bench
 
