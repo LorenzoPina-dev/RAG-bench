@@ -1623,7 +1623,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 html.Div("RAG Bench", className="bench-brand-title"),
             ], className="bench-brand"),
             html.Div([
-                html.Span("AR", className="bench-workspace-mark"),
+                html.Span("▣", className="bench-workspace-mark"),
                 html.Span("Atlas Research", className="bench-workspace-name"),
             ], className="bench-workspace"),
             html.Div("WORKSPACE", className="bench-nav-label"),
@@ -1637,7 +1637,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 )
                 for label, button_id, _ in navigation[:7]
             ],
-            html.Div("RISORSE", className="bench-nav-label bench-nav-label-secondary"),
+            html.Div("OPERAZIONI", className="bench-nav-label bench-nav-label-secondary"),
             *[
                 html.Button(
                     label,
@@ -1646,18 +1646,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     className="bench-nav-button",
                     type="button",
                 )
-                for label, button_id, _ in navigation[7:8]
-            ],
-            html.Div("CONFIGURAZIONE", className="bench-nav-label bench-nav-label-secondary"),
-            *[
-                html.Button(
-                    label,
-                    id=button_id,
-                    n_clicks=0,
-                    className="bench-nav-button",
-                    type="button",
-                )
-                for label, button_id, _ in navigation[8:]
+                for label, button_id, _ in navigation[7:]
             ],
             html.Div([
                 html.Div(className="bench-sidebar-divider"),
@@ -1668,26 +1657,29 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         html.Div([
             html.Header([
                 html.Div([
-                    html.Div("PROGETTO", className="bench-context-label"),
+                    html.Div("Progetto", className="bench-context-label"),
                     html.Div("RAGBench", className="bench-context-value"),
                 ]),
                 html.Span("/", className="bench-context-separator"),
                 html.Div([
-                    html.Div("DATASET", className="bench-context-label"),
+                    html.Div("Dataset", className="bench-context-label"),
                     html.Div(config.settings.dataset_id, id="workspace-dataset-context", className="bench-context-value"),
                 ]),
                 html.Span("/", className="bench-context-separator"),
                 html.Div([
-                    html.Div("ESPERIMENTO", className="bench-context-label"),
+                    html.Div("Esperimento", className="bench-context-label"),
                     html.Div("Nessuna run", id="workspace-experiment-context", className="bench-context-value"),
                 ]),
-                html.Div("VALIDATION / TEST SEPARATI", className="bench-context-badge"),
+                html.Div("VALIDATION / TEST ISOLATI", className="bench-context-badge"),
             ], className="bench-topbar"),
             html.Main([
                 html.Div([
                     html.Div("01 / MONITORAGGIO", id="workspace-page-eyebrow", className="bench-eyebrow"),
                     html.H2("Overview", id="workspace-page-title"),
-                    html.P("Progetta gli esperimenti, verifica i risultati e ricostruisci ogni dipendenza della pipeline."),
+                    html.P(
+                        "Monitora qualità, costi e avanzamento della pipeline RAG.",
+                        id="workspace-page-description",
+                    ),
                 ], className="bench-page-heading"),
         dcc.Tabs(
             id="studio-tabs",
@@ -2194,6 +2186,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     @app.callback(
         Output("workspace-page-title", "children"),
         Output("workspace-page-eyebrow", "children"),
+        Output("workspace-page-description", "children"),
         Output("workspace-experiment-context", "children"),
         Output("workspace-dataset-context", "children"),
         Input("studio-tabs", "value"),
@@ -2202,25 +2195,58 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     )
     def refresh_workspace_context(tab, active, selected_dataset):
         page_context = {
-            "overview": ("Overview", "01 / MONITORAGGIO"),
-            "configuration": ("Configurazione run", "02 / CONFIGURAZIONE"),
-            "progress": ("Avanzamento", "03 / ESECUZIONE"),
-            "lineage": ("DAG / Lineage", "04 / DIPENDENZE"),
-            "metrics": ("Validation Lab", "05 / VALIDATION"),
-            "test-results": ("Test Results", "06 / TEST"),
-            "pipeline-explorer": ("Pipeline Explorer", "07 / QUERY TRACE"),
-            "artifacts": ("Artifacts", "08 / OUTPUT"),
-            "settings": ("Settings", "09 / PREFERENZE"),
+            "overview": (
+                "Overview", "01 / MONITORAGGIO",
+                "Monitora qualità, costi e avanzamento della pipeline RAG.",
+            ),
+            "configuration": (
+                "Configurazione run", "02 / PROGETTAZIONE",
+                "Imposta dataset, split e spazio di ricerca senza esporre le query di test.",
+            ),
+            "progress": (
+                "Avanzamento", "03 / OPERAZIONI",
+                "Controlla la coda, lo stato delle fasi e gli artefatti prodotti.",
+            ),
+            "lineage": (
+                "DAG / Lineage", "04 / PROVENIENZA",
+                "Segui le dipendenze tra configurazioni, run e artefatti persistiti.",
+            ),
+            "metrics": (
+                "Validation Lab", "05 / ANALISI COMPARATIVA",
+                "Valuta i candidati sullo split Validation e isola le configurazioni da congelare.",
+            ),
+            "test-results": (
+                "Test Results", "06 / GENERALIZZAZIONE",
+                "Confronta le configurazioni congelate sullo split Test, senza riottimizzare.",
+            ),
+            "pipeline-explorer": (
+                "Pipeline Explorer", "07 / DIAGNOSTICA PER QUERY",
+                "Ispeziona metriche, input e output collegati ai task della pipeline.",
+            ),
+            "artifacts": (
+                "Artifacts", "08 / OUTPUT",
+                "Cerca e ispeziona gli artefatti derivati dalle esecuzioni.",
+            ),
+            "settings": (
+                "Settings", "09 / CONFIGURAZIONE",
+                "Consulta dataset, modelli e impostazioni effettive del benchmark.",
+            ),
         }
-        title, eyebrow = page_context.get(tab, ("RAGBench", "RAG BENCHMARK PLATFORM"))
+        title, eyebrow, description = page_context.get(
+            tab, ("RAGBench", "RAG BENCHMARK PLATFORM", "Benchmark workspace")
+        )
         experiment_id = (
             str(active.get("experiment_id") or "Nessuna run")
             if isinstance(active, Mapping) else "Nessuna run"
         )
-        return title, eyebrow, experiment_id, str(selected_dataset or config.settings.dataset_id)
+        return (
+            title, eyebrow, description, experiment_id,
+            str(selected_dataset or config.settings.dataset_id),
+        )
 
     @app.callback(
         Output("studio-tabs", "value"),
+        *[Output(button_id, "className") for _, button_id, _ in navigation],
         *[Input(button_id, "n_clicks") for _, button_id, _ in navigation],
         prevent_initial_call=True,
     )
@@ -2228,10 +2254,15 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         import dash
 
         triggered = dash.callback_context.triggered_id
-        return next(
+        selected_page = next(
             (page for _, button_id, page in navigation if button_id == triggered),
-            no_update,
+            "overview",
         )
+        nav_classes = [
+            "bench-nav-button is-active" if page == selected_page else "bench-nav-button"
+            for _, _, page in navigation
+        ]
+        return (selected_page, *nav_classes)
 
     @app.callback(
         Output("overview-status", "children"),
