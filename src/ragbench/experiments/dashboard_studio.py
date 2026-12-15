@@ -2318,56 +2318,161 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 ]),
                 dcc.Tab(label="Pipeline Explorer", value="pipeline-explorer", children=[
                     html.Div([
-                        html.H3("Query-level pipeline trace"),
-                        html.P(
-                            "Seleziona un nodo e un task nella sezione DAG / Lineage per ispezionare "
-                            "gli input, gli output e le metriche persistite per quella query."
-                        ),
-                        html.Pre(id="pipeline-node-detail", className="bench-code-panel"),
-                        html.Pre(id="pipeline-task-detail", className="bench-code-panel"),
+                        html.Div([
+                            html.Div([
+                                html.H3("Traccia della pipeline"),
+                                html.P(
+                                    "Seleziona prima un nodo e poi un task nella vista DAG / Lineage. "
+                                    "Qui vengono mostrati soltanto input, output e metriche realmente persistiti."
+                                ),
+                            ]),
+                            html.Button(
+                                "Apri DAG / Lineage  →", id="pipeline-open-lineage",
+                                n_clicks=0, className="bench-button-secondary",
+                            ),
+                        ], className="bench-panel-header"),
+                        html.Div([
+                            html.Div([
+                                html.Span("NODO / CONFIGURAZIONE", className="bench-panel-tag"),
+                                html.H4("Metadati del nodo"),
+                                html.Pre(id="pipeline-node-detail", className="bench-code-panel"),
+                            ], className="bench-panel"),
+                            html.Div([
+                                html.Span("TASK / ARTEFATTI COLLEGATI", className="bench-panel-tag"),
+                                html.H4("Dettaglio task"),
+                                html.Pre(id="pipeline-task-detail", className="bench-code-panel"),
+                            ], className="bench-panel"),
+                        ], className="bench-two-column"),
                     ], className="bench-panel"),
                 ]),
                 dcc.Tab(label="Artifacts", value="artifacts", children=[
                     html.Div([
-                        html.H3("Artifact catalog"),
-                        html.P("Catalogo basato sui manifest effettivi della run selezionata e dei suoi branch."),
-                        dash_table.DataTable(
-                            id="artifact-catalog-table",
-                            columns=[
-                                {"name": label, "id": key} for label, key in [
-                                    ("Esperimento", "experiment_id"), ("Fase", "phase"),
-                                    ("Artefatto", "artifact"), ("ID", "artifact_id"),
-                                    ("Stato", "status"), ("Record", "records"),
-                                    ("Configurazione", "configuration_id"),
-                                    ("Input", "input_count"), ("Formato", "format"),
-                                ]
-                            ],
-                            data=[], page_size=20, sort_action="native", filter_action="native",
-                            style_table={"overflowX": "auto"},
-                        ),
-                    ], className="bench-panel"),
+                        html.Div([
+                            html.Div([
+                                dcc.Input(
+                                    id="artifact-search", type="text",
+                                    placeholder="Cerca per ID, artefatto, fase o run",
+                                    value="", className="bench-text-input",
+                                ),
+                                html.Button(
+                                    "Apri DAG / Lineage  →", id="artifact-open-lineage",
+                                    n_clicks=0, className="bench-button-secondary",
+                                ),
+                            ], className="bench-freeze-actions"),
+                        ], className="bench-panel"),
+                        html.Div([
+                            html.Div([
+                                html.Div([
+                                    html.H3("Catalogo artefatti"),
+                                    html.P("Catalogo costruito dai manifest della run selezionata e dei suoi branch."),
+                                ], className="bench-panel-header"),
+                                dash_table.DataTable(
+                                    id="artifact-catalog-table",
+                                    columns=[
+                                        {"name": label, "id": key} for label, key in [
+                                            ("Esperimento", "experiment_id"), ("Fase", "phase"),
+                                            ("Artefatto", "artifact"), ("ID", "artifact_id"),
+                                            ("Stato", "status"), ("Record", "records"),
+                                            ("Configurazione", "configuration_id"),
+                                            ("Input", "input_count"), ("Formato", "format"),
+                                        ]
+                                    ],
+                                    data=[], page_size=20, sort_action="native", filter_action="native",
+                                    style_table={"overflowX": "auto"},
+                                ),
+                            ], className="bench-panel"),
+                            html.Div([
+                                html.Span("DETTAGLIO METADATI", className="bench-panel-tag"),
+                                html.H3("Artefatto selezionato", style={"marginTop": "12px"}),
+                                html.Div(
+                                    "Seleziona una riga del catalogo per visualizzare i metadati persistiti.",
+                                    id="artifact-detail-summary",
+                                    className="bench-inline-summary",
+                                ),
+                                html.Pre(id="artifact-detail", className="bench-code-panel"),
+                                html.P(
+                                    "La vista mostra il riferimento e i metadati del manifest. "
+                                    "Non carica in memoria il payload completo dell'artefatto.",
+                                    className="bench-panel-subtitle",
+                                ),
+                            ], className="bench-panel"),
+                        ], className="bench-artifact-layout"),
+                    ]),
                 ]),
                 dcc.Tab(label="Settings", value="settings", children=[
                     html.Div([
-                        html.H3("Benchmark settings"),
-                        html.P("Configurazione e conteggio preflight caricati dai file YAML del progetto."),
-                        html.Pre(
-                            json.dumps({
-                                "dataset_id": config.settings.dataset_id,
-                                "dataset_revision": config.settings.revision,
-                                "subsets": list(config.settings.subsets),
-                                "split_roles": dict(config.settings.split_roles),
-                                "seed": config.settings.seed,
-                                "embedding_model": config.settings.embedding_model,
-                                "llm": config.settings.llm,
-                                "preflight": __import__(
-                                    "ragbench.core.configuration",
-                                    fromlist=["preflight"],
-                                ).preflight(config),
-                            }, ensure_ascii=False, indent=2, default=str),
-                            className="bench-code-panel",
-                        ),
-                    ], className="bench-panel"),
+                        html.Div([
+                            html.Div([
+                                html.H3("Dataset e protocollo"),
+                                html.P("Impostazioni caricate dalla configurazione YAML attiva."),
+                            ], className="bench-panel-header"),
+                            html.Div([
+                                html.Div([
+                                    html.Div("Dataset predefinito", className="bench-resource-label"),
+                                    html.Div(str(config.settings.dataset_id), className="bench-resource-value"),
+                                ], className="bench-resource-card"),
+                                html.Div([
+                                    html.Div("Revisione", className="bench-resource-label"),
+                                    html.Div(str(config.settings.revision), className="bench-resource-value"),
+                                ], className="bench-resource-card"),
+                                html.Div([
+                                    html.Div("Seed", className="bench-resource-label"),
+                                    html.Div(str(config.settings.seed), className="bench-resource-value"),
+                                ], className="bench-resource-card"),
+                                html.Div([
+                                    html.Div("Subsets", className="bench-resource-label"),
+                                    html.Div(", ".join(config.settings.subsets), className="bench-resource-value"),
+                                ], className="bench-resource-card"),
+                            ], className="bench-three-column"),
+                            html.H4("Split consentiti"),
+                            html.Pre(
+                                json.dumps(dict(config.settings.split_roles), ensure_ascii=False, indent=2),
+                                className="bench-code-panel",
+                            ),
+                        ], className="bench-panel"),
+                        html.Div([
+                            html.Div([
+                                html.H3("Modelli"),
+                                html.P("Provider e identificativi effettivamente dichiarati nella configurazione."),
+                            ], className="bench-panel-header"),
+                            html.Div([
+                                html.Div([
+                                    html.Div("Embedding", className="bench-resource-label"),
+                                    html.Pre(
+                                        json.dumps(config.settings.embedding_model, ensure_ascii=False, indent=2, default=str),
+                                        className="bench-code-inline",
+                                    ),
+                                ], className="bench-resource-card"),
+                                html.Div([
+                                    html.Div("LLM", className="bench-resource-label"),
+                                    html.Pre(
+                                        json.dumps(config.settings.llm, ensure_ascii=False, indent=2, default=str),
+                                        className="bench-code-inline",
+                                    ),
+                                ], className="bench-resource-card"),
+                            ], className="bench-two-column"),
+                        ], className="bench-panel"),
+                        html.Div([
+                            html.H3("Preflight e configurazione completa"),
+                            html.P("Valori risolti e controlli preflight, senza impostazioni dimostrative."),
+                            html.Pre(
+                                json.dumps({
+                                    "dataset_id": config.settings.dataset_id,
+                                    "dataset_revision": config.settings.revision,
+                                    "subsets": list(config.settings.subsets),
+                                    "split_roles": dict(config.settings.split_roles),
+                                    "seed": config.settings.seed,
+                                    "embedding_model": config.settings.embedding_model,
+                                    "llm": config.settings.llm,
+                                    "preflight": __import__(
+                                        "ragbench.core.configuration",
+                                        fromlist=["preflight"],
+                                    ).preflight(config),
+                                }, ensure_ascii=False, indent=2, default=str),
+                                className="bench-code-panel",
+                            ),
+                        ], className="bench-panel"),
+                    ]),
                 ]),
             ],
         ),
