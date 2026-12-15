@@ -1,4 +1,4 @@
-from ragbench.core.configuration import load_benchmark_config
+from ragbench.core.configuration import generate_phase_configs, load_benchmark_config
 from ragbench.experiments.multiphase import (
     _branch_id,
     _build_configuration_plan,
@@ -232,10 +232,7 @@ def test_configuration_plan_persists_exact_runnable_ids_and_rejects_stale_ids():
 
     config = load_benchmark_config()
     all_chunking_rows = [
-        row for row in config and __import__(
-            "ragbench.core.configuration",
-            fromlist=["generate_phase_configs"],
-        ).generate_phase_configs(config, "chunking")
+        row for row in generate_phase_configs(config, "chunking")
         if row.get("runnable", True)
     ]
     all_ids = {str(row["configuration_id"]) for row in all_chunking_rows}
@@ -244,7 +241,7 @@ def test_configuration_plan_persists_exact_runnable_ids_and_rejects_stale_ids():
     full_plan = _build_configuration_plan(config, ["chunking"], {})
     assert set(full_plan["chunking"]) == all_ids
 
-    selected = sorted(all_ids)[:2]
+    selected = [str(row["configuration_id"]) for row in all_chunking_rows[:2]]
     selected_plan = _build_configuration_plan(
         config,
         ["chunking"],
