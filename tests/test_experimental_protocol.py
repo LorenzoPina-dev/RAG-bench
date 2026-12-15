@@ -309,7 +309,7 @@ def test_load_validation_selection_rejects_changed_source_artifact_id(tmp_path):
     stage = store.metadata["stages"]["chunking/metrics"]
     stage["artifact_id"] = "sha256:changed"
     store._save_metadata()
-    with pytest.raises(ValueError, match="artifact is missing or has changed"):
+    with pytest.raises(ValueError, match="is missing or has changed"):
         load_validation_selection(tmp_path, "validation-artifact-id-check")
 
 
