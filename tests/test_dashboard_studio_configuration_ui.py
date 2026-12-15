@@ -8,9 +8,9 @@ def _walk_components(component):
     children = getattr(component, "children", None)
     if isinstance(children, (list, tuple)):
         for child in children:
-            if child is not None and hasattr(child, "children"):
+            if child is not None:
                 yield from _walk_components(child)
-    elif children is not None and hasattr(children, "children"):
+    elif children is not None and not isinstance(children, (str, bytes)):
         yield from _walk_components(children)
 
 
