@@ -1604,14 +1604,15 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         assets_folder=str(assets_folder),
     )
 
+    # Keep one canonical visible navigation, in the same order as the page content.
     navigation = [
         ("Overview", "nav-overview", "overview"),
-        ("Experiment Studio", "nav-studio", "configuration"),
+        ("Configurazione run", "nav-studio", "configuration"),
+        ("Avanzamento", "nav-runs", "progress"),
+        ("DAG / Lineage", "nav-lineage", "lineage"),
         ("Validation Lab", "nav-validation", "metrics"),
         ("Test Results", "nav-test", "test-results"),
         ("Pipeline Explorer", "nav-explorer", "pipeline-explorer"),
-        ("DAG / Lineage", "nav-lineage", "lineage"),
-        ("Runs", "nav-runs", "progress"),
         ("Artifacts", "nav-artifacts", "artifacts"),
         ("Settings", "nav-settings", "settings"),
     ]
@@ -1634,9 +1635,9 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     className="bench-nav-button",
                     type="button",
                 )
-                for label, button_id, _ in navigation[:6]
+                for label, button_id, _ in navigation[:7]
             ],
-            html.Div("OPERAZIONI", className="bench-nav-label bench-nav-label-secondary"),
+            html.Div("RISORSE", className="bench-nav-label bench-nav-label-secondary"),
             *[
                 html.Button(
                     label,
@@ -1645,7 +1646,18 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     className="bench-nav-button",
                     type="button",
                 )
-                for label, button_id, _ in navigation[6:]
+                for label, button_id, _ in navigation[7:8]
+            ],
+            html.Div("CONFIGURAZIONE", className="bench-nav-label bench-nav-label-secondary"),
+            *[
+                html.Button(
+                    label,
+                    id=button_id,
+                    n_clicks=0,
+                    className="bench-nav-button",
+                    type="button",
+                )
+                for label, button_id, _ in navigation[8:]
             ],
             html.Div([
                 html.Div(className="bench-sidebar-divider"),
@@ -1677,7 +1689,6 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     html.H2("Overview", id="workspace-page-title"),
                     html.P("Progetta gli esperimenti, verifica i risultati e ricostruisci ogni dipendenza della pipeline."),
                 ], className="bench-page-heading"),
-        html.P("Configura gli esperimenti, controlla il DAG e osserva le metriche mentre gli artefatti vengono salvati."),
         dcc.Tabs(
             id="studio-tabs",
             value="overview",
@@ -2055,14 +2066,14 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 ]),
                 dcc.Tab(label="Test Results", value="test-results", children=[
                     html.Div([
-                        html.H3("Confirmation / test runs"),
+                        html.H3("Esecuzioni di test"),
                         html.P(
                             "Sono elencate soltanto esecuzioni che dichiarano split_role=confirmation "
                             "e che referenziano uno snapshot di selezione validation congelato."
                         ),
                         html.Div(id="test-results-summary", className="bench-inline-summary"),
                         html.Div([
-                            html.H3("Chunker × retriever · confirmation"),
+                            html.H3("Chunker × retriever · test"),
                             html.P(
                                 "Valori derivati esclusivamente dai record retrieval del test. Cella vuota = combinazione non presente negli artefatti test."
                             ),
@@ -2192,14 +2203,14 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     def refresh_workspace_context(tab, active, selected_dataset):
         page_context = {
             "overview": ("Overview", "01 / MONITORAGGIO"),
-            "configuration": ("Experiment Studio", "02 / PROGETTAZIONE"),
-            "metrics": ("Validation Lab", "03 / VALIDATION"),
-            "test-results": ("Test Results", "04 / CONFIRMATION"),
-            "pipeline-explorer": ("Pipeline Explorer", "05 / QUERY TRACE"),
-            "lineage": ("DAG / Lineage", "06 / DIPENDENZE"),
-            "progress": ("Runs & Execution", "07 / OPERAZIONI"),
+            "configuration": ("Configurazione run", "02 / CONFIGURAZIONE"),
+            "progress": ("Avanzamento", "03 / ESECUZIONE"),
+            "lineage": ("DAG / Lineage", "04 / DIPENDENZE"),
+            "metrics": ("Validation Lab", "05 / VALIDATION"),
+            "test-results": ("Test Results", "06 / TEST"),
+            "pipeline-explorer": ("Pipeline Explorer", "07 / QUERY TRACE"),
             "artifacts": ("Artifacts", "08 / OUTPUT"),
-            "settings": ("Settings", "09 / CONFIGURAZIONE"),
+            "settings": ("Settings", "09 / PREFERENZE"),
         }
         title, eyebrow = page_context.get(tab, ("RAGBench", "RAG BENCHMARK PLATFORM"))
         experiment_id = (
