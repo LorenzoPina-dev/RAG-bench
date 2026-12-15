@@ -169,7 +169,7 @@ def test_freeze_validation_selection_reads_completed_comparison_artifacts(tmp_pa
     )
     assert frozen["experiment_id"] == "validation-exp"
     assert frozen["validation_run_ids"] == ["validation-exp", "validation-exp__retrieval"]
-    assert frozen["configuration_provenance"]["retrieval"]["retrieval-dense"]["experiment_id"] == "validation-exp__retrieval"
+    assert frozen["configuration_provenance"]["retrieval"]["retrieval-dense"][0]["experiment_id"] == "validation-exp__retrieval"
     assert load_validation_selection(tmp_path, "validation-exp") == frozen
     with pytest.raises(ValueError, match="already frozen"):
         freeze_experiment_selection(
