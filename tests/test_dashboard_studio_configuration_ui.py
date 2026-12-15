@@ -42,6 +42,20 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
     assert "config-phase" not in components
     assert "config-ids" not in components
 
+    tabs = components["studio-tabs"]
+    assert {tab.value for tab in tabs.children} == {
+        "configuration", "progress", "lineage", "metrics"
+    }
+    for component_id in (
+        "phase-progress-graph",
+        "lineage-graph",
+        "chunking-rank-graph",
+        "chunking-fragmentation-graph",
+        "chunking-runtime-graph",
+        "phase-primary-graph",
+    ):
+        assert component_id in components
+
     launch_callback = next(
         callback
         for callback in app.callback_map.values()
