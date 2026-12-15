@@ -442,7 +442,7 @@ def test_chunking_panel_candidate_comparisons_use_paired_equal_dataset_bootstrap
     assert chunking_panel_pairwise_comparisons(rows, "recall") == comparisons
 
 
-def test_chunking_panel_candidate_comparison_suppresses_mismatched_query_cohorts():
+def test_chunking_panel_pairwise_comparison_requires_two_global_common_queries():
     rows = []
     retrieval_ids = {"Dense": "dense-fixed", "BM25": "bm25-fixed", "Hybrid": "hybrid-fixed"}
     candidate_queries = {
@@ -469,7 +469,7 @@ def test_chunking_panel_candidate_comparison_suppresses_mismatched_query_cohorts
     assert comparison["delta_macro_score"] is None
     assert comparison["delta_ci_low"] is None
     assert comparison["delta_ci_high"] is None
-    assert "Query cohort differs" in comparison["comparison_note"]
+    assert "Fewer than two paired queries" in comparison["comparison_note"]
 
 
 def test_validation_test_duplicate_query_ids_suppress_bootstrap_intervals(tmp_path):
