@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 import ragbench.config as runtime
@@ -207,23 +208,25 @@ def _phase_records(
                 "detail": detail,
             }
         )
-        records.append(
-            make_result_record(
-                experiment_id=experiment_id,
-                example_id=example_id,
-                phase=phase,
-                strategy=str(row["strategy"]),
-                configuration_id=str(row["configuration_id"]),
-                configuration=dict(row["configuration"]),
-                input_artifact_id=input_artifact_id,
-                output_artifact_id=record_output_id,
-                metrics=metrics,
-                execution_time=float(detail.get("total_latency_s") or 0.0),
-                model_name=model_name,
-                model_version="configured",
-                status="completed",
-            )
+        record = make_result_record(
+            experiment_id=experiment_id,
+            example_id=example_id,
+            phase=phase,
+            strategy=str(row["strategy"]),
+            configuration_id=str(row["configuration_id"]),
+            configuration=dict(row["configuration"]),
+            input_artifact_id=input_artifact_id,
+            output_artifact_id=record_output_id,
+            metrics=metrics,
+            execution_time=float(detail.get("total_latency_s") or 0.0),
+            model_name=model_name,
+            model_version="configured",
+            status="completed",
         )
+        completed_at = result.get("_benchmark_completed_at")
+        if isinstance(completed_at, str) and completed_at:
+            record["timestamp"] = completed_at
+        records.append(record)
         for item in detail.get("retrieved") or []:
             rankings.append(
                 {
@@ -703,7 +706,15 @@ def run_benchmark_phase(
                 "ragas_enabled": effective_ragas,
                 "ragas_model": runtime.RAGAS_LLM_MODEL,
                 "ragas_batch_size": runtime.RAGAS_BATCH_SIZE,
+                "ragas_max_tokens": runtime.RAGAS_MAX_TOKENS,
+                "ragas_temperature": runtime.RAGAS_TEMPERATURE,
+                "llm_base_url": runtime.LLM_BASE_URL,
+                "llm_temperature": runtime.LLM_TEMPERATURE,
+                "llm_context_window": runtime.LLM_CONTEXT_WINDOW,
+                "llm_thinking": runtime.LLM_THINKING,
+                "llm_timeout": runtime.LLM_TIMEOUT,
                 "retrieval_scope": "question_id_filtered",
+                "checkpoint_algorithm_revision": 2,
             },
             64,
         )
@@ -741,6 +752,12 @@ def run_benchmark_phase(
     def persist_configuration_checkpoint(
         cfg: ConfigEsperimento, result: Mapping[str, Any]
     ) -> None:
+        completed_at = datetime.now(timezone.utc).isoformat()
+        checkpoint_result = dict(result)
+        checkpoint_result["_benchmark_completed_at"] = completed_at
+        if isinstance(result, dict):
+            result["_benchmark_completed_at"] = completed_at
+
         config_chunks = (
             [
                 row for row in chunks
@@ -753,7 +770,7 @@ def run_benchmark_phase(
             phase,
             cfg.nome,
             checkpoint_fingerprint(cfg),
-            {"result": dict(result), "chunks": config_chunks},
+            {"result": checkpoint_result, "chunks": config_chunks},
         )
         completed_configuration_ids.append(cfg.nome)
         store.update_phase_progress(
@@ -847,6 +864,25 @@ def run_benchmark_phase(
                 f"{benchmark_config.settings.minimum_chunks_per_question} chunks "
                 "for every question."
             )
+    result_by_configuration = {
+        str((result.get("config") or {}).get("nome", "")): result
+        for result in results
+    }
+    results = [
+        result_by_configuration[row["configuration_id"]]
+        for row in rows
+        if row["configuration_id"] in result_by_configuration
+    ]
+    configuration_order = {
+        row["configuration_id"]: position
+        for position, row in enumerate(rows)
+    }
+    chunks.sort(
+        key=lambda chunk: configuration_order.get(
+            str(chunk.get("configuration_id") or ""), len(configuration_order)
+        )
+    )
+
     artifact_id = _write_stage(
         store,
         phase,

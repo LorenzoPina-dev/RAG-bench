@@ -39,8 +39,11 @@ def _alignment_fingerprint(alignment: Any) -> Any:
             "question_id": getattr(sentence, "question_id", None),
             "doc_idx": getattr(sentence, "doc_idx", None),
             "sentence_text": getattr(sentence, "sentence_text", None),
+            "original_position": getattr(sentence, "original_position", None),
+            "metadata": dict(getattr(sentence, "metadata", {}) or {}),
             "source_start": getattr(sentence, "source_start", None),
             "source_end": getattr(sentence, "source_end", None),
+            "normalized_text": getattr(sentence, "normalized_text", None),
         }
 
     chunks = []

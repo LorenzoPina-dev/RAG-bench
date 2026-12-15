@@ -188,8 +188,11 @@ def esegui_esperimento(
                         **cfg.chunker_kwargs,
                     )
                 indici[chiave_indice] = indice
-                if index_observer is not None:
-                    index_observer(cfg, indice)
+
+            # Each configuration needs its own persisted chunk rows, even when
+            # the physical index is reused from a previous configuration.
+            if index_observer is not None:
+                index_observer(cfg, indice)
 
             pipeline = PipelineRAG(
                 indice,

@@ -43,6 +43,14 @@ def test_benchmark_runtime_never_falls_back_to_global_retrieval():
     with pytest.raises(ValueError, match="Global retrieval is disabled"):
         controlled.global_retriever()
 
+    # Even an empty question->chunks map is still a benchmark runtime when
+    # task IDs exist; it must not silently switch to a global corpus search.
+    empty_benchmark = _runtime(nodes_by_question={})
+    with pytest.raises(ValueError, match="question_id is required"):
+        empty_benchmark.retriever_for(None)
+    with pytest.raises(ValueError, match="Global retrieval is disabled"):
+        empty_benchmark.global_retriever()
+
 
 def test_controlled_retriever_is_built_with_exact_question_filter(monkeypatch):
     node = SimpleNamespace(metadata={"question_id": 4, "task_id": "task-4"})
