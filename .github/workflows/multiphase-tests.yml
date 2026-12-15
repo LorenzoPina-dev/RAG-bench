@@ -33,4 +33,5 @@ jobs:
           tests/test_cli.py
           tests/test_experiment_report_adapter.py
           tests/test_experiment_runner.py
+          tests/test_performance_optimizations.py
           tests/test_phase_report.py
