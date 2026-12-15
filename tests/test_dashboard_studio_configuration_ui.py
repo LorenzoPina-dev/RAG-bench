@@ -44,8 +44,27 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
 
     tabs = components["studio-tabs"]
     assert {tab.value for tab in tabs.children} == {
-        "configuration", "progress", "lineage", "metrics"
+        "overview", "configuration", "metrics", "test-results",
+        "pipeline-explorer", "lineage", "progress", "artifacts", "settings",
     }
+    for component_id in (
+        "overview-status",
+        "overview-kpis",
+        "overview-phase-table",
+        "overview-diagnostics",
+        "freeze-selection",
+        "freeze-config-chunking",
+        "freeze-config-retrieval",
+        "freeze-selection-result",
+        "test-results-table",
+        "pipeline-node-detail",
+        "pipeline-task-detail",
+        "artifact-catalog-table",
+        "selection-experiment-id",
+        "config-ids-embedding",
+    ):
+        assert component_id in components
+    assert {f"nav-{key}" for key in ("overview", "studio", "validation", "test", "explorer", "lineage", "runs", "artifacts", "settings")}.issubset(components)
     for component_id in (
         "phase-progress-graph",
         "lineage-graph",
