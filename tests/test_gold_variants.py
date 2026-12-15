@@ -1,6 +1,7 @@
 from ragbench.datasets.loader import normalizza_campione
 from ragbench.datasets.normalization import canonicalize_task_records
 from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
+from ragbench.evaluation.metrics.retrieval.core import valuta_retrieval_campione
 
 
 def _record(record_id, annotator, gold):
@@ -69,3 +70,25 @@ def test_only_tasks_with_no_gold_in_any_variant_are_missing_gold():
     )
     sample = normalizza_campione(canonical[0], dataset="techqa", split="validation")
     assert all(not variant["relevant_sentence_ids"] for variant in sample.gold_variants)
+
+
+def test_gold_present_but_not_mapped_to_any_chunk_is_scored_as_zero_not_excluded():
+    sample = normalizza_campione({
+        "id": "unmapped",
+        "question": "Which component failed?",
+        "documents": ["The pump failed."],
+        "documents_sentences": [[["0a", "The pump failed."]]],
+        "all_relevant_sentence_keys": ["0a"],
+    })
+    engine = GroundTruthAlignmentEngine([sample])
+    alignment = engine.align_index(0, [
+        {"chunk_id": "c1", "doc_idx": 0, "text": "Completely unrelated content."}
+    ])
+    result = valuta_retrieval_campione(["c1"], alignment, k=5)
+
+    assert alignment.evaluable is True
+    assert result["chunk_strict"]["evaluable"] is True
+    assert result["chunk_strict"]["reason"] == "no_gold_chunk_mapped"
+    assert result["chunk_strict"]["metrics"]["recall"] == 0.0
+    assert result["sentence_strict"]["evaluable"] is True
+    assert result["sentence_strict"]["metrics"]["recall"] == 0.0
