@@ -8,6 +8,7 @@ devono conoscere i dettagli dei singoli livelli.
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -99,7 +100,11 @@ def esegui_esperimento(
     documents = costruisci_documenti(samples)
     store = RunStore()
     risultati: list[dict[str, Any]] = []
-    indici: dict[tuple[str, str], IndiceRAG] = {}
+    # During staged runs, the same selected chunks may be indexed with both
+    # cosine and dot-product distance. Keep these two variants warm instead
+    # of deleting/rebuilding the first one when the second is constructed.
+    # The legacy chunking path retains its one-index memory policy.
+    indici: OrderedDict[tuple[str, str, str], IndiceRAG] = OrderedDict()
 
     try:
         configs = (
@@ -133,12 +138,20 @@ def esegui_esperimento(
                 cfg.retrieval_similarity,
             )
             indice = indici.get(chiave_indice)
+            if indice is not None:
+                indici.move_to_end(chiave_indice)
             if indice is None:
-                # Un solo indice in memoria per volta: con Qdrant :memory: le
-                # collezioni restano allocate finché vive il client.
-                for vecchio in indici.values():
+                # The staged index_factory consumes already persisted chunks.
+                # Keep at most two distance variants (normally cosine + dot)
+                # warm; the regular chunking path keeps its previous one-index
+                # policy to avoid retaining multiple large in-memory corpora.
+                if index_factory is None:
+                    for vecchio in indici.values():
+                        vecchio.chiudi(force=True)
+                    indici.clear()
+                elif len(indici) >= 2:
+                    _old_key, vecchio = indici.popitem(last=False)
                     vecchio.chiudi(force=True)
-                indici.clear()
                 if index_factory is not None:
                     indice = index_factory(cfg)
                 elif config.RETRIEVAL_MODE == "per_question":
