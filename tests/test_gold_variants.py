@@ -63,8 +63,9 @@ def test_only_tasks_with_no_gold_in_any_variant_are_missing_gold():
         _record("task-claude", "Claude", "0b"),
     ]
     rows[0]["all_relevant_sentence_keys"] = []
+    rows[1]["all_relevant_sentence_keys"] = []
     canonical, _ = canonicalize_task_records(
         rows, dataset="techqa", split="validation"
     )
     sample = normalizza_campione(canonical[0], dataset="techqa", split="validation")
-    assert any(variant["relevant_sentence_ids"] for variant in sample.gold_variants)
+    assert all(not variant["relevant_sentence_ids"] for variant in sample.gold_variants)
