@@ -60,6 +60,12 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
         "retrieval-interaction-metric",
         "retrieval-interaction-matrix",
         "retrieval-interaction-table",
+        "chunking-panel-metric",
+        "chunking-panel-score-graph",
+        "chunking-panel-score-table",
+        "prepare-chunking-panel",
+        "freeze-chunking-panel",
+        "chunking-panel-action-status",
         "test-retrieval-matrix",
         "test-validation-delta-table",
         "pipeline-node-detail",
@@ -88,3 +94,24 @@ def test_experiment_studio_exposes_independent_multi_selects_for_each_phase(tmp_
     )
     launch_state_ids = {item["id"] for item in launch_callback["state"]}
     assert {f"config-ids-{phase}" for phase in phases}.issubset(launch_state_ids)
+
+
+
+def test_chunking_panel_baselines_are_fixed_and_top_ten():
+    from ragbench.core.configuration import generate_phase_configs, load_benchmark_config
+    from ragbench.experiments.dashboard_studio import chunking_panel_baselines
+
+    config = load_benchmark_config()
+    baseline_ids = chunking_panel_baselines(config)
+    assert set(baseline_ids) == {"dense", "sparse", "hybrid"}
+
+    rows = {
+        row["configuration_id"]: row
+        for row in generate_phase_configs(config, "retrieval")
+    }
+    selected = [rows[config_id]["configuration"] for config_id in baseline_ids.values()]
+    assert all(int(row["top_k"]) == 10 for row in selected)
+    assert all(int(row["candidate_k"]) == 20 for row in selected)
+    assert rows[baseline_ids["dense"]]["configuration"]["similarity"] == "cosine"
+    assert rows[baseline_ids["sparse"]]["configuration"]["algorithm"] == "BM25"
+    assert rows[baseline_ids["hybrid"]]["configuration"]["fusion"].upper() == "RRF"
