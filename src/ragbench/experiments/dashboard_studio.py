@@ -1681,6 +1681,14 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         id="workspace-page-description",
                     ),
                 ], className="bench-page-heading"),
+                html.Div([
+                    html.Button(
+                        "＋  Nuovo esperimento",
+                        id="overview-new-experiment",
+                        n_clicks=0,
+                        className="bench-button-primary",
+                    ),
+                ], className="bench-page-actions", id="workspace-page-actions"),
         dcc.Tabs(
             id="studio-tabs",
             value="overview",
@@ -2505,6 +2513,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         Output("workspace-page-description", "children"),
         Output("workspace-experiment-context", "children"),
         Output("workspace-dataset-context", "children"),
+        Output("overview-new-experiment", "style"),
         Input("studio-tabs", "value"),
         Input("active-experiment", "data"),
         State("dataset", "value"),
@@ -2558,6 +2567,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         return (
             title, eyebrow, description, experiment_id,
             str(selected_dataset or config.settings.dataset_id),
+            {"display": "inline-flex"} if tab == "overview" else {"display": "none"},
         )
 
     @app.callback(
@@ -2566,6 +2576,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         *[Input(button_id, "n_clicks") for _, button_id, _ in navigation],
         Input("overview-open-lineage", "n_clicks"),
         Input("overview-open-runs", "n_clicks"),
+        Input("overview-new-experiment", "n_clicks"),
         Input("test-open-validation", "n_clicks"),
         Input("pipeline-open-lineage", "n_clicks"),
         Input("artifact-open-lineage", "n_clicks"),
@@ -2578,6 +2589,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         shortcut_pages = {
             "overview-open-lineage": "lineage",
             "overview-open-runs": "progress",
+            "overview-new-experiment": "configuration",
             "test-open-validation": "metrics",
             "pipeline-open-lineage": "lineage",
             "artifact-open-lineage": "lineage",
