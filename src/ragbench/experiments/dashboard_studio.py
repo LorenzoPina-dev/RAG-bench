@@ -1674,21 +1674,23 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             ], className="bench-topbar"),
             html.Main([
                 html.Div([
-                    html.Div("01 / MONITORAGGIO", id="workspace-page-eyebrow", className="bench-eyebrow"),
-                    html.H2("Overview", id="workspace-page-title"),
-                    html.P(
-                        "Monitora lo stato delle fasi, le configurazioni e gli artefatti persistiti.",
-                        id="workspace-page-description",
-                    ),
+                    html.Div([
+                        html.Div("01 / MONITORAGGIO", id="workspace-page-eyebrow", className="bench-eyebrow"),
+                        html.H2("Overview", id="workspace-page-title"),
+                        html.P(
+                            "Monitora lo stato delle fasi, le configurazioni e gli artefatti persistiti.",
+                            id="workspace-page-description",
+                        ),
+                    ]),
+                    html.Div([
+                        html.Button(
+                            "＋  Nuovo esperimento",
+                            id="overview-new-experiment",
+                            n_clicks=0,
+                            className="bench-button-primary",
+                        ),
+                    ], className="bench-page-actions", id="workspace-page-actions"),
                 ], className="bench-page-heading"),
-                html.Div([
-                    html.Button(
-                        "＋  Nuovo esperimento",
-                        id="overview-new-experiment",
-                        n_clicks=0,
-                        className="bench-button-primary",
-                    ),
-                ], className="bench-page-actions", id="workspace-page-actions"),
         dcc.Tabs(
             id="studio-tabs",
             value="overview",
