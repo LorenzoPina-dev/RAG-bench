@@ -140,4 +140,4 @@ def test_annotated_rows_are_distinct_from_source_aligned_gold():
     assert summary["gold_non_evaluable_rows"] == 0
     assert summary["gold_source_aligned_rows"] == 0
     assert summary["gold_source_unaligned_rows"] == 1
-    assert summary["gold_non_evaluable_tasks"] == 1
+    assert summary["gold_non_evaluable_tasks"] == 0
