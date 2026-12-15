@@ -78,6 +78,31 @@ then forwards only the best eligible retrieval result to reranking. Query
 Processing does not filter downstream candidates: every selected and completed
 query-processing configuration proceeds to Retrieval.
 
+## Experiment Studio: live progress, DAG and metrics
+
+Start the interactive launcher with:
+
+    uv sync --extra dashboard
+    uv run ragbench experiment-studio --results-dir results/experiments --config-dir configs --port 8050
+
+The Studio is divided into four tabs:
+
+- **Configurazione run**: dataset, sample, phase checklist, independent per-phase configuration selectors and upstream branch policies.
+- **Avanzamento**: progress by phase and branch, refreshed while artifacts are written.
+- **DAG / Lineage**: configuration nodes, dependencies, statuses, input/output artifacts, node details and per-task records.
+- **Metriche e grafici**: live chunking ranking, gold fragmentation, gold coverage/integrity, verified boundary cuts, execution time, chunk structure and the primary metric for downstream phases.
+
+The chart refresh is driven by the same persisted Parquet artifacts used by the benchmark; it does not recompute or alter evaluation metrics. GPT/Claude (or other annotator) gold variants are charted separately and are never unioned.
+
+### Chunking eligibility and skipped status
+
+A chunking configuration is eligible for downstream phases only when every task in the selected cohort produces at least
+`minimum_chunks_per_question` chunks (20 in the default dataset configuration). One task below the threshold makes that configuration non-eligible for downstream indexing/selection. The chunking metrics are still calculated and stored for inspection; the configuration is shown as skipped/non-eligible and is not included in the eligible upstream ranking.
+
+The eligibility artifact records the minimum observed chunk count, the configured threshold, the number and IDs of tasks below the threshold, and the reason. The DAG node exposes the same skip reason. The live charts display non-eligible configurations in grey, separately from the eligible ranking.
+
+Gold fragmentation rate is the share of gold sentences whose complete token span can be reconstructed only by combining at least two chunks. It does not count partially recovered or unrecovered sentences as successful fragmentation. Gold boundary break rate is a separate metric and requires verified source offsets. Gold span coverage (union of chunks) and single-chunk gold integrity are distinct and should be read together.
+
 ## Scientific phase report
 
 Generate a phase report from one experiment store:
