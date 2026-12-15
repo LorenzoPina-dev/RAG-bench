@@ -21,6 +21,7 @@ def snapshot():
         experiment_id="exp-001",
         dataset_id="ragbench",
         dataset_revision="rev-1",
+        dataset_subset="techqa",
         seed=42,
         selected_configurations={
             "chunking": ["chunking-fixed-abc"],
@@ -52,6 +53,7 @@ def test_confirmation_accepts_only_exact_frozen_configuration_sets():
         },
         dataset_id="ragbench",
         dataset_revision="rev-1",
+        dataset_subset="techqa",
         seed=42,
     )
     with pytest.raises(ValueError, match="cannot change retrieval"):
@@ -68,6 +70,7 @@ def test_confirmation_accepts_only_exact_frozen_configuration_sets():
     [
         ({"dataset_id": "other"}, "dataset_id"),
         ({"dataset_revision": "rev-2"}, "dataset_revision"),
+        ({"dataset_subset": "cuad"}, "dataset subset"),
         ({"seed": 7}, "seed"),
     ],
 )
@@ -123,6 +126,7 @@ def test_freeze_validation_selection_reads_completed_comparison_artifacts(tmp_pa
             "split": "validation",
             "dataset_id": "ragbench",
             "dataset_revision": "rev-1",
+            "subset": "techqa",
             "seed": 42,
         },
     )
@@ -141,6 +145,7 @@ def test_freeze_validation_selection_reads_completed_comparison_artifacts(tmp_pa
             "split": "validation",
             "dataset_id": "ragbench",
             "dataset_revision": "rev-1",
+            "subset": "techqa",
             "seed": 42,
             "parent_experiment_id": "validation-exp",
         },
@@ -168,6 +173,7 @@ def test_freeze_validation_selection_reads_completed_comparison_artifacts(tmp_pa
         primary_metric="recall_at_10",
     )
     assert frozen["experiment_id"] == "validation-exp"
+    assert frozen["dataset_subset"] == "techqa"
     assert frozen["validation_run_ids"] == ["validation-exp", "validation-exp__retrieval"]
     assert frozen["configuration_provenance"]["retrieval"]["retrieval-dense"][0]["experiment_id"] == "validation-exp__retrieval"
     assert load_validation_selection(tmp_path, "validation-exp") == frozen
