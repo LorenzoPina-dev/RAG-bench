@@ -4,6 +4,7 @@ import pytest
 
 from ragbench.experiments.dashboard_studio import (
     chunking_panel_family_winners,
+    chunking_panel_pairwise_comparisons,
     chunking_panel_scores,
     validate_chunking_panel_coverage,
     retrieval_interaction_rows,
@@ -380,6 +381,65 @@ def test_chunking_panel_bootstrap_ci_uses_shared_query_cohort():
     assert winners["fixed"]["macro_ci_low"] is not None
     assert winners["fixed"]["macro_ci_high"] is not None
 
+
+
+def test_chunking_panel_candidate_comparisons_use_paired_equal_dataset_bootstrap():
+    rows = []
+    datasets = {
+        "dataset-a": {
+            "candidate": {
+                "Dense": {"q1": 0.8, "q2": 0.7},
+                "BM25": {"q1": 0.6, "q2": 0.7},
+                "Hybrid": {"q1": 0.7, "q2": 0.5},
+            },
+            "reference": {
+                "Dense": {"q1": 0.7, "q2": 0.6},
+                "BM25": {"q1": 0.5, "q2": 0.6},
+                "Hybrid": {"q1": 0.6, "q2": 0.4},
+            },
+        },
+        "dataset-b": {
+            "candidate": {
+                "Dense": {"q1": 0.8, "q2": 0.7, "q3": 0.6, "q4": 0.5},
+                "BM25": {"q1": 0.6, "q2": 0.7, "q3": 0.5, "q4": 0.4},
+                "Hybrid": {"q1": 0.7, "q2": 0.5, "q3": 0.6, "q4": 0.4},
+            },
+            "reference": {
+                "Dense": {"q1": 0.8, "q2": 0.7, "q3": 0.6, "q4": 0.5},
+                "BM25": {"q1": 0.6, "q2": 0.7, "q3": 0.5, "q4": 0.4},
+                "Hybrid": {"q1": 0.7, "q2": 0.5, "q3": 0.6, "q4": 0.4},
+            },
+        },
+    }
+    retrieval_ids = {"Dense": "dense-fixed", "BM25": "bm25-fixed", "Hybrid": "hybrid-fixed"}
+    for dataset, candidates in datasets.items():
+        for candidate_name, chunking_id in (("candidate", "fixed-a"), ("reference", "fixed-b")):
+            for retriever, retrieval_id in retrieval_ids.items():
+                row = _panel_row(
+                    "fixed",
+                    chunking_id,
+                    retriever,
+                    retrieval_id,
+                    candidates[candidate_name][retriever],
+                )
+                row["dataset"] = dataset
+                rows.append(row)
+
+    comparisons = chunking_panel_pairwise_comparisons(rows, "recall")
+    assert len(comparisons) == 1
+    comparison = comparisons[0]
+    assert comparison["comparison_valid"] is True
+    assert comparison["candidate_configuration_id"] == "fixed-a"
+    assert comparison["reference_configuration_id"] == "fixed-b"
+    # Dataset A contributes +0.1 and dataset B contributes 0.0, regardless
+    # of their different query counts: datasets receive equal weight.
+    assert comparison["delta_macro_score"] == pytest.approx(0.05)
+    assert comparison["paired_query_count_by_dataset"] == {
+        "dataset-a": 2,
+        "dataset-b": 4,
+    }
+    assert comparison["multiple_comparison_adjustment"] == "none"
+    assert chunking_panel_pairwise_comparisons(rows, "recall") == comparisons
 
 
 def test_validation_test_duplicate_query_ids_suppress_bootstrap_intervals(tmp_path):
