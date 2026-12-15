@@ -136,7 +136,7 @@ The intended execution is:
 
 The freeze operation stores the selected configuration IDs and source artifact provenance in the completed validation experiment metadata. To execute Test, enter that validation experiment ID in Experiment Studio and use **Carica snapshot congelato**. This preloads the exact configuration IDs and confirmation split. Confirmation runs are stored separately and use all frozen selections; they do not rank configurations again from test metrics.
 
-The panel currently uses Recall@K or nDCG@K, not Evidence Recall. Do not interpret these as span-level evidence metrics. Context-token budget normalization, Evidence Recall on aligned source offsets and paired bootstrap confidence intervals remain separate work.
+The panel currently uses Recall@K or nDCG@K, not Evidence Recall. Do not interpret these as span-level evidence metrics. The score table exposes deterministic 95% query-bootstrap CIs on the common cohort; family-level scores use a hierarchical equal-dataset/query bootstrap. Test Results uses independent resampling for the validation-test delta and suppresses that CI when query IDs overlap or are duplicated. Paired candidate-vs-candidate delta intervals within validation, context-token budget normalization and Evidence Recall on aligned source offsets remain separate work.
 
 ## Frozen validation selections and confirmation lock
 
