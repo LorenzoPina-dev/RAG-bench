@@ -6,54 +6,100 @@ Dataset / ground truth → Chunking → Embedding & index → Query processing �
 Retrieval → Reranking → Context assembly → Prompting / generation →
 End-to-end evaluation.
 
-The current implementation has executable phase engines for chunking, embedding,
-query processing, retrieval, reranking and prompting. Context assembly and a
-separate end-to-end evaluation phase are not yet first-class entries in
-`ragbench.core.configuration.PHASES`; do not present them as completed merely
-because the dashboard can display a pipeline node.
+The repository has executable engines for chunking, embedding, query processing,
+retrieval, reranking and prompting. Context Assembly and a separate End-to-End
+Evaluation phase are not yet first-class entries in
+`ragbench.core.configuration.PHASES`; a UI node or a stored context fragment
+does not make these phases complete.
 
 ## Split policy
 
-The dataset configuration must declare three distinct physical splits:
+The dataset configuration declares three distinct physical splits:
 
 - `exploration`: exploratory development and coarse search.
 - `comparison`: repeated hyperparameter optimization and candidate selection
-  (the current validation role).
-- `confirmation`: held-out final evaluation (the current test role).
+  (validation).
+- `confirmation`: held-out final evaluation (test).
 
-The corpus may be shared across query splits only when the benchmark objective
-is unseen-query retrieval against a known corpus. Query identities, duplicate
-groups, answer labels and evidence annotations must not cross split boundaries.
-A split's physical name and its semantic role are both persisted in run metadata.
+The corpus may be shared across query splits only when the objective is
+unseen-query retrieval against a known corpus. Query identities, duplicate
+groups, answer labels and evidence annotations must not cross split
+boundaries. A split's physical name and semantic role are persisted in
+experiment metadata.
 
-Confirmation runs are locked by `ragbench.experiments.protocol`: they require
-a frozen selection snapshot and may only execute the exact selected
-configuration IDs. A changed dataset revision or seed is rejected. To change
-the selected method after looking at confirmation results, create a new
-experiment version and perform a new validation selection.
+Confirmation runs are locked by `ragbench.experiments.protocol`. They require
+a frozen selection snapshot in a completed comparison experiment and may only
+execute the exact selected configuration IDs. Dataset revision and seed must
+match. The test experiment is stored separately and records the validation
+experiment and selection ID. For branch-based experiments, the snapshot keeps
+the provenance of every selected phase/configuration artifact, including
+multiple branch artifacts that share a retrieval configuration ID.
 
-## Chunker selection protocol
+The dashboard exposes a Freeze action in Validation Lab and a source
+validation experiment ID in Experiment Studio. Confirmation runs use the
+`all` upstream-selection policy over the frozen candidate set: test metrics
+must not be used to select the next configuration. Changing a method after
+looking at test results requires a new experiment version and a new validation
+selection.
 
-The primary chunker-selection score is macro-averaged equally across the fixed
-Dense, BM25 and Hybrid retrieval panel. The panel configurations must be pinned
-before chunker search starts and must use the same embedding model, candidate
-policy and token context budget. Preserve per-retriever and per-dataset metrics;
-never replace them with only the macro score.
+## Chunker × retrieval panel
 
-The current implementation has retrieval and chunking grids, but the complete
-fixed three-retriever panel and evidence-at-fixed-context-budget protocol must
-be verified against the dataset annotations before claiming this criterion is
-satisfied. Evidence Recall is only reportable when evidence spans/offsets exist.
+Validation Lab can prepare a fixed chunker/retriever panel using the current
+YAML grid:
+
+- Chunkers: Fixed, Recursive, Sentence and Semantic (all runnable configs in
+  those four families).
+- Dense baseline: cosine similarity, Top-10, candidate pool 20.
+- BM25 baseline: Top-10, candidate pool 20.
+- Hybrid baseline: RRF, Top-10, candidate pool 20, with the grid's fixed
+  dense-weight setting.
+
+The baselines are resolved deterministically from the declared configuration
+grid, not from observed validation or test performance. One identical
+retrieval configuration ID per Dense/BM25/Hybrid family must be used for every
+chunker. The score is rejected when a baseline is missing, duplicated or
+changes between chunker branches.
+
+For a given dataset, query-level Recall@K or nDCG@K values are aggregated only
+on the intersection of evaluable query IDs shared by every chunker-configuration
+× retriever combination in the panel. This avoids comparing different query
+cohorts. Each retriever receives weight 1/3:
+
+`macro_score = (Dense + BM25 + Hybrid) / 3`.
+
+When multiple datasets are included, each dataset's panel score is averaged
+with equal weight before choosing one representative per chunker family.
+All individual retriever scores, the common query count and incomplete-panel
+reasons remain visible. The Freeze-winners action stores the best
+macro-scoring configuration for Fixed, Recursive, Sentence and Semantic and
+the corresponding shared retrieval/embedding baselines in an immutable
+validation selection snapshot.
+
+**Important limitations:** this currently uses a fixed Top-10 / candidate-20
+panel, not a fixed context-token budget. Recall@K and nDCG@K are not Evidence
+Recall. Evidence Recall is only reportable when the dataset contains aligned
+evidence spans/offsets; the current panel does not substitute sentence recall
+for evidence-span recall. The retrieval grid does not yet expose every
+parameter in the proposed protocol (for example RRF K and a unified token
+budget).
 
 ## Search procedure
 
+The intended research procedure is:
+
 1. Run bounded exploration using grid or seeded random search.
-2. Select candidates within each algorithm family on comparison/validation.
-3. Refine near promising candidates; retain every attempted configuration.
-4. Freeze one representative per family with metric, validation run IDs and
-   rationale.
-5. Run the frozen candidates on confirmation/test once.
-6. Report paired query-level differences and bootstrap confidence intervals.
+2. Run the fixed retrieval panel for all chunker candidates on validation.
+3. Select candidates within each algorithm family using the equal-weight
+   retrieval macro score and the shared query cohort.
+4. Refine near promising candidates; retain every attempted configuration.
+5. Freeze one representative per family with metric, validation run IDs and
+   artifact provenance.
+6. Run the frozen candidates on confirmation/test once.
+7. Report per-query paired differences and bootstrap confidence intervals.
+
+The current panel preparation, macro scoring and freeze action cover steps 2,
+3 and 5 for Recall@K/nDCG@K. Bayesian/Optuna refinement, bootstrap confidence
+intervals and the full evidence-span/context-budget protocol remain work to do.
 
 Never select a winner from a metric that the dataset cannot support. Keep
 document-, chunk- and span-level relevance distinct. For overlapping chunks,
@@ -72,23 +118,38 @@ algorithm/model revision. A skipped phase must store its actual reason.
 
 The Figma `bench` design defines a persistent dark navy sidebar, white project
 context header, pale blue-gray workspace, compact KPI cards, a dark active-run
-summary, a horizontal nine-stage pipeline, and activity/diagnostic panels.
-Use the same visual language for Overview, Experiment Studio, Validation Lab,
-Test Results, Pipeline Explorer, DAG / Lineage, Runs, Artifacts and Settings.
+summary, nine-stage pipeline, and activity/diagnostic panels. The current Dash
+implementation has the matching shell and navigable Overview, Experiment
+Studio, Validation Lab, Test Results, Pipeline Explorer, DAG / Lineage, Runs,
+Artifacts and Settings tabs. Overview, test-run catalog, artifact catalog,
+retrieval interaction charts, panel scoring and node/task inspection read
+persisted manifests or Parquet records rather than Figma demo values.
 
-Important: the Figma file contains demo/sample values. They are visual
-references only. Production UI must bind all metrics, statuses, progress,
-logs, artifacts and graphs to backend data. Missing metrics must be shown as
-unavailable, never populated with the Figma demo numbers.
+The dashboard remains an incremental implementation, not a pixel-complete
+port of every Figma screen. In particular, query trace rendering, artifact
+preview/download, live logs/resources, parameter-analysis plots and detailed
+validation/test interaction reports still need work.
 
-## Known gaps to track
+Figma contains demo/sample values. They are visual references only. Production
+metrics, statuses, progress, logs, artifacts and graphs must be bound to
+backend data. Missing metrics must be shown as unavailable, never populated
+with the Figma demo numbers.
+
+## Known gaps
 
 - Query duplicate/semantic-group split audit and leakage report.
-- Paired bootstrap confidence intervals.
-- Fixed Dense/BM25/Hybrid panel and macro selection score.
-- Evidence-span metrics backed by original document offsets.
-- Explicit immutable selection snapshots surfaced in the API/UI.
-- First-class context assembly and end-to-end evaluation phases.
-- Real-time status and actual skipped/blocked reasons.
-- Full query-level Pipeline Explorer and artifact lineage across all phases.
-- Responsive implementation of every Figma screen and its interactions.
+- Full context-token budget handling and Context Assembly phase.
+- Evidence-span metrics at original-document offsets, with deduplication for
+  overlapping chunks.
+- Bootstrap confidence intervals and query-level statistical comparisons.
+- Bayesian/Optuna search and automated local refinement.
+- Full reranking/query-processing/prompting/context-assembly/end-to-end
+  interactions in the validation/test comparison.
+- Strict same-query cohort validation for every stage beyond the chunking
+  retrieval panel.
+- Query-level Pipeline Explorer with complete prompt/context/citation
+  rendering.
+- Artifact previews/downloads, richer run logs/resources and fully interactive
+  parameter-analysis views.
+- Live API endpoints for the richer dashboard views; current dashboard reads
+  manifests and Parquet store content directly.
