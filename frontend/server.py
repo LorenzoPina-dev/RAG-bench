@@ -996,66 +996,137 @@ def create_app(
             samples = max(0, int(payload.get("samples") or 0))
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="samples deve essere un intero >= 0")
-        phases = payload.get("phases") or list(PHASES)
+        phases = payload.get("phases")
+        if not isinstance(phases, list) or not phases:
+            raise HTTPException(
+                status_code=400,
+                detail="Seleziona almeno una fase e almeno una configurazione prima di avviare il benchmark.",
+            )
         try:
             ordered = ds.validate_phase_dependencies([str(phase) for phase in phases])
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         run_phases = list(ordered)
+
+        raw_configuration_ids = payload.get("configuration_ids") or {}
+        if not isinstance(raw_configuration_ids, Mapping):
+            raise HTTPException(status_code=400, detail="configuration_ids deve essere un oggetto.")
         configuration_ids = {
             str(phase): [str(item) for item in ids]
-            for phase, ids in (payload.get("configuration_ids") or {}).items()
+            for phase, ids in raw_configuration_ids.items()
             if ids and str(phase) in set(run_phases)
         }
+
+        custom_configs = payload.get("custom_configs") or {}
+        if not isinstance(custom_configs, Mapping):
+            raise HTTPException(status_code=400, detail="custom_configs deve essere un oggetto.")
+        custom_config_phases: set[str] = set()
+        for phase_name, items in custom_configs.items():
+            phase_name = str(phase_name)
+            if phase_name not in set(ordered):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"custom_configs contiene la fase non selezionata: {phase_name}",
+                )
+            if not isinstance(items, list) or not items:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Seleziona almeno una configurazione per {phase_name}.",
+                )
+            if any(
+                not isinstance(item, Mapping)
+                or not str(item.get("strategy") or "").strip()
+                or not isinstance(item.get("configuration") or {}, Mapping)
+                for item in items
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Configurazione personalizzata non valida per {phase_name}.",
+                )
+            custom_config_phases.add(phase_name)
+
+        if custom_config_phases and any(configuration_ids.values()):
+            raise HTTPException(
+                status_code=400,
+                detail="Usa custom_configs oppure configuration_ids, non entrambi.",
+            )
+
+        missing_selection = [
+            phase for phase in ordered
+            if phase != "embedding"
+            and phase not in custom_config_phases
+            and not configuration_ids.get(phase)
+        ]
+        if missing_selection:
+            raise HTTPException(
+                status_code=400,
+                detail="Nessuna configurazione selezionata per: " + ", ".join(missing_selection),
+            )
+
         retrieval_rows = {
             str(row["configuration_id"]): row
             for row in generate_phase_configs(config, "retrieval")
         }
-        selected_retrieval = configuration_ids.get("retrieval") or []
-        retrieval_candidates = [
-            row for cid, row in retrieval_rows.items()
-            if not selected_retrieval or cid in set(selected_retrieval)
-        ]
-        if any(str(row.get("strategy")) in {"dense", "hybrid"} for row in retrieval_candidates) and "embedding" not in run_phases:
-            try:
-                run_phases = list(ds.validate_phase_dependencies([*run_phases, "embedding"]))
-            except ValueError:
-                pass
+        if "retrieval" in custom_config_phases:
+            retrieval_strategies = {
+                str(item["strategy"]) for item in custom_configs.get("retrieval", [])
+            }
+            known_strategies = {str(row.get("strategy")) for row in retrieval_rows.values()}
+            unknown_strategies = retrieval_strategies - known_strategies
+            if unknown_strategies:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Strategie retrieval non supportate: {sorted(unknown_strategies)}",
+                )
+            retrieval_candidates = [{"strategy": item} for item in retrieval_strategies]
+        else:
+            selected_retrieval = configuration_ids.get("retrieval") or []
+            unknown_ids = set(selected_retrieval) - set(retrieval_rows)
+            if unknown_ids:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Configurazioni retrieval sconosciute: {sorted(unknown_ids)}",
+                )
+            retrieval_candidates = [
+                row for cid, row in retrieval_rows.items()
+                if cid in set(selected_retrieval)
+            ]
+
+        needs_embeddings = any(
+            str(row.get("strategy")) in {"dense", "hybrid"}
+            for row in retrieval_candidates
+        )
+        if "retrieval" in run_phases and needs_embeddings and "embedding" not in run_phases:
+            run_phases = list(ds.validate_phase_dependencies([*run_phases, "embedding"]))
+
         configuration_ids = {
             phase: ids for phase, ids in configuration_ids.items() if phase in set(run_phases)
         }
         experiment_id = ExperimentStore.new_experiment_id()
         effective_cfg_dir = cfg_dir
-        custom_configs = payload.get("custom_configs")
-        if isinstance(custom_configs, Mapping) and custom_configs:
+        if custom_configs:
             import yaml
 
             custom_dir = root / experiment_id / ".config"
             shutil.copytree(cfg_dir, custom_dir, dirs_exist_ok=True)
             for phase_name, items in custom_configs.items():
-                if phase_name not in set(PHASES) or not isinstance(items, list) or not items:
-                    continue
                 by_strategy: dict[str, list[dict[str, Any]]] = {}
                 for item in items:
-                    if not isinstance(item, Mapping):
-                        continue
-                    strat = str(item.get("strategy") or "").strip()
+                    strat = str(item["strategy"]).strip()
                     cfg_vals = dict(item.get("configuration") or {})
-                    if strat:
-                        by_strategy.setdefault(strat, []).append(cfg_vals)
-                if by_strategy:
-                    yaml_body = {
-                        phase_name: {
-                            strat: {"variants": variants}
-                            for strat, variants in by_strategy.items()
-                        }
+                    by_strategy.setdefault(strat, []).append(cfg_vals)
+                yaml_body = {
+                    phase_name: {
+                        strat: {"variants": variants}
+                        for strat, variants in by_strategy.items()
                     }
-                    target_yaml = custom_dir / phase_name / "default.yaml"
-                    target_yaml.parent.mkdir(parents=True, exist_ok=True)
-                    target_yaml.write_text(
-                        yaml.safe_dump(yaml_body, sort_keys=False, allow_unicode=True),
-                        encoding="utf-8",
-                    )
+                }
+                target_yaml = custom_dir / phase_name / "default.yaml"
+                target_yaml.parent.mkdir(parents=True, exist_ok=True)
+                target_yaml.write_text(
+                    yaml.safe_dump(yaml_body, sort_keys=False, allow_unicode=True),
+                    encoding="utf-8",
+                )
             effective_cfg_dir = custom_dir
             configuration_ids = {}
 
