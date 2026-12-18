@@ -135,6 +135,18 @@ def test_run_endpoint_rejects_invalid_payload(client: TestClient) -> None:
     )
     assert missing_selection.status_code == 400
 
+    unfrozen_test = client.post(
+        "/api/run",
+        json={
+            "dataset": "techqa",
+            "split_role": "confirmation",
+            "phases": ["chunking"],
+            "configuration_ids": {"chunking": ["chunking-fixed"]},
+        },
+    )
+    assert unfrozen_test.status_code == 400
+    assert "snapshot Validation congelato" in unfrozen_test.json()["detail"]
+
 
 def test_studio_uses_the_exported_run_and_refresh_methods() -> None:
     """Catch frontend method-name drift between the SPA and its shared APIs."""
