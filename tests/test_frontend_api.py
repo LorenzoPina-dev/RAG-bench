@@ -185,6 +185,7 @@ def test_studio_uses_the_exported_run_and_refresh_methods() -> None:
 def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path, monkeypatch):
     """The Studio POST must persist the selected variants in the format the runner reads."""
     import yaml
+    from pathlib import Path
 
     from ragbench.experiments import dashboard_studio
 
@@ -195,6 +196,8 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
         dashboard_studio._ACTIVE.clear()
 
     def fake_worker(args):
+        # The API must not create the experiment root before ExperimentStore.
+        assert not (results_dir / args["experiment_id"]).exists()
         captured.append(args)
         with dashboard_studio._LOCK:
             dashboard_studio._ACTIVE[args["experiment_id"]]["finished"] = True
@@ -231,7 +234,13 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
     assert len(captured) == 1
 
     run_dir = results_dir / result["experiment_id"]
-    grid_path = run_dir / ".config" / "chunking" / "default.yaml"
+    worker_args = captured[0]
+    config_dir = Path(worker_args["config_dir"])
+    config_workspace = Path(worker_args["cleanup_config_dir"])
+    assert config_dir == config_workspace / ".config"
+    assert config_workspace.is_dir()
+    assert not run_dir.exists()  # fake_worker does not create the ExperimentStore
+    grid_path = config_dir / "chunking" / "default.yaml"
     grid = yaml.safe_load(grid_path.read_text(encoding="utf-8"))
     assert grid == {
         "chunking": {
@@ -241,18 +250,20 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
         }
     }
 
-    worker_args = captured[0]
     from ragbench.experiments.upstream_selection import DEFAULT_CHUNKING_WEIGHTS, SelectionPolicy
 
     assert worker_args["chunking_metric_weights"] == DEFAULT_CHUNKING_WEIGHTS
     # The worker builds a SelectionPolicy for every selectable phase; an empty
     # map here would reproduce "At least one chunking metric weight is required".
     SelectionPolicy(metric_weights=worker_args["chunking_metric_weights"])
-    assert worker_args["config_dir"] == str(run_dir / ".config")
+    assert worker_args["config_dir"] == str(config_dir)
     assert worker_args["phases"] == ["chunking"]
     assert worker_args["configuration_ids"] == {}
     assert worker_args["disable_ragas"] is True
 
+    import shutil
+
+    shutil.rmtree(config_workspace, ignore_errors=True)
     with dashboard_studio._LOCK:
         dashboard_studio._ACTIVE.pop(result["experiment_id"], None)
 
