@@ -61,7 +61,7 @@
     getArtifact: (experiment, artifactId, download = false) =>
       request('/api/artifact' + query({ experiment, artifact_id: artifactId, download: download ? 'true' : '' })),
     getSettings: () => request('/api/settings'),
-    runExperiment: (payload) =>
+    startRun: (payload) =>
       request('/api/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
