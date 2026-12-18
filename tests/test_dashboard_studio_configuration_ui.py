@@ -73,11 +73,12 @@ def test_experiment_studio_is_compact_and_uses_explicit_baseline_selections(tmp_
     assert components["overview-phase-table"].className == "bench-pipeline-strip"
     assert components["progress-summary"].className == "bench-kpi-grid"
     assert components["studio-tabs"].className == "bench-tabs"
-    assert "bench-studio-layout" in {
+    classes = {
         component.className
         for component in component_list
         if getattr(component, "className", None)
     }
+    assert {"bench-shell", "bench-sidebar", "bench-content"}.issubset(classes)
 
     retrieval_columns = {
         column["id"] for column in components["retrieval-interaction-table"].columns
