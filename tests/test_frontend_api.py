@@ -140,3 +140,73 @@ def test_studio_uses_the_exported_run_and_refresh_methods() -> None:
     assert "RB.app.setExperiment(res.experiment_id);" in studio_js
     assert "await RB.app.reload();" in studio_js
     assert "RB.app.refreshContext(" not in studio_js
+
+
+
+def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path, monkeypatch):
+    """The Studio POST must persist the selected variants in the format the runner reads."""
+    import yaml
+
+    from ragbench.experiments import dashboard_studio
+
+    results_dir = tmp_path / "results"
+    captured = []
+
+    with dashboard_studio._LOCK:
+        dashboard_studio._ACTIVE.clear()
+
+    def fake_worker(args):
+        captured.append(args)
+        with dashboard_studio._LOCK:
+            dashboard_studio._ACTIVE[args["experiment_id"]]["finished"] = True
+
+    monkeypatch.setattr(dashboard_studio, "_worker", fake_worker)
+    app = create_app(str(results_dir), str(CONFIG_DIR))
+
+    payload = {
+        "dataset": "techqa",
+        "split_role": "comparison",
+        "samples": 3,
+        "phases": ["chunking"],
+        "custom_configs": {
+            "chunking": [
+                {
+                    "strategy": "recursive",
+                    "configuration": {
+                        "chunk_size": 128,
+                        "chunk_overlap": 26,
+                    },
+                }
+            ]
+        },
+        "disable_ragas": True,
+    }
+
+    with TestClient(app) as isolated_client:
+        response = isolated_client.post("/api/run", json=payload)
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["dataset"] == "techqa"
+    assert result["split_role"] == "comparison"
+    assert len(captured) == 1
+
+    run_dir = results_dir / result["experiment_id"]
+    grid_path = run_dir / ".config" / "chunking" / "default.yaml"
+    grid = yaml.safe_load(grid_path.read_text(encoding="utf-8"))
+    assert grid == {
+        "chunking": {
+            "recursive": {
+                "variants": [{"chunk_size": 128, "chunk_overlap": 26}]
+            }
+        }
+    }
+
+    worker_args = captured[0]
+    assert worker_args["config_dir"] == str(run_dir / ".config")
+    assert worker_args["phases"] == ["chunking"]
+    assert worker_args["configuration_ids"] == {}
+    assert worker_args["disable_ragas"] is True
+
+    with dashboard_studio._LOCK:
+        dashboard_studio._ACTIVE.pop(result["experiment_id"], None)
