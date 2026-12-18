@@ -123,6 +123,18 @@ def test_run_endpoint_rejects_invalid_payload(client: TestClient) -> None:
     )
     assert bad_dataset.status_code == 400
 
+    empty_phases = client.post(
+        "/api/run",
+        json={"dataset": "techqa", "split_role": "comparison", "phases": [], "custom_configs": {}},
+    )
+    assert empty_phases.status_code == 400
+
+    missing_selection = client.post(
+        "/api/run",
+        json={"dataset": "techqa", "split_role": "comparison", "phases": ["chunking"]},
+    )
+    assert missing_selection.status_code == 400
+
 
 def test_studio_uses_the_exported_run_and_refresh_methods() -> None:
     """Catch frontend method-name drift between the SPA and its shared APIs."""
@@ -210,3 +222,53 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
 
     with dashboard_studio._LOCK:
         dashboard_studio._ACTIVE.pop(result["experiment_id"], None)
+
+
+
+@pytest.mark.parametrize(
+    ("retrieval_strategy", "retrieval_configuration", "expected_phases"),
+    [
+        ("sparse", {"top_k": 5, "candidate_k": 20, "algorithm": "BM25"}, ["chunking", "retrieval"]),
+        ("dense", {"top_k": 5, "candidate_k": 20, "similarity": "cosine"}, ["chunking", "embedding", "retrieval"]),
+    ],
+)
+def test_run_endpoint_adds_embeddings_only_for_selected_vector_retrievers(
+    tmp_path, monkeypatch, retrieval_strategy, retrieval_configuration, expected_phases
+):
+    from ragbench.experiments import dashboard_studio
+
+    results_dir = tmp_path / "results"
+    captured = []
+    with dashboard_studio._LOCK:
+        dashboard_studio._ACTIVE.clear()
+
+    def fake_worker(args):
+        captured.append(args)
+        with dashboard_studio._LOCK:
+            dashboard_studio._ACTIVE[args["experiment_id"]]["finished"] = True
+
+    monkeypatch.setattr(dashboard_studio, "_worker", fake_worker)
+    app = create_app(str(results_dir), str(CONFIG_DIR))
+    payload = {
+        "dataset": "techqa",
+        "split_role": "comparison",
+        "samples": 1,
+        "phases": ["chunking", "retrieval"],
+        "custom_configs": {
+            "chunking": [
+                {"strategy": "recursive", "configuration": {"chunk_size": 128, "chunk_overlap": 26}}
+            ],
+            "retrieval": [
+                {"strategy": retrieval_strategy, "configuration": retrieval_configuration}
+            ],
+        },
+    }
+
+    with TestClient(app) as isolated_client:
+        response = isolated_client.post("/api/run", json=payload)
+
+    assert response.status_code == 200, response.text
+    assert len(captured) == 1
+    assert captured[0]["phases"] == expected_phases
+    with dashboard_studio._LOCK:
+        dashboard_studio._ACTIVE.pop(response.json()["experiment_id"], None)
