@@ -3,6 +3,7 @@ from ragbench.experiments.multiphase import (
     _branch_id,
     _build_configuration_plan,
     _copy_completed_prefix,
+    _select_explicit_single_configuration,
 )
 from ragbench.storage.manager import ExperimentStore
 
@@ -50,6 +51,51 @@ def test_branch_id_is_stable_and_separates_upstream_configurations():
     first = _branch_id("experiment", "chunking", "config-a")
     assert first == _branch_id("experiment", "chunking", "config-a")
     assert first != _branch_id("experiment", "chunking", "config-b")
+
+
+def test_explicit_single_chunking_baseline_does_not_require_ranking_metrics(tmp_path):
+    store = ExperimentStore(tmp_path, "baseline-single-chunker")
+    store.write_parquet("chunking", "eligibility", [{
+        "configuration_id": "recursive-128",
+        "eligible": True,
+        "minimum_chunks_per_question": 22,
+        "required_minimum": 20,
+        "under_minimum_task_count": 0,
+    }])
+    store.write_parquet("chunking", "metrics", [{
+        "configuration_id": "recursive-128",
+        "example_id": "task-1",
+        "strategy": "recursive",
+        "status": "completed",
+        "metrics": {},  # A fixed baseline need not win a metric-based ranking.
+    }])
+
+    selected = _select_explicit_single_configuration(
+        store, "chunking", {"chunking": ["recursive-128"]}
+    )
+
+    assert selected is not None
+    assert selected[0]["configuration_id"] == "recursive-128"
+    assert selected[0]["selection_reason"] == "single_explicit_configuration"
+    assert selected[0]["common_task_ids"] == ["task-1"]
+
+
+def test_explicit_single_chunking_baseline_still_enforces_minimum_chunks(tmp_path):
+    store = ExperimentStore(tmp_path, "baseline-ineligible-chunker")
+    store.write_parquet("chunking", "eligibility", [{
+        "configuration_id": "recursive-128",
+        "eligible": False,
+        "minimum_chunks_per_question": 8,
+        "required_minimum": 20,
+        "under_minimum_task_count": 3,
+    }])
+
+    import pytest
+
+    with pytest.raises(ValueError, match="minimo osservato 8 chunk per task, requisito 20"):
+        _select_explicit_single_configuration(
+            store, "chunking", {"chunking": ["recursive-128"]}
+        )
 
 
 def test_dashboard_phase_dependencies_are_validated():
