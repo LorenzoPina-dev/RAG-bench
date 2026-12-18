@@ -81,7 +81,7 @@
     root.innerHTML = `
       ${dom.pageHeading({
         title: 'Studio & Parametri',
-        description: 'Personalizza i parametri dei singoli metodi e avvia il run isolato o la baseline.',
+        description: 'Personalizza i parametri ed esegui le configurazioni su Validation. Il Test richiede uno snapshot Validation congelato.',
         actions: `<button type="button" class="btn btn-secondary" id="studio-reset">Ripristina default</button>`,
       })}
 
@@ -105,7 +105,6 @@
                 <span class="control-label">Split</span>
                 <select id="studio-split" class="param-input">
                   <option value="comparison"${state.splitRole === 'comparison' ? ' selected' : ''}>Validation</option>
-                  <option value="confirmation"${state.splitRole === 'confirmation' ? ' selected' : ''}>Test</option>
                 </select>
               </label>
               <label class="control-group">
