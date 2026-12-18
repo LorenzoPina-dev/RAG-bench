@@ -1146,11 +1146,17 @@ def create_app(
         }
         experiment_id = ExperimentStore.new_experiment_id()
         effective_cfg_dir = cfg_dir
+        cleanup_config_dir = None
         if custom_configs:
             import yaml
 
-            custom_dir = root / experiment_id / ".config"
+            # The ExperimentStore constructor must own creation of the experiment
+            # root. Materialize the editable config snapshot outside that root so
+            # it does not make ExperimentStore fail with FileExistsError.
+            config_workspace = root.parent / ".ragbench-run-configs" / experiment_id
+            custom_dir = config_workspace / ".config"
             shutil.copytree(cfg_dir, custom_dir, dirs_exist_ok=True)
+            cleanup_config_dir = str(config_workspace)
             for phase_name, items in custom_configs.items():
                 by_strategy: dict[str, list[dict[str, Any]]] = {}
                 for item in items:
@@ -1176,6 +1182,7 @@ def create_app(
             "experiment_id": experiment_id,
             "output_root": str(root),
             "config_dir": str(effective_cfg_dir),
+            "cleanup_config_dir": cleanup_config_dir,
             "dataset": dataset,
             "split_role": split_role,
             "samples": samples,
@@ -1195,6 +1202,8 @@ def create_app(
         }
         with ds._LOCK:
             if any(not state.get("finished") for state in ds._ACTIVE.values()):
+                if cleanup_config_dir:
+                    shutil.rmtree(cleanup_config_dir, ignore_errors=True)
                 raise HTTPException(status_code=409, detail="È già attivo un benchmark in questo processo.")
             ds._ACTIVE[experiment_id] = {"finished": False, "error": None}
         threading.Thread(
