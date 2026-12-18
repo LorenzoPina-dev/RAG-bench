@@ -984,7 +984,20 @@ def create_app(
     @app.post("/api/run")
     def api_run(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
         from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments.upstream_selection import DEFAULT_CHUNKING_WEIGHTS, SelectionPolicy
         from ragbench.storage.manager import ExperimentStore
+
+        raw_metric_weights = payload.get("chunking_metric_weights")
+        if raw_metric_weights is None:
+            metric_weights = dict(DEFAULT_CHUNKING_WEIGHTS)
+        elif not isinstance(raw_metric_weights, Mapping):
+            raise HTTPException(status_code=400, detail="chunking_metric_weights deve essere un oggetto JSON.")
+        else:
+            metric_weights = dict(raw_metric_weights)
+            try:
+                SelectionPolicy(metric_weights=metric_weights)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         dataset = str(payload.get("dataset") or next(iter(getattr(settings, "subsets", ["techqa"]))))
         if dataset not in set(getattr(settings, "subsets", ()) or ()):
@@ -1176,7 +1189,7 @@ def create_app(
                 "reranking": "all",
             },
             "selection_k": 1,
-            "chunking_metric_weights": {},
+            "chunking_metric_weights": metric_weights,
             "chunking_pareto": False,
             "disable_ragas": bool(payload.get("disable_ragas", True)),
         }
