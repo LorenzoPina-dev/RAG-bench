@@ -42,3 +42,4 @@ def test_studio_run_flow_uses_the_current_shell_contract() -> None:
     assert "RB.app.reload()" in studio
     assert "RB.api.runExperiment(" not in studio
     assert "RB.app.refreshContext(" not in studio
+    assert '<option value="confirmation"' not in studio
