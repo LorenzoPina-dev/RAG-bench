@@ -255,6 +255,17 @@
     }
   }
 
+  function setExperiment(id) {
+    state.experiment = id || null;
+    try {
+      window.localStorage.setItem('ragbench.experiment', state.experiment || '');
+    } catch (_error) {
+      /* noop */
+    }
+    const select = document.getElementById('experiment-select');
+    if (select) select.value = state.experiment || '';
+  }
+
   async function renderRoute() {
     if (!state.context) return;
     const token = ++state.renderToken;
@@ -294,16 +305,7 @@
       sub,
       navigate: dom.navigate,
       refreshContext: loadContext,
-      setExperiment: (id) => {
-        state.experiment = id;
-        try {
-          window.localStorage.setItem('ragbench.experiment', id || '');
-        } catch (_error) {
-          /* noop */
-        }
-        const select = document.getElementById('experiment-select');
-        if (select) select.value = id || '';
-      },
+      setExperiment,
     };
     try {
       await page(root, ctx);
@@ -360,6 +362,7 @@
     state,
     loadContext,
     renderRoute,
+    setExperiment,
     reload: async () => {
       const context = await RB.api.getContext();
       state.context = context;
