@@ -135,6 +135,8 @@ def test_studio_uses_the_exported_run_and_refresh_methods() -> None:
     assert "startRun: (payload) =>" in api_js
     assert "RB.api.startRun({" in studio_js
     assert "RB.api.runExperiment(" not in studio_js
+    assert "setExperiment," in app_js
     assert "reload: async () =>" in app_js
+    assert "RB.app.setExperiment(res.experiment_id);" in studio_js
     assert "await RB.app.reload();" in studio_js
     assert "RB.app.refreshContext(" not in studio_js
