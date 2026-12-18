@@ -64,6 +64,84 @@ def _branch_id(parent_id: str, phase: str, configuration_id: str) -> str:
     return f"{parent_id}__{safe_phase}__{digest}"
 
 
+def _select_explicit_single_configuration(
+    store: ExperimentStore,
+    phase: str,
+    configuration_ids: Mapping[str, Sequence[str]] | None,
+) -> list[dict[str, Any]] | None:
+    """Honor a single explicitly requested configuration without ranking it.
+
+    A baseline is not a competition between alternatives. Ranking its only
+    candidate can fail when a quality metric is unavailable even though the
+    run itself is valid. Chunking still has to pass the hard retrieval-pool
+    eligibility constraint before its persisted chunks can be consumed.
+    """
+    selected_ids = [
+        str(value) for value in (configuration_ids or {}).get(phase, ()) or ()
+    ]
+    if len(selected_ids) != 1:
+        return None
+
+    configuration_id = selected_ids[0]
+    if phase == "chunking":
+        eligibility_rows = store.read_parquet("chunking", "eligibility")
+        eligibility = next(
+            (
+                row for row in eligibility_rows
+                if str(row.get("configuration_id") or "") == configuration_id
+            ),
+            None,
+        )
+        if eligibility is not None and not bool(eligibility.get("eligible")):
+            observed = eligibility.get("minimum_chunks_per_question", 0)
+            required = eligibility.get("required_minimum", 20)
+            under_minimum = eligibility.get("under_minimum_task_count")
+            detail = (
+                f"; {under_minimum} task sotto soglia"
+                if under_minimum is not None else ""
+            )
+            raise ValueError(
+                f"La configurazione Chunking esplicita {configuration_id!r} non è idonea: "
+                f"minimo osservato {observed} chunk per task, requisito {required}{detail}. "
+                "Nessun ranking può rendere utilizzabile una configurazione che non rispetta "
+                "il pool minimo richiesto dal benchmark."
+            )
+
+    records = store.read_parquet(phase, "metrics")
+    matching = [
+        row for row in records
+        if str(row.get("configuration_id") or "") == configuration_id
+    ]
+    completed = [
+        row for row in matching
+        if row.get("status", "completed") == "completed"
+    ]
+    if not completed:
+        statuses = sorted({str(row.get("status") or "unknown") for row in matching})
+        raise ValueError(
+            f"La configurazione {phase} esplicita {configuration_id!r} non ha metriche "
+            f"task completate (stati: {statuses or ['nessun record']})."
+        )
+
+    task_ids = sorted({
+        str(row.get("example_id") or row.get("task_id") or "")
+        for row in completed
+        if row.get("example_id") or row.get("task_id")
+    })
+    return [{
+        "configuration_id": configuration_id,
+        "strategy": completed[0].get("strategy"),
+        "primary_metric": None,
+        "metric_path": None,
+        "direction": "none",
+        "mean": None,
+        "selection_reason": "single_explicit_configuration",
+        "rank": 1,
+        "n": len(task_ids),
+        "common_task_ids": task_ids,
+    }]
+
+
 def _selection_policy(
     policies: Mapping[str, SelectionPolicy | Mapping[str, Any]] | None,
     phase: str,
@@ -396,6 +474,11 @@ def run_benchmark_candidates(
     }
 
     def _select_for_phase(store: ExperimentStore, phase: str) -> list[dict[str, Any]]:
+        explicit = _select_explicit_single_configuration(
+            store, phase, configuration_ids
+        )
+        if explicit is not None:
+            return explicit
         metrics = store.read_parquet(phase, "metrics")
         return select_upstream_configurations(
             metrics, phase, _selection_policy(effective_selection, phase)
@@ -545,7 +628,10 @@ def run_benchmark_candidates(
             )
             for item in evaluated
         ])
-        selected_qp = select_upstream_configurations(
+        explicitly_selected_qp = _select_explicit_single_configuration(
+            store, phase, configuration_ids
+        ) if len(candidate_ids) == 1 else None
+        selected_qp = explicitly_selected_qp or select_upstream_configurations(
             synthetic_records, "query_processing", _selection_policy(effective_selection, phase)
         )
         result["selection"] = selected_qp
