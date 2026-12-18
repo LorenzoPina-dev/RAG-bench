@@ -1,21 +1,20 @@
 chunking:
   fixed:
-    chunk_sizes: [64, 128, 256]
-    overlaps: [0, 16, 32]
+    cases:
+      - {chunk_sizes: 64, overlaps: 13}
+      - {chunk_sizes: 128, overlaps: 26}
+      - {chunk_sizes: 256, overlaps: 51}
+      - {chunk_sizes: 128, overlaps: 0}
   recursive:
-    chunk_sizes: [64, 128, 256]
-    overlaps: [0, 16, 32]
-    separators: ["\n\n", "\n", ".", " "]
+    cases:
+      - chunk_sizes: 128
+        overlaps: 26
+        separators: ["\n\n", "\n", ".", " "]
   sentence:
-    sentences_per_chunk: [2, 4, 6, 8]
-    overlap_sentences: [0, 1, 2]
+    cases:
+      - sentences_per_chunk: 4
+        overlap_sentences: 1
   semantic:
-    similarity_thresholds: [0.65, 0.75, 0.85]
-    buffer_sizes: [0, 1, 2]
-  sentence_window:
-    window_sizes: [1, 2, 3]
-  hierarchical:
-    chunk_sizes:
-      - [2048, 512, 128]
-      - [1024, 256, 64]
-    chunk_overlaps: [32]
+    cases:
+      - similarity_thresholds: 0.75
+        buffer_sizes: 1
