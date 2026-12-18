@@ -268,6 +268,68 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
 
 
 
+def test_worker_persists_custom_config_after_store_initialization(tmp_path, monkeypatch):
+    """The worker snapshots custom YAML only after ExperimentStore owns the root."""
+    import yaml
+
+    from ragbench.experiments import dashboard_studio, multiphase
+    from ragbench.experiments.upstream_selection import DEFAULT_CHUNKING_WEIGHTS
+    from ragbench.storage.manager import ExperimentStore
+
+    experiment_id = "experiment-worker-config"
+    output_root = tmp_path / "experiments"
+    workspace = tmp_path / ".ragbench-run-configs" / experiment_id
+    config_dir = workspace / ".config"
+    config_dir.mkdir(parents=True)
+    config_file = config_dir / "chunking" / "default.yaml"
+    config_file.parent.mkdir(parents=True)
+    config_file.write_text(
+        yaml.safe_dump({"chunking": {"recursive": {"variants": [{"chunk_size": 128}]}}}),
+        encoding="utf-8",
+    )
+
+    def fake_run_benchmark_candidates(**kwargs):
+        # Mirrors the root creation performed by the real multiphase runner.
+        assert not (output_root / experiment_id).exists()
+        ExperimentStore(kwargs["output_root"], kwargs["experiment_id"])
+
+    monkeypatch.setattr(multiphase, "run_benchmark_candidates", fake_run_benchmark_candidates)
+    with dashboard_studio._LOCK:
+        dashboard_studio._ACTIVE[experiment_id] = {"finished": False, "error": None}
+
+    dashboard_studio._worker({
+        "experiment_id": experiment_id,
+        "dataset": "techqa",
+        "split_role": "comparison",
+        "phases": ["chunking"],
+        "samples": 1,
+        "selection_modes": {
+            "chunking": "all", "query_processing": "all",
+            "retrieval": "all", "reranking": "all",
+        },
+        "selection_k": 1,
+        "chunking_metric_weights": DEFAULT_CHUNKING_WEIGHTS,
+        "chunking_pareto": False,
+        "configuration_ids": {},
+        "config_dir": str(config_dir),
+        "output_root": str(output_root),
+        "disable_ragas": True,
+        "cleanup_config_dir": str(workspace),
+    })
+
+    assert (output_root / experiment_id / "metadata.json").is_file()
+    snapshot = output_root / experiment_id / ".config" / "chunking" / "default.yaml"
+    assert yaml.safe_load(snapshot.read_text(encoding="utf-8")) == {
+        "chunking": {"recursive": {"variants": [{"chunk_size": 128}]}}
+    }
+    assert not workspace.exists()
+    with dashboard_studio._LOCK:
+        state = dashboard_studio._ACTIVE.pop(experiment_id)
+    assert state["finished"] is True
+    assert state["error"] is None
+
+
+
 @pytest.mark.parametrize(
     ("retrieval_strategy", "retrieval_configuration", "expected_phases"),
     [
