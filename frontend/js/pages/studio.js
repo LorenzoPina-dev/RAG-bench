@@ -239,7 +239,7 @@
           disable_ragas: true,
         });
         RB.app.setExperiment(res.experiment_id);
-        await RB.app.refreshContext(res.experiment_id);
+        await RB.app.reload();
         dom.toast(`Run avviato: ${res.experiment_id}`);
         dom.navigate('runs');
       } catch (err) {
