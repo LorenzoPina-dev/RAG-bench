@@ -992,6 +992,14 @@ def create_app(
         split_role = str(payload.get("split_role") or "comparison")
         if split_role not in set((getattr(settings, "split_roles", {}) or {}).keys()):
             raise HTTPException(status_code=400, detail=f"split_role non valido: {split_role}")
+        if split_role == "confirmation":
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Il Test non si avvia direttamente dallo Studio: richiede prima "
+                    "uno snapshot Validation congelato. Usa il workflow run-validation-confirmation."
+                ),
+            )
         try:
             samples = max(0, int(payload.get("samples") or 0))
         except (TypeError, ValueError):
