@@ -150,6 +150,17 @@ def _config_id(phase: str, values: Mapping[str, Any]) -> str:
 
 
 def _products(params: Mapping[str, Any]):
+    """Expand a compact grid without forcing a Cartesian product."""
+    if "cases" in params:
+        cases = params["cases"]
+        if not isinstance(cases, list) or not cases:
+            raise ValueError("'cases' must be a non-empty list of mappings.")
+        for case in cases:
+            if not isinstance(case, Mapping):
+                raise ValueError("Every explicit configuration case must be a mapping.")
+            yield dict(case)
+        return
+
     keys = [
         key
         for key, value in params.items()
