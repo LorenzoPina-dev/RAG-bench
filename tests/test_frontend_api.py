@@ -186,6 +186,7 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
     """The Studio POST must persist the selected variants in the format the runner reads."""
     import yaml
     from pathlib import Path
+    from pathlib import Path
 
     from ragbench.experiments import dashboard_studio
 
@@ -261,6 +262,9 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
     assert worker_args["configuration_ids"] == {}
     assert worker_args["disable_ragas"] is True
 
+    import shutil
+
+    shutil.rmtree(config_workspace, ignore_errors=True)
     import shutil
 
     shutil.rmtree(config_workspace, ignore_errors=True)
