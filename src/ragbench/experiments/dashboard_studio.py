@@ -1735,7 +1735,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         ], className="bench-panel"),
                     ], className="bench-two-column"),
                 ]),
-                dcc.Tab(label="Configurazione run", value="configuration", children=[
+                dcc.Tab(label="Experiment Studio", value="configuration", children=[
                     html.Div([
                         html.Div([
                             html.Div([
@@ -1973,7 +1973,84 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         ], className="bench-studio-layout"),
                     ]),
                 ]),
-                dcc.Tab(label="Avanzamento", value="progress", children=[
+                dcc.Tab(label="Dataset", value="dataset", children=[
+                    html.Div([
+                        html.Div([
+                            html.H3("Profilo del dataset"),
+                            html.P(
+                                "Analisi descrittiva di documenti, domande, frasi e annotazioni. "
+                                "Non carica embedding o LLM e non modifica i dati del benchmark."
+                            ),
+                        ], className="bench-panel-header"),
+                        html.Div([
+                            html.Div([
+                                html.Label("Sotto-dataset"),
+                                dcc.Dropdown(
+                                    id="dataset-profile-subset",
+                                    options=[{"label": value.upper(), "value": value} for value in config.settings.subsets],
+                                    value=config.settings.subsets[0], clearable=False,
+                                ),
+                            ]),
+                            html.Div([
+                                html.Label("Split da analizzare"),
+                                dcc.Dropdown(
+                                    id="dataset-profile-split",
+                                    options=[
+                                        {"label": f"{role.title()} · {split}", "value": split}
+                                        for role, split in config.settings.split_roles.items()
+                                    ],
+                                    value=config.settings.split_roles["comparison"], clearable=False,
+                                ),
+                            ]),
+                            html.Div([
+                                html.Label("Task (0 = tutti)"),
+                                dcc.Input(id="dataset-profile-sample-limit", type="number", min=0, value=50),
+                            ]),
+                            html.Div([
+                                html.Label(" "),
+                                html.Button("Analizza dataset", id="dataset-profile-analyze", n_clicks=0, className="bench-button-primary"),
+                            ]),
+                        ], className="bench-freeze-grid"),
+                        html.Div(
+                            "Seleziona dataset e split, poi avvia l'analisi. Il profilo usa il seed fisso del benchmark.",
+                            id="dataset-profile-status", className="bench-inline-summary",
+                        ),
+                        html.Div(id="dataset-profile-kpis", className="bench-kpi-grid"),
+                        html.Div([
+                            html.Div([
+                                html.H3("Lunghezza dei documenti"),
+                                dcc.Graph(id="dataset-profile-doc-length-graph", style={"height": "340px"}),
+                            ], className="bench-panel"),
+                            html.Div([
+                                html.H3("Documenti e frasi per task"),
+                                dcc.Graph(id="dataset-profile-task-structure-graph", style={"height": "340px"}),
+                            ], className="bench-panel"),
+                        ], className="bench-two-column"),
+                        html.Div([
+                            html.H3("Copertura delle annotazioni"),
+                            dcc.Graph(id="dataset-profile-coverage-graph", style={"height": "340px"}),
+                        ], className="bench-panel"),
+                        html.Div([
+                            html.H3("Dettaglio task"),
+                            dash_table.DataTable(
+                                id="dataset-profile-table",
+                                columns=[
+                                    {"name": label, "id": key} for label, key in [
+                                        ("Task", "task_id"), ("Documenti", "documents"),
+                                        ("Frasi", "sentences"), ("Parole documenti", "document_words"),
+                                        ("Parole domanda", "question_words"),
+                                        ("Annotazioni rilevanti", "relevant_annotations"),
+                                        ("Annotazioni utilizzate", "utilized_annotations"),
+                                        ("Varianti gold", "gold_variants"), ("Annotatori", "annotators"),
+                                    ]
+                                ],
+                                data=[], page_size=20, sort_action="native", filter_action="native",
+                                style_table={"overflowX": "auto"},
+                            ),
+                        ], className="bench-panel"),
+                    ], className="bench-panel"),
+                ]),
+                dcc.Tab(label="Run Monitor", value="progress", children=[
                     html.Div(id="progress-run-context", className="bench-inline-summary"),
                     html.Div(id="progress-summary", className="bench-kpi-grid"),
                     html.Div([
@@ -3406,7 +3483,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     )
     def refresh_studio_preview(dataset, split_role, samples, phases, *selected_values):
         selected_by_phase = dict(zip(configurable_phases, selected_values[:-1]))
-        embedding_ids = selected_values[-1] or [embed_rows[0]["configuration_id"]]
+        embedding_ids = selected_values[-1] or []
         active_phases = set(phases or [])
         phase_names = [
             phase_labels.get(phase, phase.replace("_", " ").title())
@@ -3417,17 +3494,11 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             if phase not in active_phases:
                 continue
             selected = selected_by_phase.get(phase) or []
-            if selected:
-                configuration_count += len(selected)
-            else:
-                configuration_count += sum(
-                    bool(row.get("runnable"))
-                    for row in configuration_rows[phase]
-                )
+            configuration_count += len(selected)
         selected_retrieval_ids = selected_by_phase.get("retrieval") or []
         retrieval_candidates = [
             row for row in configuration_rows["retrieval"]
-            if not selected_retrieval_ids or row["configuration_id"] in set(selected_retrieval_ids)
+            if row["configuration_id"] in set(selected_retrieval_ids)
         ]
         embedding_required = any(
             row.get("strategy") in {"dense", "hybrid"}
@@ -3457,10 +3528,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             elif selected_ids:
                 description = f"{len(selected_ids)} selezionate"
             else:
-                runnable_count = sum(
-                    bool(row["runnable"]) for row in configuration_rows[phase]
-                )
-                description = f"tutte ({runnable_count})"
+                description = "nessuna · selezione richiesta"
             parts.append(f"{phase_labels[phase]}: {description}")
         if "embedding" in active_phases:
             parts.append("Embedding: 1 configurazione fissa")
@@ -3859,6 +3927,115 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             ], className="bench-panel"),
         ], className="bench-query-detail")
         return detail, task_detail
+
+    @app.callback(
+        Output("dataset-profile-status", "children"),
+        Output("dataset-profile-kpis", "children"),
+        Output("dataset-profile-doc-length-graph", "figure"),
+        Output("dataset-profile-task-structure-graph", "figure"),
+        Output("dataset-profile-coverage-graph", "figure"),
+        Output("dataset-profile-table", "data"),
+        Input("dataset-profile-analyze", "n_clicks"),
+        State("dataset-profile-subset", "value"),
+        State("dataset-profile-split", "value"),
+        State("dataset-profile-sample-limit", "value"),
+        prevent_initial_call=True,
+    )
+    def analyze_dataset_profile(_click, subset, split, sample_limit):
+        import plotly.graph_objects as go
+
+        empty = go.Figure()
+        empty.update_layout(template="plotly_white", margin={"l": 35, "r": 20, "t": 25, "b": 35})
+        try:
+            from ragbench.datasets.profile import load_dataset_profile
+
+            profile = load_dataset_profile(
+                str(subset),
+                str(split),
+                sample_limit=max(0, int(sample_limit or 0)),
+                seed=config.settings.seed,
+                dataset_id=config.settings.dataset_id,
+                revision=config.settings.revision,
+            )
+        except Exception as exc:
+            return (
+                f"Analisi non riuscita: {type(exc).__name__}: {exc}",
+                [],
+                empty,
+                empty,
+                empty,
+                [],
+            )
+
+        summary = profile["summary"]
+        distributions = profile["distributions"]
+        total = max(1, int(summary.get("tasks") or 0))
+        cards = [
+            ("Task", summary.get("tasks", 0), "Unità canoniche"),
+            ("Documenti", summary.get("documents", 0), "Fonti nel corpus"),
+            ("Frasi", summary.get("sentences", 0), "Frasi originali"),
+            (
+                "Task con gold",
+                f"{summary.get('tasks_with_relevant_annotations', 0)} / {summary.get('tasks', 0)}",
+                f"{summary.get('relevant_annotation_coverage', 0.0):.1%} di copertura",
+            ),
+        ]
+        kpis = [
+            html.Div([
+                html.Div(label, className="bench-kpi-label"),
+                html.Div(str(value), className="bench-kpi-value"),
+                html.Div(foot, className="bench-kpi-foot"),
+            ], className="bench-kpi-card")
+            for label, value, foot in cards
+        ]
+
+        doc_lengths = distributions.get("document_words") or []
+        length_figure = go.Figure()
+        if doc_lengths:
+            length_figure.add_trace(go.Histogram(x=doc_lengths, nbinsx=30, name="Documenti"))
+        length_figure.update_layout(
+            title="Distribuzione delle parole per documento",
+            xaxis_title="Parole", yaxis_title="Numero documenti",
+            template="plotly_white", margin={"l": 35, "r": 20, "t": 45, "b": 40},
+        )
+
+        structure_figure = go.Figure()
+        structure_figure.add_trace(go.Histogram(
+            x=distributions.get("documents_per_task") or [], name="Documenti / task", opacity=0.75
+        ))
+        structure_figure.add_trace(go.Histogram(
+            x=distributions.get("sentences_per_task") or [], name="Frasi / task", opacity=0.65
+        ))
+        structure_figure.update_layout(
+            title="Distribuzione della struttura per task",
+            xaxis_title="Elementi per task", yaxis_title="Numero task",
+            barmode="overlay", template="plotly_white",
+            margin={"l": 35, "r": 20, "t": 45, "b": 40},
+        )
+
+        coverage_labels = ["Gold rilevante", "Gold utilizzato", "Reference verificata"]
+        coverage_values = [
+            int(summary.get("tasks_with_relevant_annotations") or 0),
+            int(summary.get("tasks_with_utilized_annotations") or 0),
+            int(summary.get("tasks_with_verified_reference") or 0),
+        ]
+        coverage_figure = go.Figure(go.Bar(
+            x=coverage_labels, y=coverage_values,
+            text=[f"{value}/{total} ({value / total:.1%})" for value in coverage_values],
+            textposition="auto",
+        ))
+        coverage_figure.update_layout(
+            title="Task con annotazioni disponibili",
+            yaxis_title="Numero task", yaxis={"rangemode": "tozero"},
+            template="plotly_white", margin={"l": 35, "r": 20, "t": 45, "b": 60},
+        )
+        status = (
+            f"{profile['dataset'].upper()} · split {profile['split']} · "
+            f"{summary.get('tasks', 0)} task analizzati · "
+            f"dataset {profile.get('dataset_id')} · revision {profile.get('revision')}. "
+            "Conteggi e distribuzioni sono descrittivi; le varianti gold non vengono fuse."
+        )
+        return status, kpis, length_figure, structure_figure, coverage_figure, profile["tasks"]
 
     return app
 
