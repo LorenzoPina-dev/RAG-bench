@@ -1154,8 +1154,9 @@ def create_app(
             # root. Materialize the editable config snapshot outside that root so
             # it does not make ExperimentStore fail with FileExistsError.
             config_workspace = root.parent / ".ragbench-run-configs" / experiment_id
+            config_workspace.mkdir(parents=True, exist_ok=False)
             custom_dir = config_workspace / ".config"
-            shutil.copytree(cfg_dir, custom_dir, dirs_exist_ok=True)
+            shutil.copytree(cfg_dir, custom_dir)
             cleanup_config_dir = str(config_workspace)
             for phase_name, items in custom_configs.items():
                 by_strategy: dict[str, list[dict[str, Any]]] = {}
