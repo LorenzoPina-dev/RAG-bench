@@ -334,6 +334,28 @@ def _worker(args: dict[str, Any]) -> None:
         with _LOCK:
             _ACTIVE[experiment_id]["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        cleanup_config_dir = args.get("cleanup_config_dir")
+        if cleanup_config_dir:
+            import shutil
+
+            try:
+                experiment_root = Path(args["output_root"]) / experiment_id
+                source_config = Path(args["config_dir"])
+                if (experiment_root / "metadata.json").is_file() and source_config.is_dir():
+                    # Persist the exact generated grid for reproducibility, but
+                    # only after ExperimentStore has created its own root.
+                    shutil.copytree(
+                        source_config,
+                        experiment_root / ".config",
+                        dirs_exist_ok=True,
+                    )
+            except Exception as exc:
+                with _LOCK:
+                    state = _ACTIVE.get(experiment_id)
+                    if state is not None and not state.get("error"):
+                        state["error"] = f"Could not persist custom config snapshot: {type(exc).__name__}: {exc}"
+            finally:
+                shutil.rmtree(cleanup_config_dir, ignore_errors=True)
         with _LOCK:
             _ACTIVE[experiment_id]["finished"] = True
 
