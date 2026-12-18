@@ -1998,6 +1998,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                                     options=[
                                         {"label": f"{role.title()} · {split}", "value": split}
                                         for role, split in config.settings.split_roles.items()
+                                        if role != "confirmation"
                                     ],
                                     value=config.settings.split_roles["comparison"], clearable=False,
                                 ),
@@ -2012,7 +2013,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             ]),
                         ], className="bench-freeze-grid"),
                         html.Div(
-                            "Seleziona dataset e split, poi avvia l'analisi. Il profilo usa il seed fisso del benchmark.",
+                            "Seleziona dataset e split, poi avvia l'analisi. Il profilo usa il seed fisso del benchmark; lo split Test resta escluso dalla fase esplorativa.",
                             id="dataset-profile-status", className="bench-inline-summary",
                         ),
                         html.Div(id="dataset-profile-kpis", className="bench-kpi-grid"),
@@ -3949,6 +3950,12 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         try:
             from ragbench.datasets.profile import load_dataset_profile
 
+            allowed_profile_splits = {
+                value for role, value in config.settings.split_roles.items()
+                if role != "confirmation"
+            }
+            if str(split) not in allowed_profile_splits:
+                raise ValueError("Lo split Test è riservato alla valutazione finale e non viene caricato nel profilo esplorativo.")
             profile = load_dataset_profile(
                 str(subset),
                 str(split),
