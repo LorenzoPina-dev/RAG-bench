@@ -90,11 +90,11 @@ def _stage_config(
 
     if phase == "chunking":
         cfg["chunker"] = strategy
-        if strategy in {"fixed", "recursive"}:
+        if strategy in {"fixed", "recursive", "sentence"} and "chunk_size" in values:
             cfg["chunker_kwargs"] = {
                 key: value
                 for key, value in values.items()
-                if key in {"chunk_size", "chunk_overlap", "separators"}
+                if key in {"chunk_size", "chunk_overlap", "separators", "overlap_sentences"}
             }
         elif strategy == "sentence":
             cfg["chunker_kwargs"] = {
@@ -106,6 +106,8 @@ def _stage_config(
                 "similarity_threshold": values["similarity_threshold"],
                 "buffer_size": values["buffer_size"],
             }
+            if "max_chunk_size" in values:
+                cfg["chunker_kwargs"]["max_chunk_size"] = values["max_chunk_size"]
         elif strategy == "sentence_window":
             cfg["chunker_kwargs"] = {"window_size": values["window_size"]}
         elif strategy == "hierarchical":
@@ -129,6 +131,8 @@ def _stage_config(
         cfg["top_k"] = values["final_k"]
         cfg["rerank_top_n"] = values["final_k"]
         cfg["reranker"] = strategy
+        if "candidate_k" in values:
+            cfg["candidate_k"] = int(values["candidate_k"])
         cfg["reranker_model"] = (
             values["models"] if strategy == "cross_encoder" else None
         )
@@ -136,19 +140,25 @@ def _stage_config(
             "scoring_methods", "relevance_score"
         )
     elif phase == "query_processing":
+        query_values = dict(values)
+        if "methods" in query_values and "method" not in query_values:
+            query_values["method"] = query_values.pop("methods")
         cfg["query_transform"] = "hyde" if strategy == "hyde" else strategy
-        cfg["query_processing_kwargs"] = dict(values)
+        cfg["query_processing_kwargs"] = query_values
     elif phase == "prompting":
         cfg["prompting"] = strategy
         cfg["prompting_kwargs"] = {
             key: value
             for key, value in values.items()
-            if key in {"templates", "examples_count"}
+            if key == "examples_count"
         }
         if "templates" in values:
             cfg["prompting_kwargs"]["template"] = values["templates"]
-        if "examples_count" in values:
-            cfg["prompting_kwargs"]["examples_count"] = values["examples_count"]
+        if strategy == "query_decomposition":
+            cfg["query_transform"] = "decomposition"
+            cfg["query_processing_kwargs"] = {
+                "max_subqueries": int(values.get("max_subqueries", 3))
+            }
     else:
         raise ValueError(f"Unknown phase {phase!r}.")
 

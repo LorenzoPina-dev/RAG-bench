@@ -26,10 +26,13 @@ def costruisci_query_transform(
     if nome == "rewriting":
         return LLMQueryRewrite(get_llm(), num_rewrites=kwargs.get("num_rewrites", 1))
     if nome == "expansion":
+        raw_method = kwargs.get("method", kwargs.get("methods", "llm_expansion"))
+        if isinstance(raw_method, (list, tuple)):
+            raw_method = raw_method[0] if raw_method else "llm_expansion"
         return LLMQueryExpansion(
             get_llm(),
             num_expansions=kwargs.get("num_expansions", 1),
-            method=kwargs.get("method", "llm_expansion"),
+            method=str(raw_method),
         )
     if nome in ("decomposition", "subquestion", "sub_question"):
         return LLMQueryDecomposition(

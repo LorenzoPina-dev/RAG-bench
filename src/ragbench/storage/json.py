@@ -20,7 +20,19 @@ def write_json(path: Path | str, payload: Any) -> None:
             json.dump(payload, handle, ensure_ascii=False, indent=2, default=str)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, destination)
+        last_error: Exception | None = None
+        for attempt in range(10):
+            try:
+                os.replace(temporary, destination)
+                last_error = None
+                break
+            except PermissionError as exc:
+                # Windows: readers/indexers can briefly lock metadata.json.
+                last_error = exc
+                import time
+                time.sleep(0.05 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
     except Exception:
         try:
             os.unlink(temporary)

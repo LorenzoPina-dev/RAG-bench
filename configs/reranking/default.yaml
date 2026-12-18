@@ -1,7 +1,12 @@
-reranking:
+﻿reranking:
+  none:
+    final_k: [5]
   cross_encoder:
-    models: [BAAI/bge-reranker-base]
+    models:
+      - BAAI/bge-reranker-base
+    candidate_k: [20]
     final_k: [5]
   llm:
     models: [LOCAL_LLM]
+    candidate_k: [10]
     final_k: [5]

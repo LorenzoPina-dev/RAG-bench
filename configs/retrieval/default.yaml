@@ -1,4 +1,4 @@
-retrieval:
+﻿retrieval:
   dense:
     top_k: [3, 5, 10]
     candidate_k: [20]
@@ -8,8 +8,7 @@ retrieval:
     candidate_k: [20]
     algorithm: [BM25]
   hybrid:
-    cases:
-      - {top_k: 5, candidate_k: 20, fusion: RRF, dense_weight: 0.3}
-      - {top_k: 10, candidate_k: 20, fusion: RRF, dense_weight: 0.3}
+    variants:
+      - {top_k: 5, candidate_k: 20, fusion: RRF, dense_weight: 0.5}
+      - {top_k: 10, candidate_k: 20, fusion: RRF, dense_weight: 0.5}
       - {top_k: 5, candidate_k: 20, fusion: weighted, dense_weight: 0.5, weighted_method: normalized_scores}
-      - {top_k: 10, candidate_k: 20, fusion: weighted, dense_weight: 0.5, weighted_method: normalized_scores}

@@ -33,10 +33,9 @@ def build_generation_prompt(
         if template is not None:
             raise ValueError("context_formatting does not accept a template.")
         return CONTEXT_FORMATTING_PROMPT
-    raise ValueError(
-        f"Prompting sconosciuto: {prompting}. La decomposizione è query "
-        "processing, non prompting."
-    )
+    if prompting == "query_decomposition":
+        return zero_shot_prompt("context_aware")
+    raise ValueError(f"Prompting sconosciuto: {prompting}")
 
 
 costruisci_prompt = build_generation_prompt

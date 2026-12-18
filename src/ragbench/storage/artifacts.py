@@ -26,10 +26,11 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import ragbench.config as config
 
-LIVELLI = ("retrieval", "reranking", "generazione")
+LIVELLI = ("query_processing", "retrieval", "reranking", "generazione")
 
 # Incrementare quando cambia la semantica del livello (non per refactor).
 VERSIONI: Dict[str, int] = {
+    "query_processing": 1,
     "retrieval": 2,
     "reranking": 2,
     "generazione": 2,

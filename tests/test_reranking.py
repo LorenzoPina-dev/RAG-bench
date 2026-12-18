@@ -110,6 +110,51 @@ def test_query_processing_artifact_is_used_as_retrieval_query():
     assert outcome.transformed_query == "rewritten query"
 
 
+def test_single_generated_subquestion_is_used_as_retrieval_query():
+    cfg = ConfigEsperimento(
+        nome="retrieval", retrieval_mode="global", retrieval_only=True
+    )
+    retriever = FakeRetriever(2)
+    pipeline = _pipeline(cfg, [])
+    pipeline._stage_inputs = {
+        0: {
+            "transformed_query": "original question",
+            "subquestions": ["hypothetical answer passage"],
+        }
+    }
+    pipeline._retriever = lambda question_id: retriever
+
+    outcome = pipeline.esegui("original question", question_id=0)
+
+    assert retriever.queries == ["hypothetical answer passage"]
+    assert outcome.transformed_query == "original question"
+
+
+def test_single_transform_subquestion_is_used_as_retrieval_query():
+    cfg = ConfigEsperimento(
+        nome="retrieval", retrieval_mode="global", retrieval_only=True
+    )
+    retriever = FakeRetriever(2)
+
+    class FakeHyDE:
+        last_subquestions = ["generated passage"]
+
+        def run(self, query_bundle):
+            return QueryBundle(
+                query_str=query_bundle.query_str,
+                custom_embedding_strs=["generated passage"],
+            )
+
+    pipeline = _pipeline(cfg, [])
+    pipeline.query_transform = FakeHyDE()
+    pipeline._retriever = lambda question_id: retriever
+
+    outcome = pipeline.esegui("original question", question_id=0)
+
+    assert retriever.queries == ["generated passage"]
+    assert outcome.transformed_query == "original question"
+
+
 def test_ranking_artifacts_bypass_retrieval_and_reranking():
     cfg = ConfigEsperimento(
         nome="prompting", retrieval_mode="global", retrieval_only=True

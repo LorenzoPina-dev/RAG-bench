@@ -1,0 +1,124 @@
+"""Smoke test del frontend standalone e delle API FastAPI."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from frontend.server import REPO_ROOT, create_app
+
+RESULTS_DIR = REPO_ROOT / "results" / "experiments"
+CONFIG_DIR = REPO_ROOT / "configs"
+
+
+@pytest.fixture(scope="module")
+def client() -> TestClient:
+    if not CONFIG_DIR.exists() or not RESULTS_DIR.exists():
+        pytest.skip("configs/ o results/experiments non disponibili")
+    return TestClient(create_app(str(RESULTS_DIR), str(CONFIG_DIR)))
+
+
+def test_static_shell_and_assets(client: TestClient) -> None:
+    index = client.get("/")
+    assert index.status_code == 200
+    assert "text/html" in index.headers["content-type"]
+    assert "js/app.js" in index.text
+
+    for path in (
+        "css/bench-theme.css",
+        "css/app.css",
+        "js/dom.js",
+        "js/api.js",
+        "js/charts.js",
+        "js/app.js",
+        "js/pages/overview.js",
+        "js/pages/studio.js",
+        "js/pages/validation.js",
+        "js/pages/test-results.js",
+        "js/pages/explorer.js",
+        "js/pages/lineage.js",
+        "js/pages/comparison.js",
+        "js/pages/runs.js",
+        "js/pages/artifacts.js",
+        "js/pages/settings.js",
+        "vendor/plotly.min.js",
+    ):
+        response = client.get(f"/{path}")
+        assert response.status_code == 200, path
+
+
+def test_context_and_json_endpoints(client: TestClient) -> None:
+    context = client.get("/api/context").json()
+    assert context["app"] == "RAGBench"
+    assert isinstance(context["experiments"], list)
+    assert "selected_experiment" in context
+
+    experiments = context["experiments"]
+    if experiments:
+        # The shell experiment switcher renders these fields in every option.
+        for item in experiments:
+            assert {"experiment_id", "status", "subset", "created_at"}.issubset(item.keys()), item
+
+    expected_keys = {
+        "/api/overview": {"experiment_id", "metadata", "banner", "kpis", "pipeline_cards", "recent_activity", "diagnostics"},
+        "/api/studio": {"settings", "phases", "phase_labels", "rows_by_phase", "metrics_by_phase"},
+        "/api/validation": {"rows", "panel_scores", "pairwise", "has_data"},
+        "/api/test-results": {"runs", "comparisons", "n_runs", "n_frozen", "n_artifacts"},
+        "/api/lineage": {"experiment_id", "nodes", "has_data"},
+        "/api/explorer": {"experiment_id", "nodes", "selected_node_id", "node_detail", "tasks", "has_data"},
+        "/api/runs": {"experiment_id", "runs", "progress_rows", "logs", "has_data"},
+        "/api/artifacts": {"experiment_id", "rows", "total", "has_data"},
+        "/api/settings": {"settings", "preflight", "models", "split_table", "expected_gold", "metric_registry"},
+    }
+    for path, keys in expected_keys.items():
+        response = client.get(path)
+        assert response.status_code == 200, path
+        payload = response.json()
+        assert keys.issubset(payload.keys()), path
+
+
+def test_artifacts_are_unique_and_previewable(client: TestClient) -> None:
+    payload = client.get("/api/artifacts").json()
+    rows = payload["rows"]
+    ids = [row["artifact_id"] for row in rows]
+    assert len(ids) == len(set(ids))
+    assert payload["total"] == len(rows)
+    if not rows:
+        pytest.skip("nessun artefatto nello snapshot")
+    row = rows[0]
+    detail = client.get(
+        "/api/artifact",
+        params={"experiment": row["experiment_id"], "artifact_id": row["artifact_id"]},
+    )
+    assert detail.status_code == 200
+    body = detail.json()
+    assert {"artifact", "size_bytes", "preview_text", "preview_records"}.issubset(body.keys())
+    assert body["artifact"]["artifact_id"] == row["artifact_id"]
+
+
+def test_shell_wayfinding_assets(client: TestClient) -> None:
+    """The shell keeps the usability affordances the workspace depends on."""
+    app_js = client.get("/js/app.js").text
+    assert "data-skip-link" in app_js
+    assert "route-announcer" in app_js
+    assert "refresh-context" in app_js
+    assert "noExperimentMarkup" in app_js
+
+    css = client.get("/css/app.css").text
+    assert ".skip-link" in css
+    assert ".sr-only" in css
+    assert ".topbar-refresh" in css
+
+
+def test_run_endpoint_rejects_invalid_payload(client: TestClient) -> None:
+    bad_role = client.post(
+        "/api/run",
+        json={"dataset": "techqa", "split_role": "bogus", "phases": ["chunking"], "configuration_ids": {}},
+    )
+    assert bad_role.status_code == 400
+
+    bad_dataset = client.post(
+        "/api/run",
+        json={"dataset": "sconosciuto", "split_role": "comparison", "phases": ["chunking"], "configuration_ids": {}},
+    )
+    assert bad_dataset.status_code == 400

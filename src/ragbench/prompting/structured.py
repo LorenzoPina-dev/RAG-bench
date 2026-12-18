@@ -21,6 +21,12 @@ STRUCTURED_TEMPLATES = {
         "Use only the context. Return valid JSON with keys answer and evidence.\n\n"
         "Context:\n{context_str}\n\nQuestion: {query_str}\nJSON:"
     ),
+    "json_grounding": (
+        "Answer using ONLY the provided context. Return valid JSON with keys "
+        "'answer' (string), 'grounding' (list of exact supporting quotes from the context), "
+        "and 'insufficient_context' (boolean).\n\n"
+        "Context:\n{context_str}\n\nQuestion: {query_str}\nJSON:"
+    ),
 }
 
 STRUCTURED_PROMPT = PromptTemplate(

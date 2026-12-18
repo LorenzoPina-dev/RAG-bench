@@ -190,14 +190,54 @@ def build_parser() -> argparse.ArgumentParser:
     p_pipeline.add_argument("--samples", type=int, default=0,
                             help="0 = tutti i task del sotto-dataset.")
     p_pipeline.add_argument("--select", action="append", default=[],
-                            metavar="FASE=top|best_k:N|all",
+                            metavar="FASE=top|best_k:N|per_strategy|all",
                             help="Politica per la fase upstream; ripetibile.")
+    p_pipeline.add_argument("--selection-experiment-id", default=None,
+                            help="Esperimento validation completato con selection congelata (run confirmation).")
     p_pipeline.add_argument("--experiment-id", default=None)
     p_pipeline.add_argument("--output-root", default=None)
     p_pipeline.add_argument("--config-dir", default=None)
     p_pipeline.add_argument("--resume", action="store_true")
     p_pipeline.add_argument("--no-ragas", action="store_true")
     p_pipeline.set_defaults(func=cmd_run_pipeline)
+
+    p_validate_confirm = sub.add_parser(
+        "run-validation-confirmation",
+        help="Esegue grid search per strategia su validation, congela i vincitori e conferma su test.",
+    )
+    p_validate_confirm.add_argument("--dataset", default="techqa")
+    p_validate_confirm.add_argument("--phases", default="all",
+                                    help="Fasi separate da virgola; default configurate.")
+    p_validate_confirm.add_argument("--samples", type=int, default=0,
+                                    help="0 = tutti i task del sotto-dataset.")
+    p_validate_confirm.add_argument("--select", action="append", default=[],
+                                    metavar="FASE=top|best_k:N|per_strategy|all",
+                                    help="Override della politica; default workflow per_strategy.")
+    p_validate_confirm.add_argument("--experiment-id", default=None,
+                                    help="ID dell'esperimento validation (comparison).")
+    p_validate_confirm.add_argument("--confirmation-experiment-id", default=None)
+    p_validate_confirm.add_argument("--output-root", default=None)
+    p_validate_confirm.add_argument("--config-dir", default=None)
+    p_validate_confirm.add_argument("--primary-metric", default=None)
+    p_validate_confirm.add_argument("--resume", action="store_true")
+    p_validate_confirm.add_argument("--no-ragas", action="store_true")
+    from .pipeline import cmd_run_validation_confirmation
+    p_validate_confirm.set_defaults(func=cmd_run_validation_confirmation)
+
+    p_study_pipe = sub.add_parser(
+        "study-pipeline",
+        help="Esegue la pipeline completa a 4 fasi: baseline -> 26 esperimenti isolati -> ablation -> test finale.",
+    )
+    p_study_pipe.add_argument("--dataset", default="techqa", choices=["techqa", "cuad"])
+    p_study_pipe.add_argument("--samples", type=int, default=0)
+    p_study_pipe.add_argument("--experiment-id", default=None)
+    p_study_pipe.add_argument("--output-root", default=None)
+    p_study_pipe.add_argument("--config-dir", default=None)
+    p_study_pipe.add_argument("--resume", action="store_true", default=True)
+    p_study_pipe.add_argument("--no-ragas", action="store_true")
+    p_study_pipe.add_argument("--dry-run", action="store_true")
+    from .pipeline import cmd_study_pipeline
+    p_study_pipe.set_defaults(func=cmd_study_pipeline)
 
     p_dashboard = sub.add_parser(
         "dashboard", help="Apre la dashboard interattiva di un esperimento staged."

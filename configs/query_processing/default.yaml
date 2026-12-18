@@ -1,4 +1,5 @@
-query_processing:
+﻿query_processing:
+  none: {}
   rewriting:
     num_rewrites: [1]
   expansion:
@@ -6,5 +7,3 @@ query_processing:
     methods: [llm_expansion]
   hyde:
     hypothetical_document_count: [1]
-  decomposition:
-    max_subqueries: [3]

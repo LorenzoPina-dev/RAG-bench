@@ -60,10 +60,20 @@ def _stores(root: Path, experiment_id: str) -> list[tuple[Path, dict[str, Any]]]
     base = root / experiment_id
     if not base.is_dir():
         return []
+    # Index branch candidates once instead of re-globbing inside the BFS loop.
+    branch_children: dict[str, list[Path]] = {}
+    for child in root.glob(f"{experiment_id}__*"):
+        parent_id = _metadata(child / "metadata.json").get("parent_experiment_id")
+        if parent_id:
+            branch_children.setdefault(str(parent_id), []).append(child)
     found: dict[str, tuple[Path, dict[str, Any]]] = {}
     pending = [base]
+    seen_paths: set[Path] = set()
     while pending:
         path = pending.pop()
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
         meta = _metadata(path / "metadata.json")
         if not meta:
             continue
@@ -71,13 +81,13 @@ def _stores(root: Path, experiment_id: str) -> list[tuple[Path, dict[str, Any]]]
         if key in found:
             continue
         found[key] = (path, meta)
-        pending.extend(root / str(child) for child in meta.get("branch_experiments") or [])
-        # Branch stores are created before their parent records the branch link.
-        known_parent_ids = set(found)
-        pending.extend(
-            child for child in root.glob(f"{experiment_id}__*")
-            if _metadata(child / "metadata.json").get("parent_experiment_id") in known_parent_ids
-        )
+        for child_id in meta.get("branch_experiments") or []:
+            child_path = root / str(child_id)
+            if child_path not in seen_paths:
+                pending.append(child_path)
+        for child_path in branch_children.get(key, ()):
+            if child_path not in seen_paths:
+                pending.append(child_path)
     return list(found.values())
 
 
@@ -1623,8 +1633,9 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     navigation = [
         ("Overview", "nav-overview", "overview"),
         ("Experiment Studio", "nav-studio", "configuration"),
-        ("Dataset", "nav-dataset", "dataset"),
-        ("Validation", "nav-validation", "metrics"),
+        ("Runs & Execution", "nav-runs", "progress"),
+        ("DAG / Lineage", "nav-lineage", "lineage"),
+        ("Validation Lab", "nav-validation", "metrics"),
         ("Test Results", "nav-test", "test-results"),
         ("Run Monitor", "nav-runs", "progress"),
     ]
@@ -1653,33 +1664,18 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 html.Div(className="bench-sidebar-divider"),
                 html.Div("◈  AMBIENTE LOCALE", className="bench-environment-label"),
                 html.Div("RAGBench / staged pipeline", className="bench-environment-detail"),
+                html.Div(config.settings.dataset_id, id="workspace-dataset-context", style={"display": "none"}),
+                html.Div("Nessuna run", id="workspace-experiment-context", style={"display": "none"}),
             ], className="bench-environment"),
         ], className="bench-sidebar"),
         html.Div([
-            html.Header([
-                html.Div([
-                    html.Div("Progetto", className="bench-context-label"),
-                    html.Div("RAGBench", className="bench-context-value"),
-                ]),
-                html.Span("/", className="bench-context-separator"),
-                html.Div([
-                    html.Div("Dataset", className="bench-context-label"),
-                    html.Div(config.settings.dataset_id, id="workspace-dataset-context", className="bench-context-value"),
-                ]),
-                html.Span("/", className="bench-context-separator"),
-                html.Div([
-                    html.Div("Esperimento", className="bench-context-label"),
-                    html.Div("Nessuna run", id="workspace-experiment-context", className="bench-context-value"),
-                ]),
-                html.Div("VALIDATION / TEST ISOLATI", className="bench-context-badge"),
-            ], className="bench-topbar"),
             html.Main([
                 html.Div([
                     html.Div([
                         html.Div("01 / MONITORAGGIO", id="workspace-page-eyebrow", className="bench-eyebrow"),
                         html.H2("Overview", id="workspace-page-title"),
                         html.P(
-                            "Monitora lo stato delle fasi, le configurazioni e gli artefatti persistiti.",
+                            "Monitora qualità, costi e avanzamento della pipeline RAG.",
                             id="workspace-page-description",
                         ),
                     ]),
@@ -1720,7 +1716,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             html.Div([
                                 html.H3("Attività recente"),
                                 html.Button(
-                                    "Apri avanzamento  →", id="overview-open-runs",
+                                    "Apri Runs & Execution  →", id="overview-open-runs",
                                     n_clicks=0, className="bench-button-secondary",
                                 ),
                             ], className="bench-panel-header"),
@@ -1739,22 +1735,15 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     html.Div([
                         html.Div([
                             html.Div([
-                                html.Div([
-                                    html.Span("01", className="bench-step-number"),
-                                    html.Span("Dati e fasi"),
-                                ], className="bench-step is-current"),
-                                html.Div([
-                                    html.Span("02", className="bench-step-number"),
-                                    html.Span("Metodo e parametri"),
-                                ], className="bench-step"),
-                                html.Div([
-                                    html.Span("03", className="bench-step-number"),
-                                    html.Span("Metriche e criteri"),
-                                ], className="bench-step"),
-                                html.Div([
-                                    html.Span("04", className="bench-step-number"),
-                                    html.Span("Anteprima"),
-                                ], className="bench-step"),
+                                html.Div([html.Span("01", className="bench-step-number"), html.Span("Dataset e split")], className="bench-step is-current"),
+                                html.Div([html.Span("02", className="bench-step-number"), html.Span("Fase")], className="bench-step"),
+                                html.Div([html.Span("03", className="bench-step-number"), html.Span("Algoritmi")], className="bench-step"),
+                                html.Div([html.Span("04", className="bench-step-number"), html.Span("Parametri")], className="bench-step"),
+                                html.Div([html.Span("05", className="bench-step-number"), html.Span("Search space")], className="bench-step"),
+                                html.Div([html.Span("06", className="bench-step-number"), html.Span("Metriche")], className="bench-step"),
+                                html.Div([html.Span("07", className="bench-step-number"), html.Span("Protocollo")], className="bench-step"),
+                                html.Div([html.Span("08", className="bench-step-number"), html.Span("Budget")], className="bench-step"),
+                                html.Div([html.Span("09", className="bench-step-number"), html.Span("Riepilogo e avvio")], className="bench-step"),
                             ], className="bench-stepper"),
                             html.Div([
                                 html.Div([
@@ -1912,7 +1901,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             html.Div([
                                 html.Div([
                                     html.Span("◇  ANTEPRIMA", className="bench-panel-tag"),
-                                    html.H3("Configurazione run", style={"marginTop": "12px"}),
+                                    html.H3("Experiment Studio", style={"marginTop": "12px"}),
                                     html.P(
                                         "Riepilogo dei parametri attualmente selezionati. "
                                         "La stima non avvia il benchmark."
@@ -1970,94 +1959,16 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                                     ),
                                 ], className="bench-panel"),
                             ], className="bench-studio-aside"),
-                        ], className="bench-studio-layout"),
+                        ], className="bench-studio-stack"),
                     ]),
                 ]),
-                dcc.Tab(label="Dataset", value="dataset", children=[
-                    html.Div([
-                        html.Div([
-                            html.H3("Profilo del dataset"),
-                            html.P(
-                                "Analisi descrittiva di documenti, domande, frasi e annotazioni. "
-                                "Non carica embedding o LLM e non modifica i dati del benchmark."
-                            ),
-                        ], className="bench-panel-header"),
-                        html.Div([
-                            html.Div([
-                                html.Label("Sotto-dataset"),
-                                dcc.Dropdown(
-                                    id="dataset-profile-subset",
-                                    options=[{"label": value.upper(), "value": value} for value in config.settings.subsets],
-                                    value=config.settings.subsets[0], clearable=False,
-                                ),
-                            ]),
-                            html.Div([
-                                html.Label("Split da analizzare"),
-                                dcc.Dropdown(
-                                    id="dataset-profile-split",
-                                    options=[
-                                        {"label": f"{role.title()} · {split}", "value": split}
-                                        for role, split in config.settings.split_roles.items()
-                                        if role != "confirmation"
-                                    ],
-                                    value=config.settings.split_roles["comparison"], clearable=False,
-                                ),
-                            ]),
-                            html.Div([
-                                html.Label("Task (0 = tutti)"),
-                                dcc.Input(id="dataset-profile-sample-limit", type="number", min=0, value=50),
-                            ]),
-                            html.Div([
-                                html.Label(" "),
-                                html.Button("Analizza dataset", id="dataset-profile-analyze", n_clicks=0, className="bench-button-primary"),
-                            ]),
-                        ], className="bench-freeze-grid"),
-                        html.Div(
-                            "Seleziona dataset e split, poi avvia l'analisi. Il profilo usa il seed fisso del benchmark; lo split Test resta escluso dalla fase esplorativa.",
-                            id="dataset-profile-status", className="bench-inline-summary",
-                        ),
-                        html.Div(id="dataset-profile-kpis", className="bench-kpi-grid"),
-                        html.Div([
-                            html.Div([
-                                html.H3("Lunghezza dei documenti"),
-                                dcc.Graph(id="dataset-profile-doc-length-graph", style={"height": "340px"}),
-                            ], className="bench-panel"),
-                            html.Div([
-                                html.H3("Documenti e frasi per task"),
-                                dcc.Graph(id="dataset-profile-task-structure-graph", style={"height": "340px"}),
-                            ], className="bench-panel"),
-                        ], className="bench-two-column"),
-                        html.Div([
-                            html.H3("Copertura delle annotazioni"),
-                            dcc.Graph(id="dataset-profile-coverage-graph", style={"height": "340px"}),
-                        ], className="bench-panel"),
-                        html.Div([
-                            html.H3("Dettaglio task"),
-                            dash_table.DataTable(
-                                id="dataset-profile-table",
-                                columns=[
-                                    {"name": label, "id": key} for label, key in [
-                                        ("Task", "task_id"), ("Documenti", "documents"),
-                                        ("Frasi", "sentences"), ("Parole documenti", "document_words"),
-                                        ("Parole domanda", "question_words"),
-                                        ("Annotazioni rilevanti", "relevant_annotations"),
-                                        ("Annotazioni utilizzate", "utilized_annotations"),
-                                        ("Varianti gold", "gold_variants"), ("Annotatori", "annotators"),
-                                    ]
-                                ],
-                                data=[], page_size=20, sort_action="native", filter_action="native",
-                                style_table={"overflowX": "auto"},
-                            ),
-                        ], className="bench-panel"),
-                    ], className="bench-panel"),
-                ]),
-                dcc.Tab(label="Run Monitor", value="progress", children=[
+                dcc.Tab(label="Runs & Execution", value="progress", children=[
                     html.Div(id="progress-run-context", className="bench-inline-summary"),
                     html.Div(id="progress-summary", className="bench-kpi-grid"),
                     html.Div([
                         html.Div([
                             html.Div([
-                                html.H3("Avanzamento per fase e branch"),
+                                html.H3("Runs & Execution — avanzamento per fase e branch"),
                                 html.P("Percentuale calcolata dalle configurazioni terminali registrate nel manifest."),
                             ], className="bench-panel-header"),
                             dcc.Graph(id="phase-progress-graph", style={"height": "390px"}),
@@ -2607,14 +2518,10 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
             ),
             "configuration": (
                 "Experiment Studio", "02 / PROGETTAZIONE",
-                "Configura un benchmark controllato, visualizza il carico previsto e avvia il run.",
-            ),
-            "dataset": (
-                "Dataset", "03 / DATA UNDERSTANDING",
-                "Esplora dimensioni, struttura dei documenti e copertura delle annotazioni del dataset selezionato.",
+                "Imposta dataset, split e spazio di ricerca senza esporre le query di test.",
             ),
             "progress": (
-                "Avanzamento", "03 / OPERAZIONI",
+                "Runs & Execution", "03 / OPERAZIONI",
                 "Controlla avanzamento delle fasi, stati dei nodi e attività recenti.",
             ),
             "lineage": (

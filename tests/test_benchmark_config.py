@@ -14,12 +14,12 @@ def test_default_grids_expand_with_stable_ids_and_invalid_configs_reported():
     summary = preflight(config)
 
     assert summary["phases"] == {
-        "chunking": {"total": 44, "runnable": 43, "invalid": 1},
+        "chunking": {"total": 7, "runnable": 7, "invalid": 0},
         "embedding": {"total": 1, "runnable": 1, "invalid": 0},
-        "query_processing": {"total": 17, "runnable": 17, "invalid": 0},
-        "retrieval": {"total": 35, "runnable": 35, "invalid": 0},
-        "reranking": {"total": 9, "runnable": 9, "invalid": 0},
-        "prompting": {"total": 10, "runnable": 10, "invalid": 0},
+        "query_processing": {"total": 4, "runnable": 4, "invalid": 0},
+        "retrieval": {"total": 8, "runnable": 8, "invalid": 0},
+        "reranking": {"total": 3, "runnable": 3, "invalid": 0},
+        "prompting": {"total": 4, "runnable": 4, "invalid": 0},
     }
 
     first = generate_phase_configs(config, "chunking")
@@ -27,11 +27,7 @@ def test_default_grids_expand_with_stable_ids_and_invalid_configs_reported():
     assert [row["configuration_id"] for row in first] == [
         row["configuration_id"] for row in second
     ]
-    assert {
-        row["reason"] for row in first if not row["runnable"]
-    } == {
-        "overlap_sentences_must_be_less_than_chunk_size",
-    }
+    assert all(row["runnable"] for row in first)
 
 
 def test_embedding_phase_has_one_configured_model():
@@ -42,22 +38,43 @@ def test_embedding_phase_has_one_configured_model():
     assert rows[0]["configuration"]["model"] == config.settings.embedding_model
 
 
-def test_query_decomposition_is_owned_by_query_processing():
+def test_query_decomposition_is_in_prompting():
     config = load_benchmark_config()
-    query_rows = generate_phase_configs(config, "query_processing")
     prompting_rows = generate_phase_configs(config, "prompting")
-    assert any(row["strategy"] == "decomposition" for row in query_rows)
-    assert all(row["strategy"] != "query_decomposition" for row in prompting_rows)
+    assert any(row["strategy"] == "query_decomposition" for row in prompting_rows)
 
 
-def test_retrieval_pool_size_is_fixed_and_reranker_cannot_change_it():
+def test_query_expansion_normalizes_methods_key_to_method():
+    config = load_benchmark_config()
+    expansion_rows = [
+        row for row in generate_phase_configs(config, "query_processing")
+        if row["strategy"] == "expansion"
+    ]
+    assert len(expansion_rows) == 1
+    assert {row["configuration"]["method"] for row in expansion_rows} == {
+        "llm_expansion",
+    }
+    assert all("methods" not in row["configuration"] for row in expansion_rows)
+
+
+def test_public_api_exposes_configuration_helpers():
+    import ragbench.api as api
+
+    config = api.load_benchmark_config()
+    assert api.generate_phase_configs(config, "embedding")
+    assert api.benchmark_preflight(config)["phases"]["embedding"]["total"] == 1
+
+
+def test_retrieval_pool_size_and_reranker_candidate_k():
     config = load_benchmark_config()
     retrieval_rows = generate_phase_configs(config, "retrieval")
     reranking_rows = generate_phase_configs(config, "reranking")
     assert retrieval_rows
     assert {row["configuration"]["candidate_k"] for row in retrieval_rows} == {20}
-    assert reranking_rows
-    assert all("candidate_k" not in row["configuration"] for row in reranking_rows)
+    assert {row["strategy"] for row in reranking_rows} == {"none", "cross_encoder", "llm"}
+    by_strategy = {row["strategy"]: row["configuration"] for row in reranking_rows}
+    assert by_strategy["cross_encoder"]["candidate_k"] == 20
+    assert by_strategy["llm"]["candidate_k"] == 10
 
 
 def test_config_rejects_reused_split_roles(tmp_path):
@@ -77,15 +94,29 @@ def test_unknown_phase_is_rejected():
         generate_phase_configs(load_benchmark_config(), "unknown")
 
 
-def test_chunking_grid_includes_hierarchical_and_sentence_window():
+def test_chunking_grid_matches_seven_isolated_configurations():
     rows = generate_phase_configs(load_benchmark_config(), "chunking")
     strategies = {row["strategy"] for row in rows}
-    assert {"hierarchical", "sentence_window"}.issubset(strategies)
-    hierarchical_sizes = {
-        tuple(row["configuration"]["chunk_sizes"])
-        for row in rows if row["strategy"] == "hierarchical"
-    }
-    assert hierarchical_sizes == {
-        (2048, 512, 128),
-        (1024, 256, 64),
-    }
+    assert strategies == {"fixed", "recursive", "sentence", "semantic"}
+
+    fixed = [row["configuration"] for row in rows if row["strategy"] == "fixed"]
+    assert [(r["chunk_size"], r["chunk_overlap"]) for r in fixed] == [
+        (64, 13),
+        (128, 26),
+        (256, 51),
+        (128, 0),
+    ]
+    recursive = [row["configuration"] for row in rows if row["strategy"] == "recursive"]
+    assert [(r["chunk_size"], r["chunk_overlap"]) for r in recursive] == [(128, 26)]
+    sentence = [row["configuration"] for row in rows if row["strategy"] == "sentence"]
+    assert sentence == [{"chunk_size": 128, "overlap_sentences": 1}]
+    semantic = [row["configuration"] for row in rows if row["strategy"] == "semantic"]
+    assert [r["max_chunk_size"] for r in semantic] == [128]
+
+
+def test_filtered_phase_grids_have_one_configuration_per_strategy():
+    config = load_benchmark_config()
+    for phase in ("query_processing", "reranking", "prompting"):
+        rows = generate_phase_configs(config, phase)
+        strategies = [row["strategy"] for row in rows]
+        assert len(strategies) == len(set(strategies))

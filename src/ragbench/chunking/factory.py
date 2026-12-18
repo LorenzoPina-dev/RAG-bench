@@ -32,12 +32,28 @@ def create_chunker(
     if chunker_type == "fixed":
         return FixedChunker(chunk_size, chunk_overlap)
     if chunker_type == "recursive":
-        return RecursiveChunker(chunk_size, chunk_overlap)
+        return RecursiveChunker(
+            chunk_size,
+            chunk_overlap,
+            separators=kwargs.get("separators"),
+        )
     if chunker_type in {"sentence", "sentence_oracle"}:
-        return SentenceChunker(
-            sentences_per_chunk=kwargs.get("sentences_per_chunk", 1),
-            overlap_sentences=kwargs.get("overlap_sentences", 0),
-            sentence_splitter=split_sentences,
+        if "chunk_size" in kwargs and "overlap_sentences" in kwargs:
+            return SentenceChunker(
+                overlap_sentences=int(kwargs["overlap_sentences"]),
+                sentence_splitter=split_sentences,
+                target_chunk_size=int(kwargs["chunk_size"]),
+            )
+        if "sentences_per_chunk" in kwargs or "overlap_sentences" in kwargs:
+            return SentenceChunker(
+                sentences_per_chunk=kwargs.get("sentences_per_chunk", 1),
+                overlap_sentences=kwargs.get("overlap_sentences", 0),
+                sentence_splitter=split_sentences,
+            )
+        return ContentSentenceSplitter(
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            chunking_tokenizer_fn=split_sentences,
         )
     if chunker_type in {"sentence_window", "sentence_window_oracle"}:
         return SentenceWindowChunker.from_defaults(

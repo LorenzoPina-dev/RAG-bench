@@ -7,11 +7,14 @@ read-only from downstream branches, avoiding duplicated files.
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections import defaultdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ragbench.core import generate_phase_configs, load_benchmark_config, preflight
+from ragbench.evaluation.metric_contract import extract_metric
 from ragbench.experiments.scheduler import ordered_phases
 from ragbench.storage.manager import ExperimentStore
 from ragbench.utils.hashing import stable_hash
@@ -22,6 +25,16 @@ from .runner import (
     run_benchmark_phase,
 )
 from .upstream_selection import SelectionPolicy, select_upstream_configurations
+
+
+_SELECTABLE_PHASES = (
+    "chunking",
+    "embedding",
+    "query_processing",
+    "retrieval",
+    "reranking",
+    "prompting",
+)
 
 
 def _copy_completed_prefix(source: ExperimentStore, child_id: str, output_dir: str,
@@ -58,6 +71,17 @@ def _selection_policy(
     return (policies or {}).get(phase, SelectionPolicy(mode="top"))
 
 
+def _policy_dict(policy: SelectionPolicy | Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(policy, Mapping):
+        return dict(policy)
+    return {
+        "mode": policy.mode,
+        "k": policy.k,
+        "metric_weights": dict(policy.metric_weights),
+        "pareto": policy.pareto,
+    }
+
+
 def _build_configuration_plan(
     benchmark: Any,
     phases: Sequence[str],
@@ -85,6 +109,129 @@ def _build_configuration_plan(
     return plan
 
 
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _selection_row_is_better(
+    candidate: Mapping[str, Any],
+    incumbent: Mapping[str, Any],
+) -> bool:
+    """Compare two validation selection rows on their reported primary metric."""
+    candidate_mean = _finite_number(candidate.get("mean"))
+    incumbent_mean = _finite_number(incumbent.get("mean"))
+    direction = str(candidate.get("direction") or incumbent.get("direction") or "max")
+    if candidate_mean is not None and incumbent_mean is not None:
+        if candidate_mean != incumbent_mean:
+            return (
+                candidate_mean < incumbent_mean
+                if direction == "min"
+                else candidate_mean > incumbent_mean
+            )
+    elif candidate_mean is not None:
+        return True
+    elif incumbent_mean is not None:
+        return False
+    candidate_rank = _finite_number(candidate.get("rank"))
+    incumbent_rank = _finite_number(incumbent.get("rank"))
+    if candidate_rank is not None and incumbent_rank is not None and candidate_rank != incumbent_rank:
+        return candidate_rank < incumbent_rank
+    return str(candidate.get("configuration_id")) < str(incumbent.get("configuration_id"))
+
+
+def collect_selected_configurations(tree: Mapping[str, Any] | None) -> dict[str, list[str]]:
+    """Collect one best frozen winner per phase and technique from a result tree.
+
+    Validation evaluates configurations inside isolated upstream branches, so
+    the same downstream technique (for example ``sparse`` retrieval) can appear
+    as a branch winner more than once. Test/confirmation must only execute the
+    single best configuration per technique, never re-optimize parameters, so
+    merge those winners using their reported validation mean and keep the best.
+    """
+    selected: dict[str, dict[str, Mapping[str, Any]]] = {}
+
+    def consider(phase: str, row: Mapping[str, Any]) -> None:
+        config_id = row.get("configuration_id")
+        if not config_id:
+            return
+        strategy = row.get("strategy")
+        key = str(strategy) if strategy else f"configuration_id:{config_id}"
+        phase_rows = selected.setdefault(phase, {})
+        incumbent = phase_rows.get(key)
+        if incumbent is None or _selection_row_is_better(row, incumbent):
+            phase_rows[key] = row
+
+    def walk(node: Mapping[str, Any] | None) -> None:
+        if not isinstance(node, Mapping):
+            return
+        phase = node.get("phase")
+        if phase:
+            for key in ("selection", "final_selection"):
+                rows = node.get(key)
+                if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)):
+                    continue
+                for row in rows:
+                    if isinstance(row, Mapping):
+                        consider(str(phase), row)
+        walk(node.get("next") if isinstance(node.get("next"), Mapping) else None)
+        for branch in node.get("branches") or ():
+            if isinstance(branch, Mapping):
+                walk(branch.get("result"))
+
+    walk(tree)
+    return {
+        phase: [str(row["configuration_id"]) for row in phase_rows.values()]
+        for phase, phase_rows in selected.items()
+        if phase_rows
+    }
+
+
+_collect_selected_configurations = collect_selected_configurations
+
+
+def _aggregate_qp_downstream_records(
+    candidate_metrics: Sequence[tuple[str, str | None, Sequence[Mapping[str, Any]]]],
+) -> list[dict[str, Any]]:
+    """Build QP ranking records from mean downstream retrieval nDCG per task."""
+    synthetic: list[dict[str, Any]] = []
+    for configuration_id, strategy, records in candidate_metrics:
+        per_task: dict[str, list[float]] = defaultdict(list)
+        for record in records:
+            if record.get("status", "completed") != "completed":
+                continue
+            task_id = str(record.get("example_id") or record.get("task_id") or "")
+            if not task_id:
+                continue
+            value = extract_metric(record, "retrieval")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            number = float(value)
+            if math.isfinite(number):
+                per_task[task_id].append(number)
+        for task_id, values in per_task.items():
+            if not values:
+                continue
+            synthetic.append({
+                "configuration_id": configuration_id,
+                "example_id": task_id,
+                "status": "completed",
+                "strategy": strategy,
+                "metrics": {
+                    "retrieval": {
+                        "sentence_strict": {
+                            "metrics": {
+                                "ndcg": sum(values) / len(values),
+                            }
+                        }
+                    }
+                },
+            })
+    return synthetic
+
+
 def run_benchmark_candidates(
     *,
     subset: str = "techqa",
@@ -102,13 +249,12 @@ def run_benchmark_candidates(
 ) -> dict[str, Any]:
     """Run phases sequentially, branching on top/best_k/all upstream results.
 
-    Selection keys identify the source phase: chunking, query_processing,
-    retrieval or reranking. The next consuming phase runs once per selected
-    upstream configuration, with an isolated artifact store for each branch.
+    Selection keys identify the source phase: chunking, embedding,
+    query_processing, retrieval, reranking or prompting. The next consuming
+    phase runs once per selected upstream configuration, with an isolated
+    artifact store for each branch.
     """
-    import ragbench.config as runtime
     from ragbench.api import load_samples
-    from ragbench.experiments.base import profilo_subset
 
     benchmark = load_benchmark_config(config_dir)
     if benchmark.settings.mode != "staged":
@@ -181,7 +327,7 @@ def run_benchmark_candidates(
     elif selection_experiment_id:
         raise ValueError("selection_experiment_id is only valid for confirmation/test runs.")
     split = benchmark.settings.split_roles[split_role]
-    allowed_selection_phases = {"chunking", "embedding", "query_processing", "retrieval", "reranking"}
+    allowed_selection_phases = set(_SELECTABLE_PHASES)
     unknown_selection_phases = set(selection or {}) - allowed_selection_phases
     if unknown_selection_phases:
         raise ValueError(
@@ -195,11 +341,6 @@ def run_benchmark_candidates(
         )
         for phase in sorted(allowed_selection_phases)
     }
-    samples = load_samples(
-        subset, split=split, num_samples=num_samples, seed=benchmark.settings.seed,
-        sampling="seeded", unique=True, dataset_id=benchmark.settings.dataset_id,
-        revision=benchmark.settings.revision,
-    )
     configuration_plan = _build_configuration_plan(
         benchmark, requested, configuration_ids
     )
@@ -227,26 +368,227 @@ def run_benchmark_candidates(
             if selection_snapshot else {}
         ),
         "selection_policy": {
-            phase: (dict(policy) if isinstance(policy, Mapping)
-                    else {
-                        "mode": policy.mode, "k": policy.k,
-                        "metric_weights": dict(policy.metric_weights),
-                        "pareto": policy.pareto,
-                    })
+            phase: _policy_dict(policy)
             for phase, policy in effective_selection.items()
         },
     }
+    # Persist the experiment identity before loading samples so the workspace
+    # can select the new run immediately after launch.
     root = ExperimentStore(output_dir, experiment_id, metadata=metadata, resume=resume)
+    try:
+        samples = load_samples(
+            subset, split=split, num_samples=num_samples, seed=benchmark.settings.seed,
+            sampling="seeded", unique=True, dataset_id=benchmark.settings.dataset_id,
+            revision=benchmark.settings.revision,
+        )
+    except Exception:
+        root.finish("failed")
+        raise
     source_for_consumer = {
         "embedding": "retrieval",
         "query_processing": "retrieval",
         "retrieval": "reranking",
         "reranking": "prompting",
     }
-    outputs: dict[str, Any] = {}
+    qp_strategies = {
+        str(row["configuration_id"]): str(row["strategy"])
+        for row in generate_phase_configs(benchmark, "query_processing")
+    }
+
+    def _select_for_phase(store: ExperimentStore, phase: str) -> list[dict[str, Any]]:
+        metrics = store.read_parquet(phase, "metrics")
+        return select_upstream_configurations(
+            metrics, phase, _selection_policy(effective_selection, phase)
+        )
+
+    def _continue_after_phase(
+        store: ExperimentStore,
+        index: int,
+        phase_output: Mapping[str, Any],
+        chunk_configuration_id: str | None,
+        upstream_ids: Mapping[str, str] | None,
+    ) -> dict[str, Any]:
+        phase = requested[index]
+        result: dict[str, Any] = {"phase": phase, "output": phase_output}
+        next_index = index + 1
+        if next_index >= len(requested):
+            if phase in allowed_selection_phases:
+                selected = _select_for_phase(store, phase)
+                result["selection"] = selected
+                result["final_selection"] = selected
+            store.finish()
+            return result
+
+        next_phase = requested[next_index]
+        is_chunk_source = phase == "chunking" and next_phase != "chunking"
+        is_stage_source = source_for_consumer.get(phase) == next_phase
+        if not (is_chunk_source or is_stage_source):
+            if phase in allowed_selection_phases:
+                result["selection"] = _select_for_phase(store, phase)
+            result["next"] = execute(
+                store, next_index, chunk_configuration_id, upstream_ids
+            )
+            return result
+
+        selected = _select_for_phase(store, phase)
+        result["selection"] = selected
+        branch_ids: list[str] = []
+        if len(selected) == 1:
+            chosen_id = str(selected[0]["configuration_id"])
+            next_chunk_id = chosen_id if phase == "chunking" else chunk_configuration_id
+            next_upstream = {**dict(upstream_ids or {}), phase: chosen_id}
+            result["next"] = execute(store, next_index, next_chunk_id, next_upstream)
+            return result
+
+        for candidate in selected:
+            chosen_id = str(candidate["configuration_id"])
+            child_id = _branch_id(store.experiment_id, phase, chosen_id)
+            child = _copy_completed_prefix(
+                store, child_id, output_dir,
+                branch_metadata={
+                    "parent_experiment_id": store.experiment_id,
+                    "branch_from_phase": phase,
+                    "branch_configuration_id": chosen_id,
+                    "branch_selection": _policy_dict(effective_selection[phase]),
+                },
+                resume=resume,
+            )
+            next_chunk_id = chosen_id if phase == "chunking" else chunk_configuration_id
+            try:
+                child_result = execute(
+                    child, next_index, next_chunk_id,
+                    {**dict(upstream_ids or {}), phase: chosen_id},
+                )
+            except Exception:
+                child.finish("failed")
+                raise
+            branch_ids.append(child_id)
+            result.setdefault("branches", []).append(
+                {"experiment_id": child_id, "configuration_id": chosen_id, "result": child_result}
+            )
+        store.metadata["branch_experiments"] = list(
+            dict.fromkeys([*(store.metadata.get("branch_experiments") or []), *branch_ids])
+        )
+        store._save_metadata()
+        store.finish()
+        return result
+
+    def _query_processing_downstream_selection(
+        store: ExperimentStore,
+        index: int,
+        result: dict[str, Any],
+        chunk_configuration_id: str | None,
+        upstream_ids: Mapping[str, str] | None,
+    ) -> dict[str, Any]:
+        phase = requested[index]
+        retrieval_index = index + 1
+        transform_selected = _select_for_phase(store, phase)
+        candidate_ids = [str(row["configuration_id"]) for row in transform_selected]
+        if not candidate_ids:
+            raise ValueError("No completed query_processing configuration is available for downstream evaluation.")
+        evaluated: list[dict[str, Any]] = []
+        branch_ids: list[str] = []
+        if len(candidate_ids) == 1:
+            qp_id = candidate_ids[0]
+            qp_upstream = {**dict(upstream_ids or {}), phase: qp_id}
+            retrieval_result = execute(
+                store, retrieval_index, chunk_configuration_id, qp_upstream,
+                stop_after_phase="retrieval",
+            )
+            evaluated.append({
+                "configuration_id": qp_id,
+                "store": store,
+                "branch": False,
+                "upstream": qp_upstream,
+                "retrieval_result": retrieval_result,
+            })
+        else:
+            for qp_id in candidate_ids:
+                child_id = _branch_id(store.experiment_id, phase, qp_id)
+                child = _copy_completed_prefix(
+                    store, child_id, output_dir,
+                    branch_metadata={
+                        "parent_experiment_id": store.experiment_id,
+                        "branch_from_phase": phase,
+                        "branch_configuration_id": qp_id,
+                        "branch_selection": _policy_dict(effective_selection[phase]),
+                    },
+                    resume=resume,
+                )
+                qp_upstream = {**dict(upstream_ids or {}), phase: qp_id}
+                try:
+                    retrieval_result = execute(
+                        child, retrieval_index, chunk_configuration_id, qp_upstream,
+                        stop_after_phase="retrieval",
+                    )
+                except Exception:
+                    child.finish("failed")
+                    raise
+                branch_ids.append(child_id)
+                evaluated.append({
+                    "configuration_id": qp_id,
+                    "store": child,
+                    "branch": True,
+                    "upstream": qp_upstream,
+                    "retrieval_result": retrieval_result,
+                })
+            store.metadata["branch_experiments"] = list(
+                dict.fromkeys([*(store.metadata.get("branch_experiments") or []), *branch_ids])
+            )
+            store._save_metadata()
+
+        synthetic_records = _aggregate_qp_downstream_records([
+            (
+                item["configuration_id"],
+                qp_strategies.get(item["configuration_id"]),
+                item["store"].read_parquet("retrieval", "metrics"),
+            )
+            for item in evaluated
+        ])
+        selected_qp = select_upstream_configurations(
+            synthetic_records, "query_processing", _selection_policy(effective_selection, phase)
+        )
+        result["selection"] = selected_qp
+        selected_ids = {str(row["configuration_id"]) for row in selected_qp}
+
+        if len(evaluated) == 1:
+            item = evaluated[0]
+            result["next"] = _continue_after_phase(
+                store, retrieval_index,
+                item["retrieval_result"]["output"],
+                chunk_configuration_id,
+                item["upstream"],
+            )
+            return result
+
+        for item in evaluated:
+            qp_id = item["configuration_id"]
+            child = item["store"]
+            if qp_id in selected_ids:
+                try:
+                    continuation = _continue_after_phase(
+                        child, retrieval_index,
+                        item["retrieval_result"]["output"],
+                        chunk_configuration_id,
+                        item["upstream"],
+                    )
+                except Exception:
+                    child.finish("failed")
+                    raise
+            else:
+                child.finish()
+                continuation = item["retrieval_result"]
+            result.setdefault("branches", []).append({
+                "experiment_id": child.experiment_id,
+                "configuration_id": qp_id,
+                "result": continuation,
+            })
+        store.finish()
+        return result
 
     def execute(store: ExperimentStore, index: int, chunk_configuration_id: str | None,
-                upstream_ids: Mapping[str, str] | None) -> dict[str, Any]:
+                upstream_ids: Mapping[str, str] | None, *,
+                stop_after_phase: str | None = None) -> dict[str, Any]:
         phase = requested[index]
         chunk_input = None
         if phase in {"embedding", "retrieval", "reranking", "prompting"}:
@@ -303,74 +645,23 @@ def run_benchmark_candidates(
         phase_output["selected_upstream_configuration_id"] = (
             stage_input["configuration_id"] if stage_input else chunk_configuration_id
         )
-        result: dict[str, Any] = {"phase": phase, "output": phase_output}
+        if stop_after_phase == phase:
+            return {"phase": phase, "output": phase_output}
+
         next_index = index + 1
-        if next_index >= len(requested):
-            store.finish()
-            return result
-
-        next_phase = requested[next_index]
-        is_chunk_source = phase == "chunking" and next_phase != "chunking"
-        is_stage_source = source_for_consumer.get(phase) == next_phase
-        if not (is_chunk_source or is_stage_source):
-            result["next"] = execute(
-                store, next_index, chunk_configuration_id, upstream_ids
+        if (
+            phase == "query_processing"
+            and next_index < len(requested)
+            and requested[next_index] == "retrieval"
+            and split_role != "confirmation"
+        ):
+            result: dict[str, Any] = {"phase": phase, "output": phase_output}
+            return _query_processing_downstream_selection(
+                store, index, result, chunk_configuration_id, upstream_ids
             )
-            return result
-
-        metrics = store.read_parquet(phase, "metrics")
-        selected = select_upstream_configurations(
-            metrics, phase, _selection_policy(effective_selection, phase)
+        return _continue_after_phase(
+            store, index, phase_output, chunk_configuration_id, upstream_ids
         )
-        result["selection"] = selected
-        branch_ids = []
-        if len(selected) == 1:
-            chosen_id = selected[0]["configuration_id"]
-            next_chunk_id = chosen_id if phase == "chunking" else chunk_configuration_id
-            next_upstream = {**dict(upstream_ids or {}), phase: chosen_id}
-            result["next"] = execute(store, next_index, next_chunk_id, next_upstream)
-            return result
-
-        for candidate in selected:
-            chosen_id = str(candidate["configuration_id"])
-            child_id = _branch_id(store.experiment_id, phase, chosen_id)
-            child = _copy_completed_prefix(
-                store, child_id, output_dir,
-                branch_metadata={
-                    "parent_experiment_id": store.experiment_id,
-                    "branch_from_phase": phase,
-                    "branch_configuration_id": chosen_id,
-                    "branch_selection": dict(
-                        effective_selection[phase]
-                    ) if isinstance(effective_selection[phase], Mapping)
-                    else {
-                        "mode": effective_selection[phase].mode,
-                        "k": effective_selection[phase].k,
-                        "metric_weights": dict(effective_selection[phase].metric_weights),
-                        "pareto": effective_selection[phase].pareto,
-                    },
-                },
-                resume=resume,
-            )
-            next_chunk_id = chosen_id if phase == "chunking" else chunk_configuration_id
-            try:
-                child_result = execute(
-                    child, next_index, next_chunk_id,
-                    {**dict(upstream_ids or {}), phase: chosen_id},
-                )
-            except Exception:
-                child.finish("failed")
-                raise
-            branch_ids.append(child_id)
-            result.setdefault("branches", []).append(
-                {"experiment_id": child_id, "configuration_id": chosen_id, "result": child_result}
-            )
-        store.metadata["branch_experiments"] = list(
-            dict.fromkeys([*(store.metadata.get("branch_experiments") or []), *branch_ids])
-        )
-        store._save_metadata()
-        store.finish()
-        return result
 
     try:
         tree = execute(root, 0, None, None)
@@ -381,11 +672,98 @@ def run_benchmark_candidates(
         "experiment_id": root.experiment_id,
         "directory": str(root.root),
         "preflight": preflight(benchmark),
+        "configuration_plan": configuration_plan,
         "selection_policy": metadata["selection_policy"],
         "tree": tree,
         "branch_experiments": root.metadata.get("branch_experiments", []),
     }
 
 
-__all__ = ["run_benchmark_candidates"]
+def run_validation_and_confirmation(
+    *,
+    subset: str = "techqa",
+    phases: Sequence[str] | None = None,
+    num_samples: int = 0,
+    selection: Mapping[str, SelectionPolicy | Mapping[str, Any]] | None = None,
+    configuration_ids: Mapping[str, Sequence[str]] | None = None,
+    config_dir: str | None = None,
+    output_root: str | None = None,
+    validation_experiment_id: str | None = None,
+    confirmation_experiment_id: str | None = None,
+    resume: bool = False,
+    esegui_ragas: bool | None = None,
+    primary_metric: str | None = None,
+) -> dict[str, Any]:
+    """Tune on validation, freeze per-phase winners, then confirm on test."""
+    from .protocol import freeze_experiment_selection
 
+    workflow_selection: dict[str, SelectionPolicy | Mapping[str, Any]] = {
+        phase: SelectionPolicy(mode="per_strategy")
+        for phase in _SELECTABLE_PHASES
+    }
+    if selection:
+        workflow_selection.update(dict(selection))
+
+    validation = run_benchmark_candidates(
+        subset=subset,
+        split_role="comparison",
+        phases=phases,
+        num_samples=num_samples,
+        selection=workflow_selection,
+        configuration_ids=configuration_ids,
+        config_dir=config_dir,
+        output_root=output_root,
+        experiment_id=validation_experiment_id,
+        resume=resume,
+        esegui_ragas=esegui_ragas,
+    )
+    selected = collect_selected_configurations(validation["tree"])
+    planned_phases = set((validation.get("configuration_plan") or {}).keys())
+    missing = planned_phases - set(selected)
+    if missing:
+        raise ValueError(
+            f"Validation run produced no selected winner for phases: {sorted(missing)}"
+        )
+
+    benchmark = load_benchmark_config(config_dir)
+    resolved_output_root = output_root or benchmark.settings.output_dir
+    snapshot = freeze_experiment_selection(
+        resolved_output_root,
+        validation["experiment_id"],
+        selected_configurations=selected,
+        primary_metric=(
+            primary_metric
+            or "level_native_primary_metric_per_strategy"
+        ),
+    )
+    confirmation_phases = list((validation.get("configuration_plan") or {}).keys())
+    confirmation = run_benchmark_candidates(
+        subset=subset,
+        split_role="confirmation",
+        phases=confirmation_phases,
+        num_samples=num_samples,
+        selection=workflow_selection,
+        configuration_ids=selected,
+        config_dir=config_dir,
+        output_root=output_root,
+        experiment_id=confirmation_experiment_id,
+        resume=resume,
+        esegui_ragas=esegui_ragas,
+        selection_experiment_id=validation["experiment_id"],
+    )
+    return {
+        "validation_experiment_id": validation["experiment_id"],
+        "confirmation_experiment_id": confirmation["experiment_id"],
+        "selected_configurations": snapshot["selected_configurations"],
+        "selection_id": snapshot["selection_id"],
+        "frozen_selection": snapshot,
+        "validation": validation,
+        "confirmation": confirmation,
+    }
+
+
+__all__ = [
+    "collect_selected_configurations",
+    "run_benchmark_candidates",
+    "run_validation_and_confirmation",
+]
