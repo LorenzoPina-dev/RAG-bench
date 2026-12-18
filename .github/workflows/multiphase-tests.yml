@@ -34,6 +34,7 @@ jobs:
           tests/test_lineage.py
           tests/test_advanced_observability.py
           tests/test_dashboard_studio_configuration_ui.py
+          tests/test_frontend_contract.py
           tests/test_experimental_protocol.py
           tests/test_dashboard_analytics.py
           tests/test_dashboard_retrieval_interactions.py
