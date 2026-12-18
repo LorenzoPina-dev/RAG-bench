@@ -16,11 +16,14 @@ def _walk_components(component):
 
 def test_experiment_studio_is_compact_and_uses_explicit_baseline_selections(tmp_path):
     app = create_app(output_root=tmp_path)
+    component_list = list(_walk_components(app.layout))
     components = {
         component.id: component
-        for component in _walk_components(app.layout)
+        for component in component_list
         if getattr(component, "id", None)
     }
+    ids = [component.id for component in component_list if getattr(component, "id", None)]
+    assert len(ids) == len(set(ids)), "Dashboard component IDs must be unique."
 
     phases = ("chunking", "query_processing", "retrieval", "reranking", "prompting")
     for phase in phases:
@@ -34,13 +37,13 @@ def test_experiment_studio_is_compact_and_uses_explicit_baseline_selections(tmp_
 
     tabs = components["studio-tabs"]
     assert {tab.value for tab in tabs.children} == {
-        "overview", "configuration", "dataset", "metrics", "test-results",
+        "overview", "configuration", "metrics", "test-results",
         "pipeline-explorer", "lineage", "progress", "artifacts", "settings",
     }
 
     navigation_ids = (
-        "nav-overview", "nav-studio", "nav-dataset",
-        "nav-validation", "nav-test", "nav-runs",
+        "nav-overview", "nav-studio", "nav-runs",
+        "nav-lineage", "nav-validation", "nav-test",
     )
     assert set(navigation_ids).issubset(components)
     assert components["nav-overview"].className == "bench-nav-button is-active"
@@ -49,22 +52,13 @@ def test_experiment_studio_is_compact_and_uses_explicit_baseline_selections(tmp_
         for component_id in navigation_ids[1:]
     )
     assert [components[component_id].children for component_id in navigation_ids] == [
-        "Overview", "Experiment Studio", "Dataset", "Validation", "Test Results", "Run Monitor",
+        "Overview", "Experiment Studio", "Run Monitor",
+        "DAG / Lineage", "Validation Lab", "Test Results",
     ]
 
     tab_labels = {tab.value: tab.label for tab in tabs.children}
     assert tab_labels["configuration"] == "Experiment Studio"
-    assert tab_labels["dataset"] == "Dataset"
     assert tab_labels["progress"] == "Run Monitor"
-
-    dataset_components = (
-        "dataset-profile-subset", "dataset-profile-split",
-        "dataset-profile-sample-limit", "dataset-profile-analyze",
-        "dataset-profile-status", "dataset-profile-kpis",
-        "dataset-profile-doc-length-graph", "dataset-profile-task-structure-graph",
-        "dataset-profile-coverage-graph", "dataset-profile-table",
-    )
-    assert set(dataset_components).issubset(components)
 
     essential_components = (
         "overview-status", "overview-kpis", "overview-phase-table",
@@ -81,7 +75,7 @@ def test_experiment_studio_is_compact_and_uses_explicit_baseline_selections(tmp_
     assert components["studio-tabs"].className == "bench-tabs"
     assert "bench-studio-layout" in {
         component.className
-        for component in _walk_components(app.layout)
+        for component in component_list
         if getattr(component, "className", None)
     }
 
@@ -107,21 +101,13 @@ def test_experiment_studio_is_compact_and_uses_explicit_baseline_selections(tmp_
         "test_ndcg_ci", "delta_ndcg_ci", "comparison_note",
     }.issubset(test_comparison_columns)
 
-    dataset_callback = next(
-        callback for callback in app.callback_map.values()
-        if any(item["id"] == "dataset-profile-analyze" for item in callback["inputs"])
-    )
-    assert {item["id"] for item in dataset_callback["state"]} == {
-        "dataset-profile-subset", "dataset-profile-split", "dataset-profile-sample-limit",
-    }
-
     launch_callback = next(
-        callback for callback in app.callback_map.values()
+        callback
+        for callback in app.callback_map.values()
         if any(item["id"] == "start-run" for item in callback["inputs"])
     )
-    assert {f"config-ids-{phase}" for phase in phases}.issubset(
-        {item["id"] for item in launch_callback["state"]}
-    )
+    launch_state_ids = {item["id"] for item in launch_callback["state"]}
+    assert {f"config-ids-{phase}" for phase in phases}.issubset(launch_state_ids)
 
 
 def test_chunking_panel_baselines_are_fixed_and_top_ten():
