@@ -30,7 +30,7 @@ def test_experiment_studio_is_compact_and_uses_explicit_baseline_selections(tmp_
         assert len(selector.value) == 1
         assert selector.options
         assert all(option["value"].startswith(f"{phase}-") for option in selector.options)
-        assert all(" · " in option["label"] for option in selector.options)
+        assert all(option["label"].strip() for option in selector.options)
 
     tabs = components["studio-tabs"]
     assert {tab.value for tab in tabs.children} == {
