@@ -1584,6 +1584,21 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
         for phase in configurable_phases
     }
     panel_baseline_ids = chunking_panel_baselines(config)
+    default_strategies = {
+        "chunking": ("recursive", lambda values: values.get("chunk_size") == 128),
+        "query_processing": ("rewriting", lambda values: values.get("num_rewrites") == 1),
+        "retrieval": ("dense", lambda values: values.get("top_k") == 5),
+        "reranking": ("cross_encoder", lambda values: values.get("final_k") == 5),
+        "prompting": ("zero_shot", lambda values: values.get("templates") == "basic"),
+    }
+    default_configuration_ids = {}
+    for phase, (strategy, predicate) in default_strategies.items():
+        matches = [row for row in configuration_rows[phase] if row.get("runnable") and row.get("strategy") == strategy and predicate(row.get("configuration") or {})]
+        if not matches:
+            matches = [row for row in configuration_rows[phase] if row.get("runnable") and row.get("strategy") == strategy]
+        if not matches:
+            matches = [row for row in configuration_rows[phase] if row.get("runnable")]
+        default_configuration_ids[phase] = [str(matches[0]["configuration_id"])] if matches else []
     retrieval_rows_by_id = {
         str(row["configuration_id"]): row
         for row in generate_phase_configs(config, "retrieval")
@@ -1607,14 +1622,11 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     # Keep one canonical visible navigation, in the same order as the page content.
     navigation = [
         ("Overview", "nav-overview", "overview"),
-        ("Configurazione run", "nav-studio", "configuration"),
-        ("Avanzamento", "nav-runs", "progress"),
-        ("DAG / Lineage", "nav-lineage", "lineage"),
-        ("Validation Lab", "nav-validation", "metrics"),
+        ("Experiment Studio", "nav-studio", "configuration"),
+        ("Dataset", "nav-dataset", "dataset"),
+        ("Validation", "nav-validation", "metrics"),
         ("Test Results", "nav-test", "test-results"),
-        ("Pipeline Explorer", "nav-explorer", "pipeline-explorer"),
-        ("Artifacts", "nav-artifacts", "artifacts"),
-        ("Settings", "nav-settings", "settings"),
+        ("Run Monitor", "nav-runs", "progress"),
     ]
     app.layout = html.Div([
         html.Aside([
@@ -1635,18 +1647,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                     className="bench-nav-button is-active" if page == "overview" else "bench-nav-button",
                     type="button",
                 )
-                for label, button_id, page in navigation[:7]
-            ],
-            html.Div("OPERAZIONI", className="bench-nav-label bench-nav-label-secondary"),
-            *[
-                html.Button(
-                    label,
-                    id=button_id,
-                    n_clicks=0,
-                    className="bench-nav-button is-active" if page == "overview" else "bench-nav-button",
-                    type="button",
-                )
-                for label, button_id, page in navigation[7:]
+                for label, button_id, page in navigation
             ],
             html.Div([
                 html.Div(className="bench-sidebar-divider"),
@@ -1801,8 +1802,8 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                                     html.Div([
                                         html.H3("Metodo e configurazioni"),
                                         html.P(
-                                            "Scegli quali configurazioni eseguire per ogni fase. "
-                                            "Un selettore vuoto include tutte le configurazioni runnable."
+                                            "Scegli esplicitamente le configurazioni da confrontare. "
+                                            "La selezione iniziale è una baseline leggera; aggiungi varianti solo quando servono."
                                         ),
                                     ], className="bench-panel-header"),
                                     html.Div([
@@ -1818,8 +1819,8 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                                                     "value": row["configuration_id"],
                                                     "disabled": not row["runnable"],
                                                 } for row in configuration_rows[phase]],
-                                                value=[], multi=True, searchable=True,
-                                                placeholder="Vuoto = tutte le configurazioni runnable",
+                                                value=default_configuration_ids[phase], multi=True, searchable=True,
+                                                placeholder="Seleziona almeno una configurazione",
                                             ),
                                         ])
                                         for phase in configurable_phases
@@ -2527,8 +2528,12 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                 "Monitora lo stato delle fasi, le configurazioni e gli artefatti persistiti.",
             ),
             "configuration": (
-                "Configurazione run", "02 / PROGETTAZIONE",
-                "Imposta dataset, split e spazio di ricerca senza esporre le query di test.",
+                "Experiment Studio", "02 / PROGETTAZIONE",
+                "Configura un benchmark controllato, visualizza il carico previsto e avvia il run.",
+            ),
+            "dataset": (
+                "Dataset", "03 / DATA UNDERSTANDING",
+                "Esplora dimensioni, struttura dei documenti e copertura delle annotazioni del dataset selezionato.",
             ),
             "progress": (
                 "Avanzamento", "03 / OPERAZIONI",
@@ -3494,6 +3499,10 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     ):
         try:
             ordered = validate_phase_dependencies(phases or [])
+            selected_by_phase = {"chunking": chunking_ids, "query_processing": query_ids, "retrieval": retrieval_ids, "reranking": reranking_ids, "prompting": prompting_ids}
+            missing = [phase for phase in ordered if phase != "embedding" and not selected_by_phase.get(phase)]
+            if missing:
+                raise ValueError("Seleziona almeno una configurazione runnable per: " + ", ".join(phase_labels.get(phase, phase) for phase in missing) + ". Una selezione vuota non significa tutte le configurazioni.")
             metric_weights = json.loads(chunking_weights or "{}")
             if not isinstance(metric_weights, dict):
                 raise ValueError("I pesi chunking devono essere un oggetto JSON.")
