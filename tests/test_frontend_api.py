@@ -147,6 +147,21 @@ def test_run_endpoint_rejects_invalid_payload(client: TestClient) -> None:
     assert unfrozen_test.status_code == 400
     assert "snapshot Validation congelato" in unfrozen_test.json()["detail"]
 
+    empty_metric_weights = client.post(
+        "/api/run",
+        json={
+            "dataset": "techqa",
+            "split_role": "comparison",
+            "phases": ["chunking"],
+            "custom_configs": {
+                "chunking": [{"strategy": "recursive", "configuration": {"chunk_size": 128, "chunk_overlap": 26}}]
+            },
+            "chunking_metric_weights": {},
+        },
+    )
+    assert empty_metric_weights.status_code == 400
+    assert "At least one chunking metric weight" in empty_metric_weights.json()["detail"]
+
 
 def test_studio_uses_the_exported_run_and_refresh_methods() -> None:
     """Catch frontend method-name drift between the SPA and its shared APIs."""
@@ -227,6 +242,12 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
     }
 
     worker_args = captured[0]
+    from ragbench.experiments.upstream_selection import DEFAULT_CHUNKING_WEIGHTS, SelectionPolicy
+
+    assert worker_args["chunking_metric_weights"] == DEFAULT_CHUNKING_WEIGHTS
+    # The worker builds a SelectionPolicy for every selectable phase; an empty
+    # map here would reproduce "At least one chunking metric weight is required".
+    SelectionPolicy(metric_weights=worker_args["chunking_metric_weights"])
     assert worker_args["config_dir"] == str(run_dir / ".config")
     assert worker_args["phases"] == ["chunking"]
     assert worker_args["configuration_ids"] == {}
