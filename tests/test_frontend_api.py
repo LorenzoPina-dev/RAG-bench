@@ -122,3 +122,19 @@ def test_run_endpoint_rejects_invalid_payload(client: TestClient) -> None:
         json={"dataset": "sconosciuto", "split_role": "comparison", "phases": ["chunking"], "configuration_ids": {}},
     )
     assert bad_dataset.status_code == 400
+
+
+def test_studio_uses_the_exported_run_and_refresh_methods() -> None:
+    """Catch frontend method-name drift between the SPA and its shared APIs."""
+    from frontend.server import FRONTEND_DIR
+
+    api_js = (FRONTEND_DIR / "js" / "api.js").read_text(encoding="utf-8")
+    studio_js = (FRONTEND_DIR / "js" / "pages" / "studio.js").read_text(encoding="utf-8")
+    app_js = (FRONTEND_DIR / "js" / "app.js").read_text(encoding="utf-8")
+
+    assert "startRun: (payload) =>" in api_js
+    assert "RB.api.startRun({" in studio_js
+    assert "RB.api.runExperiment(" not in studio_js
+    assert "reload: async () =>" in app_js
+    assert "await RB.app.reload();" in studio_js
+    assert "RB.app.refreshContext(" not in studio_js
