@@ -1633,11 +1633,10 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
     navigation = [
         ("Overview", "nav-overview", "overview"),
         ("Experiment Studio", "nav-studio", "configuration"),
-        ("Runs & Execution", "nav-runs", "progress"),
+        ("Run Monitor", "nav-runs", "progress"),
         ("DAG / Lineage", "nav-lineage", "lineage"),
         ("Validation Lab", "nav-validation", "metrics"),
         ("Test Results", "nav-test", "test-results"),
-        ("Run Monitor", "nav-runs", "progress"),
     ]
     app.layout = html.Div([
         html.Aside([
@@ -1962,7 +1961,7 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                         ], className="bench-studio-stack"),
                     ]),
                 ]),
-                dcc.Tab(label="Runs & Execution", value="progress", children=[
+                dcc.Tab(label="Run Monitor", value="progress", children=[
                     html.Div(id="progress-run-context", className="bench-inline-summary"),
                     html.Div(id="progress-summary", className="bench-kpi-grid"),
                     html.Div([
