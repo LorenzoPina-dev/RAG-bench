@@ -1036,6 +1036,11 @@ def create_app(
                     status_code=400,
                     detail=f"custom_configs contiene la fase non selezionata: {phase_name}",
                 )
+            if phase_name == "embedding":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Embedding usa il modello fisso definito nelle impostazioni e non accetta varianti personalizzate.",
+                )
             if not isinstance(items, list) or not items:
                 raise HTTPException(
                     status_code=400,
@@ -1050,6 +1055,22 @@ def create_app(
                 raise HTTPException(
                     status_code=400,
                     detail=f"Configurazione personalizzata non valida per {phase_name}.",
+                )
+            valid_strategies = {
+                str(row.get("strategy"))
+                for row in generate_phase_configs(config, phase_name)
+            }
+            requested_strategies = {
+                str(item["strategy"]).strip() for item in items
+            }
+            unknown_strategies = requested_strategies - valid_strategies
+            if unknown_strategies:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Strategie {phase_name} non supportate: "
+                        f"{sorted(unknown_strategies)}"
+                    ),
                 )
             custom_config_phases.add(phase_name)
 
