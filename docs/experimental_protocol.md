@@ -144,26 +144,26 @@ output artifact ID, status and timing. A downstream phase must consume explicit
 upstream artifact IDs. Cache keys must include every input identity and
 algorithm/model revision. A skipped phase must store its actual reason.
 
-## Dashboard information architecture
+## Frontend information architecture
 
-The Figma `bench` design defines a persistent dark navy sidebar, white project
-context header, pale blue-gray workspace, compact KPI cards, a dark active-run
-summary, nine-stage pipeline, and activity/diagnostic panels. The current Dash
-implementation has the matching shell and navigable Overview, Experiment
-Studio, Validation Lab, Test Results, Pipeline Explorer, DAG / Lineage, Runs,
-Artifacts and Settings tabs. Overview, test-run catalog, artifact catalog,
-retrieval interaction charts, panel scoring and node/task inspection read
-persisted manifests or Parquet records rather than Figma demo values.
+The supported interactive workspace is the standalone FastAPI + JavaScript
+application in `frontend/`; Dash-based interfaces have been removed. The
+primary navigation contains four workflows:
 
-The dashboard remains an incremental implementation, not a pixel-complete
-port of every Figma screen. In particular, query trace rendering, artifact
-preview/download, live logs/resources, parameter-analysis plots and detailed
-validation/test interaction reports still need work.
+- **Dataset**: descriptive profiling of the selected subset and split,
+  document structure, gold annotation coverage and annotator variants.
+- **Experiments**: candidate configuration selection, parameter editing and
+  staged Validation runs.
+- **Progress**: persisted phase/configuration status, logs, errors and live
+  refresh.
+- **Results**: validation comparisons and the separate confirmation/Test
+  report. Technical drill-downs for artifacts, lineage and task inspection
+  remain reachable from the relevant results views.
 
-Figma contains demo/sample values. They are visual references only. Production
-metrics, statuses, progress, logs, artifacts and graphs must be bound to
-backend data. Missing metrics must be shown as unavailable, never populated
-with the Figma demo numbers.
+The browser talks to FastAPI endpoints. Experiment execution, progress
+snapshots, lineage and result aggregation are implemented as backend services;
+the UI does not depend on a second dashboard runtime. Missing metrics remain
+unavailable rather than being replaced with demo values.
 
 ## Known gaps
 

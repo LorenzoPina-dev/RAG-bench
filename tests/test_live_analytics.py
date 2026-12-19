@@ -1,4 +1,4 @@
-from ragbench.experiments.dashboard_analytics import (
+from ragbench.experiments.live_analytics import (
     _phase_primary,
     build_live_analytics,
     chunking_figures,

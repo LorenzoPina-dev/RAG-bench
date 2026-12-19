@@ -364,7 +364,7 @@ def create_app(
     @app.get("/api/overview")
     def api_overview(experiment: str | None = Query(default=None)) -> dict[str, Any]:
         from ragbench.experiments import runtime as ds
-        from ragbench.experiments.dashboard_analytics import build_live_analytics
+        from ragbench.experiments.live_analytics import build_live_analytics
 
         experiment_id = require_experiment(experiment)
         summary = _experiment_summary(root, experiment_id) or {}
