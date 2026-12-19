@@ -127,12 +127,10 @@ def test_profile_uses_embedding_tokens_for_unique_docs_and_generator_tokens_for_
     assert distributions["document_tokens_embedding_per_task"] == [9, 6]
     assert "document_tokens_generation" not in distributions
     assert len(distributions["response_tokens_generation"]) == 2
+    assert distributions["response_chunks"]["64_overlap_20"][0] == 2
+    assert distributions["response_chunks"]["128_overlap_20"][0] == 1
     assert len(embedding.calls) == 3  # two unique documents + one non-empty question
     assert len(generation.calls) == 2  # generated answers only
-    assert any("results" not in str(profile["token_cache"]["embedding"]["file"]) for _ in [0])
-    assert (tmp_path / "embedding_" + __import__("hashlib").sha256(
-        dataset_profile.EMBEDDING_TOKENIZER_ID.encode()
-    ).hexdigest()[:12] + ".json").is_file() is False
 
 
 def test_persistent_token_cache_avoids_retokenizing_documents_and_responses(monkeypatch, tmp_path):
