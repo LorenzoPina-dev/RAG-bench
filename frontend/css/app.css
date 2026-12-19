@@ -898,7 +898,10 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
 
 
 /* Dataset token charts and click-through gold evidence */
-.dataset-task-table td:first-child { min-width: 260px; white-space: normal; }
+.dataset-task-table { min-width: 760px; }
+.dataset-task-table th, .dataset-task-table td { padding: 7px 9px; white-space: nowrap; }
+.dataset-task-table th:first-child, .dataset-task-table td:first-child { text-align: center; width: 48px; }
+.dataset-task-number { color: var(--bench-muted); font-variant-numeric: tabular-nums; }
 .dataset-task-link {
   background: transparent; border: 0; color: var(--bench-blue, #234db8); cursor: pointer;
   font: inherit; font-size: 11px; font-weight: 680; line-height: 1.45; padding: 0; text-align: left;
