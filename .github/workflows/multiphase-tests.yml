@@ -29,6 +29,10 @@ jobs:
       - name: Run phase selection and report adapter tests
         run: >
           uv run pytest -q
+          tests/test_content_identity_cache.py
+          tests/test_chunking.py
+          tests/test_chunk_cache.py
+          tests/test_source_provenance.py
           tests/test_upstream_selection.py
           tests/test_multiphase.py
           tests/test_lineage.py
