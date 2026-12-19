@@ -22,7 +22,7 @@ def test_dataset_profile_reports_structure_and_annotation_coverage(monkeypatch):
             relevant_sentence_ids=["0a"], utilized_sentence_ids=["0b"],
             verified_reference_answer="A verified answer.",
             gold_variants=[
-                {"annotating_model_name": "GPT", "generation_model_name": "gpt-generation", "relevant_sentence_ids": ["0a"]},
+                {"annotating_model_name": "GPT", "generation_model_name": "gpt-generation", "relevant_sentence_ids": ["0a"], "utilized_sentence_ids": ["0b"]},
                 {"annotating_model_name": "Claude", "generation_model_name": "claude-generation", "relevant_sentence_ids": ["0b"]},
             ],
         ),
