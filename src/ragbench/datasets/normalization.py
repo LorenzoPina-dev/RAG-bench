@@ -200,8 +200,11 @@ def canonicalize_task_records(
                 "source_record_id": row.get("id"),
                 "generation_model_name": row.get("generation_model_name"),
                 "response": row.get("response"),
+                # Keep response-specific traces even when their retrieval gold
+                # is deduplicated into one annotator variant.
+                "annotation_payload": payload,
             }
-            for row in variants
+            for row, payload in zip(variants, payloads)
         ]
         identity = identities[task_id]
         # A gold annotation is defined by annotator + source sentences + relevant keys.
@@ -254,6 +257,15 @@ def canonicalize_task_records(
         # Downstream evaluation aligns each payload independently and compares
         # the same retrieved ranking against every annotator. Top-level fields
         # remain those of the first row only for backwards compatibility.
+        # Do not let legacy top-level fields silently select the first
+        # annotator when gold conflicts, or the first response when its
+        # utilization annotations differ. Independent values remain in the
+        # variant lists above.
+        if conflict:
+            base["all_relevant_sentence_keys"] = []
+        if "all_utilized_sentence_keys" in metadata_variation_fields:
+            base["all_utilized_sentence_keys"] = []
+
         if conflict:
             conflicts.append(
                 {
