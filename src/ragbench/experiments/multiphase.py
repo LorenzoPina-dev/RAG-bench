@@ -121,11 +121,28 @@ def _select_explicit_single_configuration(
                 or metric_blocks.get("query_processing_metrics")
                 or {}
             )
-            attempted = bool(query_metrics.get("transform_attempted"))
+            raw_attempted = query_metrics.get("transform_attempted")
+            strategy = str(
+                row.get("strategy") or query_metrics.get("strategy") or ""
+            ).lower()
+            success_value = query_metrics.get("transform_success")
             try:
-                succeeded = float(query_metrics.get("transform_success")) == 1.0
+                succeeded = float(success_value) == 1.0
+                failed_legacy_transform = float(success_value) == 0.0
             except (TypeError, ValueError):
                 succeeded = False
+                failed_legacy_transform = False
+            attempted = (
+                bool(raw_attempted)
+                if raw_attempted is not None
+                else (
+                    strategy not in {"none", "baseline", ""}
+                    and (
+                        failed_legacy_transform
+                        or bool(query_metrics.get("transform_error"))
+                    )
+                )
+            )
             if (
                 row.get("status") == "failed"
                 or query_metrics.get("transform_status") == "failed"
