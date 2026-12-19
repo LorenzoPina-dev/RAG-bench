@@ -58,7 +58,33 @@ def _dataset_token_counter():
 def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: str):
     raw = [dict(row) for row in records]
     canonical, dedup = canonicalize_task_records(raw, dataset=dataset, split=split)
-    token_count, tokenizer_name = _dataset_token_counter()
+    raw_token_count, tokenizer_name = _dataset_token_counter()
+    from ragbench.storage import content_cache
+    from ragbench.datasets.content_identity import content_hash
+    token_counts: dict[str, int] = {}
+
+    def token_count(text: str) -> int:
+        value = str(text or "")
+        digest = content_hash(value)
+        if digest in token_counts:
+            return token_counts[digest]
+        key = {
+            "text_hash": digest,
+            "tokenizer": tokenizer_name,
+            "audit_metric_version": 1,
+        }
+        cached_count = content_cache.load_analysis_artifact(
+            "dataset_audit_token_count", key
+        )
+        if isinstance(cached_count, int) and cached_count >= 0:
+            result = cached_count
+        else:
+            result = int(raw_token_count(value))
+            content_cache.save_analysis_artifact(
+                "dataset_audit_token_count", key, result
+            )
+        token_counts[digest] = result
+        return result
 
     questions, documents, contracts, templates = set(), set(), set(), set()
     evaluable = non_evaluable = conflicts = missing_gold_tasks = 0
@@ -268,11 +294,33 @@ def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: 
 
 
 def audit_huggingface_dataset(
-    *, dataset_id: str, dataset: str, split: str, revision: str | None = None
+    *, dataset_id: str, dataset: str, split: str, revision: str | None = None,
+    refresh: bool = False,
 ):
+    """Audit a pinned Hugging Face split with a persistent whole-report cache."""
     from datasets import load_dataset
+    from ragbench.storage import content_cache
+
+    cache_key = {
+        "dataset_id": dataset_id,
+        "dataset": dataset,
+        "split": split,
+        "revision": revision,
+        "audit_schema_version": 3,
+        "tokenizer_metric_version": 1,
+    }
+    if not refresh:
+        cached = content_cache.load_analysis_artifact("dataset_audit", cache_key)
+        if isinstance(cached, dict) and isinstance(cached.get("audit"), dict):
+            return dict(cached["audit"]), list(cached.get("canonical") or [])
+
     loaded = load_dataset(dataset_id, dataset, split=split, revision=revision)
-    return audit_records(loaded, dataset=dataset, split=split)
+    audit, canonical = audit_records(loaded, dataset=dataset, split=split)
+    content_cache.save_analysis_artifact(
+        "dataset_audit", cache_key,
+        {"audit": audit, "canonical": canonical},
+    )
+    return audit, canonical
 
 
 def write_audit_report(audit: Mapping[str, Any], output_dir: str | Path):

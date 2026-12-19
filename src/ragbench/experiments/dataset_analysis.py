@@ -41,10 +41,12 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from datasets import get_dataset_config_names, get_dataset_split_names, load_dataset
 
 from ragbench.chunking import split_frasi
-from ragbench.config import ALL_RAGBENCH_CONFIGS, RAGBENCH_DATASET_ID, RANDOM_SEED
+from ragbench.config import ALL_RAGBENCH_CONFIGS, RAGBENCH_DATASET_ID, RAGBENCH_REVISION, RANDOM_SEED
+from ragbench.datasets.content_identity import identity_hash
+from ragbench.storage import content_cache
 from ragbench.datasets.loader import normalizza_campione, seleziona_indici
 
-PROFILE_VERSION = 1
+PROFILE_VERSION = 2
 DEFAULT_CHUNK_SIZES = (64, 128, 256, 512, 1024)
 DEFAULT_TOP_KS = (5, 10, 20)
 DEFAULT_OVERLAP_RATIO = 0.25
@@ -765,9 +767,11 @@ def _cache_signature(
     overlap_ratio: float,
     token_estimator: str,
     reference_chunk_size: int,
+    dataset_revision: str | None = None,
 ) -> Dict[str, Any]:
     return {
         "version": PROFILE_VERSION,
+        "dataset_revision": dataset_revision or RAGBENCH_REVISION,
         "dataset_id": dataset_id,
         "config": config,
         "split": split,
@@ -812,6 +816,17 @@ def _scrivi_cache(path: Path, signature: Dict[str, Any], summary: Dict[str, Any]
         )
 
 
+def _leggi_dettagli(path: Path) -> Optional[List[Dict[str, Any]]]:
+    if not path.exists():
+        return None
+    try:
+        import csv
+        with gzip.open(path, "rt", newline="", encoding="utf-8") as handle:
+            return [dict(row) for row in csv.DictReader(handle)]
+    except (OSError, EOFError, UnicodeError):
+        return None
+
+
 def _scrivi_dettagli(path: Path, details: Sequence[Dict[str, Any]]) -> None:
     if not details:
         return
@@ -842,6 +857,7 @@ def analizza_partizione(
     save_details: bool,
     refresh: bool,
     quiet: bool,
+    dataset_revision: str | None = RAGBENCH_REVISION,
 ) -> Tuple[Dict[str, Any], Optional[List[Dict[str, Any]]]]:
     """Analizza una partizione, usando la cache quando disponibile."""
     signature = _cache_signature(
@@ -856,6 +872,7 @@ def analizza_partizione(
         overlap_ratio,
         token_estimator,
         reference_chunk_size,
+        dataset_revision,
     )
     cache_path, details_path = _cache_paths(cache_dir, config, split)
     if not refresh:
@@ -863,11 +880,14 @@ def analizza_partizione(
         if cached is not None and not (save_details and not details_path.exists()):
             if not quiet:
                 print(f"[cache] {config}/{split}", flush=True)
-            return cached, None
+            cached_details = _leggi_dettagli(details_path) if save_details else None
+            return cached, cached_details
 
     if not quiet:
         print(f"[scan]  {config}/{split}", flush=True)
-    dataset = load_dataset(dataset_id, config, split=split)
+    dataset = load_dataset(
+        dataset_id, config, split=split, revision=dataset_revision or RAGBENCH_REVISION
+    )
     indici = seleziona_indici(
         len(dataset),
         max_questions or None,
@@ -889,14 +909,34 @@ def analizza_partizione(
     )
     for posizione, record in enumerate(dataset):
         sample_id = str(record.get("id") or f"{config}_{split}_{indici[posizione]}")
-        profilo = profilo_domanda(
-            record,
-            sample_id=sample_id,
-            chunk_sizes=chunk_sizes,
-            overlap_ratio=overlap_ratio,
-            top_ks=top_ks,
-            token_estimator=token_estimator,
+        task_profile_key = {
+            "dataset_revision": dataset_revision or RAGBENCH_REVISION,
+            "config": config,
+            "sample_id": sample_id,
+            "record_hash": identity_hash(record),
+            "profile_version": PROFILE_VERSION,
+            "chunk_sizes": list(chunk_sizes),
+            "top_ks": list(top_ks),
+            "overlap_ratio": overlap_ratio,
+            "token_estimator": token_estimator,
+        }
+        profilo = None if refresh else content_cache.load_analysis_artifact(
+            "dataset_analysis_task", task_profile_key
         )
+        if not isinstance(profilo, dict):
+            profilo = profilo_domanda(
+                record,
+                sample_id=sample_id,
+                chunk_sizes=chunk_sizes,
+                overlap_ratio=overlap_ratio,
+                top_ks=top_ks,
+                token_estimator=token_estimator,
+            )
+            content_cache.save_analysis_artifact(
+                "dataset_analysis_task", task_profile_key, profilo
+            )
+        else:
+            profilo = dict(profilo)
         # La config reale non e' il sample_id: profilo_domanda la sovrascrive
         # per compatibilita' con i record sintetici.
         profilo["config"] = config
@@ -917,25 +957,45 @@ def analizza_partizione(
 # ============================================================
 
 
-def scopri_configs(dataset_id: str, richieste: Optional[str]) -> List[str]:
+def scopri_configs(
+    dataset_id: str, richieste: Optional[str], revision: str | None = RAGBENCH_REVISION
+) -> List[str]:
     if richieste:
         return [nome.strip() for nome in richieste.split(",") if nome.strip()]
+    key = {"dataset_id": dataset_id, "revision": revision, "discovery_version": 1}
+    cached = content_cache.load_analysis_artifact("dataset_config_names", key)
+    if isinstance(cached, list) and cached:
+        return [str(value) for value in cached]
     try:
-        return list(get_dataset_config_names(dataset_id))
+        values = list(get_dataset_config_names(dataset_id))
+        content_cache.save_analysis_artifact("dataset_config_names", key, values)
+        return values
     except Exception as exc:  # rete o dataset non raggiungibile
         print(f"Avviso: config non scoperte ({exc}); uso la lista locale.", file=sys.stderr)
         return list(ALL_RAGBENCH_CONFIGS)
 
 
 def scopri_splits(
-    dataset_id: str, config: str, richiesti: Optional[str]
+    dataset_id: str, config: str, richiesti: Optional[str],
+    revision: str | None = RAGBENCH_REVISION,
 ) -> List[str]:
     if richiesti:
         return [nome.strip() for nome in richiesti.split(",") if nome.strip()]
+    key = {
+        "dataset_id": dataset_id, "config": config,
+        "revision": revision, "discovery_version": 1,
+    }
+    cached = content_cache.load_analysis_artifact("dataset_split_names", key)
+    if isinstance(cached, list) and cached:
+        values = [str(value) for value in cached]
+        ordine = {"train": 0, "validation": 1, "test": 2}
+        return sorted(values, key=lambda nome: (ordine.get(nome, 99), nome))
     try:
         split = list(get_dataset_split_names(dataset_id, config))
         ordine = {"train": 0, "validation": 1, "test": 2}
-        return sorted(split, key=lambda nome: (ordine.get(nome, 99), nome))
+        values = sorted(split, key=lambda nome: (ordine.get(nome, 99), nome))
+        content_cache.save_analysis_artifact("dataset_split_names", key, values)
+        return values
     except Exception as exc:
         print(
             f"Avviso: split non scoperti per {config} ({exc}); uso train/validation/test.",
@@ -1424,6 +1484,8 @@ def costruisci_parser() -> argparse.ArgumentParser:
         description="Analizza tutte le partizioni RAGBench e genera report/grafici."
     )
     parser.add_argument("--dataset-id", default=RAGBENCH_DATASET_ID)
+    parser.add_argument("--revision", default=RAGBENCH_REVISION,
+                        help="Revisione Hugging Face immutabile usata per cache e caricamento.")
     parser.add_argument(
         "--configs",
         default=None,
@@ -1518,11 +1580,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         raise SystemExit("--max-questions non puo' essere negativo")
 
     output_dir = Path(args.output_dir)
-    cache_dir = Path(args.cache_dir) if args.cache_dir else output_dir / "cache"
+    cache_dir = (
+        Path(args.cache_dir) if args.cache_dir
+        else content_cache.cache_root() / "reports" / "dataset_analysis"
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    configs = scopri_configs(args.dataset_id, args.configs)
+    configs = scopri_configs(args.dataset_id, args.configs, args.revision)
     if not args.quiet:
         print(
             f"Analisi {args.dataset_id}: {len(configs)} config, "
@@ -1533,7 +1598,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     records: List[Dict[str, Any]] = []
     for config in configs:
-        splits = scopri_splits(args.dataset_id, config, args.splits)
+        splits = scopri_splits(args.dataset_id, config, args.splits, args.revision)
         for split in splits:
             try:
                 summary, _ = analizza_partizione(
@@ -1552,6 +1617,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     save_details=args.save_details,
                     refresh=args.refresh,
                     quiet=args.quiet,
+                    dataset_revision=args.revision,
                 )
                 records.append(summary)
                 if not args.quiet:
@@ -1587,6 +1653,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     meta = {
         "dataset_id": args.dataset_id,
+        "dataset_revision": args.revision,
         "generated_at": generated_at,
         "profile_version": PROFILE_VERSION,
         "max_questions": args.max_questions,
