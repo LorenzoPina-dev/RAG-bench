@@ -43,7 +43,7 @@
   }
   function tasksTable(tasks) {
     if (!tasks.length) return '<div class="chart-empty">Nessun task nel campione.</div>';
-    const rows = tasks.slice(0, 20).map((row) => '<tr><td><button type="button" class="dataset-task-link" data-task-id="' +
+    const rows = tasks.map((row) => '<tr><td><button type="button" class="dataset-task-link" data-task-id="' +
       dom.attr(row.task_id || '') + '" aria-expanded="false">' + dom.esc(row.question || row.task_id || 'Domanda non disponibile') +
       '</button><small class="dataset-task-id">' + dom.esc(row.task_id || '—') + '</small></td><td>' +
       fmt(row.documents, 0) + '</td><td>' + fmt(row.sentences, 0) + '</td><td>' + fmt(row.document_words, 0) +
@@ -159,7 +159,7 @@
     '<section class="bench-panel"><div class="panel-head"><div><h3>Annotatori e generatori</h3><p class="panel-sub">Provenienza delle etichette gold e delle risposte originali</p></div></div>' +
       provenanceTable(annotators, generators) +
     '</section><section class="bench-panel"><div class="panel-head"><div><h3>Dettaglio task</h3><p class="panel-sub">Prime 20 righe; profilo completo: ' +
-      fmt(profile.tasks_total == null ? tasks.length : profile.tasks_total, 0) + ' task. Clicca la domanda per ispezionare ogni variante gold.</p></div></div>' +
+      fmt(profile.tasks_total == null ? tasks.length : profile.tasks_total, 0) + ' task totali; in tabella ' + fmt(tasks.length, 0) + ' disponibili (limite API 200). Clicca la domanda per ispezionare ogni variante gold.</p></div></div>' +
       tasksTable(tasks) + '<div id="dataset-task-detail" class="dataset-task-detail-host"><p class="chart-empty">Seleziona una domanda per mostrare il testo sorgente e le frasi gold evidenziate.</p></div></section>' +
     '<p class="fine-print">Dataset: ' + dom.esc(profile.dataset_id || '—') + ' · revision: ' + dom.esc(profile.revision || '—') +
       '. Il conteggio token misura il testo grezzo, non il prompt completo. La profilazione non usa il Test per selezionare configurazioni.</p>';
