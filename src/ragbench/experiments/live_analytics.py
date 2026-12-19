@@ -53,10 +53,20 @@ _PHASE_DIAGNOSTIC_SPECS = {
     "query_processing": (
         ("transform_success", "Transform success rate", "max",
          (("query_processing_metrics", "transform_success"), ("query_processing", "transform_success"))),
+        ("transform_attempted", "Transform attempted", None,
+         (("query_processing_metrics", "transform_attempted"), ("query_processing", "transform_attempted"))),
+        ("transform_fallback_used", "Fallback rate", "min",
+         (("query_processing_metrics", "transform_fallback_used"), ("query_processing", "transform_fallback_used"))),
+        ("generated_query_count", "Generated query/document count", None,
+         (("query_processing_metrics", "generated_query_count"), ("query_processing", "generated_query_count"))),
         ("query_expansion_ratio", "Query expansion ratio", None,
          (("query_processing_metrics", "query_expansion_ratio"), ("query_processing", "query_expansion_ratio"))),
-        ("transform_latency_s", "Transform latency (s)", "min",
+        ("transform_latency_s", "Generation latency (s)", "min",
          (("query_processing_metrics", "transform_latency_s"), ("query_processing", "transform_latency_s"))),
+        ("task_processing_latency_s", "Task processing latency (s)", "min",
+         (("query_processing_metrics", "task_processing_latency_s"), ("query_processing", "task_processing_latency_s"))),
+        ("transform_cache_hit", "Transform cache hit", None,
+         (("query_processing_metrics", "transform_cache_hit"), ("query_processing", "transform_cache_hit"))),
     ),
     "retrieval": (
         ("sentence_ndcg", "Sentence nDCG@K (strict)", "max",
@@ -155,6 +165,83 @@ def _phase_metric_summary(
     return summary
 
 
+
+
+
+def _query_processing_diagnostics(
+    records: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Summarize transform outcomes and expose representative errors to the UI."""
+    attempted = 0
+    succeeded = 0
+    failed = 0
+    passthrough = 0
+    fallback = 0
+    cache_hits = 0
+    errors: list[dict[str, Any]] = []
+
+    for record in records:
+        metrics = record.get("metrics") or {}
+        block = (
+            metrics.get("query_processing")
+            or metrics.get("query_processing_metrics")
+            or {}
+        )
+        transform_status = str(block.get("transform_status") or "")
+        is_attempted = bool(block.get("transform_attempted"))
+        transform_success = block.get("transform_success")
+
+        attempted += int(is_attempted)
+        succeeded += int(is_attempted and transform_success is True)
+        failed += int(
+            transform_status == "failed"
+            or (is_attempted and transform_success is False)
+        )
+        passthrough += int(transform_status == "passthrough")
+        fallback += int(bool(block.get("transform_fallback_used")))
+        cache_hits += int(bool(block.get("transform_cache_hit")))
+
+        error = block.get("transform_error")
+        if error and len(errors) < 5:
+            errors.append({
+                "task_id": str(record.get("example_id") or record.get("task_id") or ""),
+                "error_type": str(block.get("transform_error_type") or ""),
+                "message": str(error)[:400],
+            })
+
+    total = len(records)
+    if attempted:
+        summary = (
+            f"{succeeded}/{attempted} riuscite · {failed}/{attempted} fallite"
+            f" · {fallback} fallback · {cache_hits} cache hit"
+        )
+    else:
+        summary = f"Baseline passthrough · {passthrough}/{total} task"
+
+    first_error = errors[0] if errors else None
+    error_summary = None
+    if first_error:
+        prefix = (
+            f"{first_error['error_type']}: "
+            if first_error.get("error_type") else ""
+        )
+        error_summary = (
+            f"Task {first_error['task_id']}: {prefix}{first_error['message']}"
+        )
+
+    return {
+        "tasks": total,
+        "transform_attempts": attempted,
+        "successful_transforms": succeeded,
+        "failed_transforms": failed,
+        "transform_success_rate": succeeded / attempted if attempted else None,
+        "passthrough_tasks": passthrough,
+        "fallback_tasks": fallback,
+        "cache_hits": cache_hits,
+        "summary": summary,
+        "error_summary": error_summary,
+        "error_examples": errors,
+    }
 
 def _read_stage_records(root: Path, store_path: Path, stage: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Read an artifact or immutable parent reference without leaving results/."""
@@ -564,6 +651,9 @@ def build_live_analytics(
                     if (number := _number(record.get("execution_time"))) is not None
                 ) if metric_records else None,
                 "metrics_summary": _phase_metric_summary(phase, metric_records),
+                **({
+                    "query_processing_diagnostics": _query_processing_diagnostics(metric_records)
+                } if phase == "query_processing" else {}),
             })
 
     chunking_rows.sort(key=lambda row: (
