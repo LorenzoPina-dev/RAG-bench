@@ -54,6 +54,8 @@
     getStudio: () => request('/api/studio'),
     getDatasetAnalysis: (subset, role, samples) =>
       request('/api/dataset-analysis' + query({ subset, role, samples })),
+    getDatasetTask: (subset, role, samples, taskId) =>
+      request('/api/dataset-task' + query({ subset, role, samples, task_id: taskId })),
     getValidation: (experiment, metric) => request('/api/validation' + query({ experiment, metric })),
     getTestResults: () => request('/api/test-results'),
     getLineage: (experiment) => request('/api/lineage' + query({ experiment })),
