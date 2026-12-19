@@ -301,12 +301,14 @@ def audit_huggingface_dataset(
     """Audit a pinned Hugging Face split with a persistent whole-report cache."""
     from datasets import load_dataset
     from ragbench.storage import content_cache
+    from ragbench.config import RAGBENCH_REVISION
 
+    resolved_revision = revision or RAGBENCH_REVISION
     cache_key = {
         "dataset_id": dataset_id,
         "dataset": dataset,
         "split": split,
-        "revision": revision,
+        "revision": resolved_revision,
         "audit_schema_version": 3,
         "tokenizer_metric_version": 1,
     }
@@ -315,7 +317,9 @@ def audit_huggingface_dataset(
         if isinstance(cached, dict) and isinstance(cached.get("audit"), dict):
             return dict(cached["audit"]), list(cached.get("canonical") or [])
 
-    loaded = load_dataset(dataset_id, dataset, split=split, revision=revision)
+    loaded = load_dataset(
+        dataset_id, dataset, split=split, revision=resolved_revision
+    )
     audit, canonical = audit_records(loaded, dataset=dataset, split=split)
     content_cache.save_analysis_artifact(
         "dataset_audit", cache_key,

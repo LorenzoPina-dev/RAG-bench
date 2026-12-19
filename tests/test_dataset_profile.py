@@ -350,3 +350,31 @@ def test_dataset_task_detail_is_persistently_cached(monkeypatch, tmp_path):
         "variants": sample.gold_variants,
     }
     assert content_cache.load_analysis_artifact("dataset_task_detail", key) == first
+
+
+
+def test_tokenizer_revision_lookup_reads_only_the_small_sidecar(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    model_id = "test/tokenizer"
+    counts_path = dataset_profile._token_cache_file(tmp_path, "embedding", model_id)
+    dataset_profile._write_token_cache(
+        counts_path, model_id, "pinned-tokenizer-revision",
+        {"a" * 64: 12345}, role="embedding",
+    )
+    metadata_path = dataset_profile._token_cache_meta_file(
+        tmp_path, "embedding", model_id
+    )
+    assert metadata_path.is_file()
+
+    original_read_text = Path.read_text
+
+    def guarded_read_text(path, *args, **kwargs):
+        if path == counts_path:
+            raise AssertionError("tokenizer cache hit must not scan the full token-count file")
+        return original_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded_read_text)
+    assert dataset_profile._known_tokenizer_revision(
+        tmp_path, "embedding", model_id
+    ) == "pinned-tokenizer-revision"
