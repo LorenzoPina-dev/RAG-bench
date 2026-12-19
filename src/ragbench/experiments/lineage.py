@@ -285,8 +285,14 @@ def record_phase_configuration_nodes(
                 )
                 transform_success = query_metrics.get("transform_success")
                 transform_attempted = query_metrics.get("transform_attempted")
-                if transform_success is False or (
-                    bool(transform_attempted) and transform_success is not True
+                try:
+                    transform_succeeded = float(transform_success) == 1.0
+                except (TypeError, ValueError):
+                    transform_succeeded = False
+                if (
+                    query_metrics.get("transform_status") == "failed"
+                    or metric_record.get("status") == "failed"
+                    or (bool(transform_attempted) and not transform_succeeded)
                 ):
                     failed_transforms.append({
                         "task_id": metric_record.get("example_id"),
