@@ -210,35 +210,30 @@ def _annotate_gold_overlap(nodes: Sequence[Any], samples: Sequence[Any], *, thre
             doc_idx = int(metadata.get("doc_idx", 0) or 0)
             start = metadata.get("start_offset")
             end = metadata.get("end_offset")
-            if start is None:
-                start = metadata.get("_source_start_char_idx")
-            if end is None:
-                end = metadata.get("_source_end_char_idx")
             try:
                 start, end = int(start), int(end)
             except (TypeError, ValueError):
                 start, end = None, None
-            chunk_length = max(0, end - start) if start is not None and end is not None else 0
+            valid_offsets = start is not None and end is not None and end > start
             by_variant: dict[str, bool] = {}
             overlaps: dict[str, float] = {}
             for variant_key, per_document in spans_by_variant.items():
-                intervals = sorted(per_document.get(doc_idx, []))
-                overlap = 0
-                if chunk_length and intervals:
-                    clipped = []
-                    for span_start, span_end in intervals:
-                        left, right = max(start, span_start), min(end, span_end)
-                        if right > left:
-                            clipped.append((left, right))
-                    merged: list[list[int]] = []
-                    for left, right in clipped:
-                        if not merged or left > merged[-1][1]:
-                            merged.append([left, right])
-                        else:
-                            merged[-1][1] = max(merged[-1][1], right)
-                    overlap = sum(right - left for left, right in merged)
-                ratio = overlap / chunk_length if chunk_length else 0.0
-                by_variant[variant_key] = bool(chunk_length and ratio >= threshold)
+                # Score against the gold span. A chunk is positive for a gold
+                # variant when it covers at least threshold of any relevant
+                # sentence span, even when that span is a small part of a long chunk.
+                ratios = []
+                if valid_offsets:
+                    for span_start, span_end in per_document.get(doc_idx, []):
+                        span_length = span_end - span_start
+                        if span_length <= 0:
+                            continue
+                        overlap = max(
+                            0,
+                            min(end, span_end) - max(start, span_start),
+                        )
+                        ratios.append(overlap / span_length)
+                ratio = max(ratios, default=0.0)
+                by_variant[variant_key] = ratio >= threshold
                 overlaps[variant_key] = ratio
             metadata["isGoldByVariant"] = by_variant
             metadata["goldOverlapByVariant"] = overlaps
@@ -608,7 +603,7 @@ def run_chunking_phase(
         model_name=benchmark_config.settings.embedding_model,
     )
     config_fingerprint = _artifact_fingerprint(rows)
-    artifact_names = ("eligibility", "chunks", "configuration_summary", "metrics")
+    artifact_names = ("eligibility", "chunks", "configuration_summary", "corpus_metrics", "metrics")
     if resume:
         reusable = _reusable(store, "chunking", artifact_names, config_fingerprint, [input_id])
         if reusable:
@@ -620,7 +615,7 @@ def run_chunking_phase(
                 input_artifact_ids=[input_id],
                 artifact_records={
                     name: store.read_parquet("chunking", name)
-                    for name in ("eligibility", "chunks", "configuration_summary")
+                    for name in ("eligibility", "chunks", "configuration_summary", "corpus_metrics")
                 },
                 metrics_records=store.read_parquet("chunking", "metrics"),
             )
@@ -651,6 +646,7 @@ def run_chunking_phase(
     all_metrics: list[dict[str, Any]] = []
     eligibility: list[dict[str, Any]] = []
     configuration_summaries: list[dict[str, Any]] = []
+    all_corpus_metrics: list[dict[str, Any]] = []
     min_chunks = int(benchmark_config.settings.minimum_chunks_per_question)
 
     from .lineage import record_configuration_node, start_configuration_node
@@ -661,6 +657,7 @@ def run_chunking_phase(
             "eligibility": f"eligibility_{configuration_id}",
             "chunks": f"chunks_{configuration_id}",
             "configuration_summary": f"summary_{configuration_id}",
+            "corpus_metrics": f"corpus_metrics_{configuration_id}",
             "metrics": f"metrics_{configuration_id}",
         }
         if resume:
@@ -678,6 +675,9 @@ def run_chunking_phase(
                 all_chunks.extend(store.read_parquet("chunking", per_config_names["chunks"]))
                 configuration_summaries.extend(
                     store.read_parquet("chunking", per_config_names["configuration_summary"])
+                )
+                all_corpus_metrics.extend(
+                    store.read_parquet("chunking", per_config_names["corpus_metrics"])
                 )
                 all_metrics.extend(store.read_parquet("chunking", per_config_names["metrics"]))
                 store.update_phase_progress(
@@ -800,6 +800,52 @@ def run_chunking_phase(
             )
             task_rows.append(metric_record)
 
+        from ragbench.datasets.content_identity import content_hash, identity_hash
+        config_corpus_metrics: list[dict[str, Any]] = []
+        for question_id, sample in enumerate(samples):
+            source_documents = [
+                str(value or "") for value in (getattr(sample, "documents", None) or [])
+            ]
+            document_hashes = [content_hash(value) for value in source_documents]
+            task_nodes = by_question.get(question_id, [])
+            chunk_texts = [str(node.get_content() or "") for node in task_nodes]
+            gold_counts: dict[str, int] = defaultdict(int)
+            for node in task_nodes:
+                for variant_key, is_gold in dict(
+                    (getattr(node, "metadata", {}) or {}).get("isGoldByVariant") or {}
+                ).items():
+                    gold_counts[str(variant_key)] += int(bool(is_gold))
+            source_characters = sum(len(value) for value in source_documents)
+            chunk_characters = sum(len(value) for value in chunk_texts)
+            config_corpus_metrics.append({
+                "configuration_id": configuration_id,
+                "task_id": _task_id(sample),
+                "question_id": question_id,
+                "corpus_hash": identity_hash({
+                    "ordered_document_hashes": document_hashes,
+                }),
+                "document_hashes": document_hashes,
+                "source_document_count": len(source_documents),
+                "unique_source_document_count": len(set(document_hashes)),
+                "source_character_count": source_characters,
+                "source_utf8_byte_count": sum(
+                    len(value.encode("utf-8")) for value in source_documents
+                ),
+                "source_word_count": sum(len(value.split()) for value in source_documents),
+                "chunk_count": len(chunk_texts),
+                "unique_chunk_count": len(set(chunk_texts)),
+                "chunk_character_count": chunk_characters,
+                "mean_chunk_character_count": (
+                    chunk_characters / len(chunk_texts) if chunk_texts else None
+                ),
+                "gold_chunk_count_any_variant": sum(
+                    bool((getattr(node, "metadata", {}) or {}).get("isGold"))
+                    for node in task_nodes
+                ),
+                "gold_chunk_count_by_variant": dict(gold_counts),
+                "gold_overlap_threshold": 0.05,
+            })
+
         configuration_elapsed = time.perf_counter() - config_started
         eligible_config = (
             len(task_chunk_counts) == len(samples)
@@ -894,6 +940,10 @@ def run_chunking_phase(
                 configuration_id=configuration_id, input_artifact_ids=[input_id],
             ),
             store.write_parquet(
+                "chunking", per_config_names["corpus_metrics"], config_corpus_metrics,
+                configuration_id=configuration_id, input_artifact_ids=[input_id],
+            ),
+            store.write_parquet(
                 "chunking", per_config_names["metrics"], task_rows,
                 configuration_id=configuration_id, input_artifact_ids=[input_id],
             ),
@@ -915,6 +965,7 @@ def run_chunking_phase(
         )
         all_chunks.extend(config_chunk_records)
         all_metrics.extend(task_rows)
+        all_corpus_metrics.extend(config_corpus_metrics)
         configuration_summaries.append(config_summary)
 
     metrics_id = _write_phase(
@@ -923,6 +974,7 @@ def run_chunking_phase(
             "eligibility": eligibility,
             "chunks": all_chunks,
             "configuration_summary": configuration_summaries,
+            "corpus_metrics": all_corpus_metrics,
         },
         all_metrics,
         {
@@ -1266,6 +1318,10 @@ def run_embedding_phase(
                 "question_id": chunk.get("question_id"),
                 "document_hash": chunk.get("document_hash") or (chunk.get("metadata") or {}).get("document_hash"),
                 "chunk_hash": content_hash(text_value),
+                "isGold": bool(chunk.get("isGold", (chunk.get("metadata") or {}).get("isGold", False))),
+                "isGoldByVariant": dict(chunk.get("isGoldByVariant", (chunk.get("metadata") or {}).get("isGoldByVariant") or {})),
+                "goldOverlapByVariant": dict(chunk.get("goldOverlapByVariant", (chunk.get("metadata") or {}).get("goldOverlapByVariant") or {})),
+                "gold_overlap_threshold": (chunk.get("metadata") or {}).get("gold_overlap_threshold", 0.05),
                 "embedding_model": model_name,
                 "embedding_model_revision": model_diagnostics.get("model_revision"),
                 "embedding_config_hash": embedding_config_hash,
@@ -1876,21 +1932,29 @@ def run_query_processing_phase(
                     error = f"{type(exc).__name__}: {exc}"
                     transformed = question
                     subquestions = []
-                content_cache.save_query_transform(
-                    question, strategy, params, str(benchmark_config.settings.llm),
-                    transformed_query=transformed,
-                    subquestions=subquestions,
-                    success=success,
-                    error=error,
-                    elapsed_s=time.perf_counter() - started,
-                )
+                inference_elapsed = time.perf_counter() - started
+                if success:
+                    content_cache.save_query_transform(
+                        question, strategy, params, str(benchmark_config.settings.llm),
+                        transformed_query=transformed,
+                        subquestions=subquestions,
+                        success=success,
+                        error=error,
+                        elapsed_s=inference_elapsed,
+                    )
                 transformed_by_query_hash[query_hash] = {
                     "transformed_query": transformed,
                     "subquestions": list(subquestions),
                     "success": success,
                     "error": error,
+                    "elapsed_s": inference_elapsed,
                 }
-            elapsed = time.perf_counter() - started
+            lookup_elapsed = time.perf_counter() - started
+            elapsed = (
+                float(shared_result.get("elapsed_s") or 0.0)
+                if cache_hit and shared_result is not None
+                else lookup_elapsed
+            )
             config_latencies.append(elapsed)
             successful += int(success)
             diagnostic = calcola_metriche_query_processing(
@@ -1899,6 +1963,7 @@ def run_query_processing_phase(
             diagnostic.update({
                 "transform_success": 1.0 if success else 0.0,
                 "transform_latency_s": elapsed,
+                "cache_lookup_latency_s": lookup_elapsed,
                 "transform_cache_hit": 1.0 if cache_hit else 0.0,
                 "transform_error": error,
                 "strategy": strategy,

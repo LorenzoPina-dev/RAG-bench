@@ -249,6 +249,8 @@ def load_query_transform(
     if payload is None:
         return None
     transformed = payload.get("transformed_query")
+    if payload.get("success") is False:
+        return None
     if not isinstance(transformed, str) or not transformed.strip():
         return None
     if not isinstance(payload.get("subquestions", []), list):

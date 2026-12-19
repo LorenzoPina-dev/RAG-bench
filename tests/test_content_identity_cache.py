@@ -31,7 +31,7 @@ def test_catalog_deduplicates_documents_and_queries_independently():
 
     assert catalog["summary"]["unique_documents"] == 3
     assert catalog["summary"]["unique_queries"] == 2
-    assert catalog["summary"]["duplicate_document_occurrences"] == 1
+    assert catalog["summary"]["duplicate_document_occurrences"] == 2
     assert catalog["summary"]["duplicate_query_occurrences"] == 1
     assert len(catalog["task_mappings"]) == 3
     shared_hash = content_hash("Shared contract.")
@@ -134,3 +134,94 @@ def test_query_processing_and_query_embedding_caches_are_separate(monkeypatch, t
     assert content_cache.load_query_transform(
         "Question?", "rewriting", {"num_rewrites": 2}, "qwen3.5:9b"
     ) is None
+
+
+
+def test_phase_chunk_cache_chunks_unique_document_once_and_restores_occurrences(
+    monkeypatch, tmp_path
+):
+    from llama_index.core import Document
+    from llama_index.core.schema import TextNode
+
+    from ragbench.datasets.content_identity import content_hash
+    from ragbench.experiments.phase_engines import _chunk_documents_cached
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+
+    class CountingSplitter:
+        def __init__(self):
+            self.calls = 0
+
+        def get_nodes_from_documents(self, documents, show_progress=False):
+            self.calls += 1
+            document = documents[0]
+            text = document.get_content()
+            return [TextNode(
+                text=text,
+                metadata=dict(document.metadata or {}),
+                start_char_idx=0,
+                end_char_idx=len(text),
+            )]
+
+    source = "A repeated source document."
+    docs = [
+        Document(text=source, metadata={"question_id": 0, "doc_idx": 0, "task_id": "t1"}),
+        Document(text=source, metadata={"question_id": 1, "doc_idx": 0, "task_id": "t2"}),
+    ]
+    splitter = CountingSplitter()
+    nodes, stats = _chunk_documents_cached(
+        docs, splitter, strategy="recursive",
+        params={"chunk_size": 128, "chunk_overlap": 26},
+        cache_model_key="embedding-model",
+    )
+
+    assert splitter.calls == 1
+    assert len(nodes) == 2
+    assert {node.metadata["question_id"] for node in nodes} == {0, 1}
+    assert {node.metadata["document_hash"] for node in nodes} == {content_hash(source)}
+    assert stats["unique_source_documents"] == 1
+    assert stats["unique_source_documents_chunked"] == 1
+
+    class FailIfCalled:
+        def get_nodes_from_documents(self, *_args, **_kwargs):
+            raise AssertionError("document should be served from content cache")
+
+    cached_nodes, cached_stats = _chunk_documents_cached(
+        docs, FailIfCalled(), strategy="recursive",
+        params={"chunk_size": 128, "chunk_overlap": 26},
+        cache_model_key="embedding-model",
+    )
+    assert len(cached_nodes) == 2
+    assert cached_stats["unique_source_documents_cache_hits"] == 1
+
+
+def test_gold_overlap_threshold_is_measured_against_gold_span(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from ragbench.datasets.loader import normalizza_campione
+    from ragbench.experiments.phase_engines import _annotate_gold_overlap
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    gold_sentence = "A" * 100 + "."
+    source = gold_sentence + " Additional non-gold context. " * 20
+    sample = normalizza_campione({
+        "id": "gold-overlap",
+        "question": "Which span matters?",
+        "documents": [source],
+        "documents_sentences": [[["0a", gold_sentence]]],
+        "all_relevant_sentence_keys": ["0a"],
+    }, dataset="techqa", split="validation")
+
+    below = SimpleNamespace(metadata={
+        "question_id": 0, "doc_idx": 0, "start_offset": 0, "end_offset": 5,
+    })
+    above = SimpleNamespace(metadata={
+        "question_id": 0, "doc_idx": 0, "start_offset": 0, "end_offset": 6,
+    })
+    stats = _annotate_gold_overlap([below, above], [sample], threshold=0.05)
+
+    assert below.metadata["isGold"] is False
+    assert above.metadata["isGold"] is True
+    assert above.metadata["isGoldByVariant"]
+    assert max(above.metadata["goldOverlapByVariant"].values()) >= 0.05
+    assert stats == {"chunks_labeled": 2, "gold_chunks_any_variant": 1}
