@@ -112,6 +112,39 @@ def _select_explicit_single_configuration(
         row for row in records
         if str(row.get("configuration_id") or "") == configuration_id
     ]
+    if phase == "query_processing":
+        failed_rows = []
+        for row in matching:
+            metric_blocks = row.get("metrics") or {}
+            query_metrics = (
+                metric_blocks.get("query_processing")
+                or metric_blocks.get("query_processing_metrics")
+                or {}
+            )
+            attempted = bool(query_metrics.get("transform_attempted"))
+            try:
+                succeeded = float(query_metrics.get("transform_success")) == 1.0
+            except (TypeError, ValueError):
+                succeeded = False
+            if (
+                row.get("status") == "failed"
+                or query_metrics.get("transform_status") == "failed"
+                or (attempted and not succeeded)
+            ):
+                failed_rows.append(row)
+        if failed_rows:
+            first = failed_rows[0]
+            query_metrics = (
+                (first.get("metrics") or {}).get("query_processing")
+                or (first.get("metrics") or {}).get("query_processing_metrics")
+                or {}
+            )
+            raise ValueError(
+                f"La configurazione Query Processing esplicita {configuration_id!r} "
+                f"non è utilizzabile: {len(failed_rows)}/{len(matching)} trasformazioni "
+                f"fallite. Prima task: {first.get('example_id')}; "
+                f"errore: {query_metrics.get('transform_error') or 'non specificato'}."
+            )
     completed = [
         row for row in matching
         if row.get("status", "completed") == "completed"
