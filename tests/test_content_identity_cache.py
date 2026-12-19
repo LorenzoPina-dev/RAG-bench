@@ -35,9 +35,11 @@ def test_catalog_deduplicates_documents_and_queries_independently():
     assert catalog["summary"]["duplicate_query_occurrences"] == 1
     assert len(catalog["task_mappings"]) == 3
     shared_hash = content_hash("Shared contract.")
-    shared = next(row for row in catalog["unique_documents"] if row["document_hash"] == shared_hash)
+    shared = catalog["unique_documents"][shared_hash]
     assert shared["occurrence_count"] == 3
     assert {row["task_id"] for row in shared["occurrences"]} == {"t1", "t2", "t3"}
+    same_query_hash = content_hash("Same question?")
+    assert catalog["unique_queries"][same_query_hash]["occurrence_count"] == 2
 
 
 def test_task_identity_keeps_same_query_against_different_corpora_separate():
@@ -225,3 +227,16 @@ def test_gold_overlap_threshold_is_measured_against_gold_span(monkeypatch, tmp_p
     assert above.metadata["isGoldByVariant"]
     assert max(above.metadata["goldOverlapByVariant"].values()) >= 0.05
     assert stats == {"chunks_labeled": 2, "gold_chunks_any_variant": 1}
+
+
+
+def test_failed_query_transform_is_not_reused_as_a_persistent_result(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path))
+    content_cache.save_query_transform(
+        "Retry me?", "rewriting", {"rewrite": True}, "qwen3.5:9b",
+        transformed_query="Retry me?", subquestions=[], success=False,
+        error="temporary model error", elapsed_s=0.1,
+    )
+    assert content_cache.load_query_transform(
+        "Retry me?", "rewriting", {"rewrite": True}, "qwen3.5:9b"
+    ) is None

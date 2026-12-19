@@ -225,38 +225,44 @@ def build_content_catalog(samples: Sequence[Any]) -> dict[str, Any]:
             "original_source_record_count": len(source_records),
         })
 
-    document_rows = []
-    for item in unique_documents.values():
-        occurrences = item["occurrences"]
-        document_rows.append({
+    document_registry = {
+        document_hash: {
             **item,
-            "occurrence_count": len(occurrences),
-            "task_ids": list(dict.fromkeys(row["task_id"] for row in occurrences)),
-        })
-    query_rows = []
-    for item in unique_queries.values():
-        query_rows.append({
+            "occurrence_count": len(item["occurrences"]),
+            "task_ids": list(dict.fromkeys(
+                row["task_id"] for row in item["occurrences"]
+            )),
+        }
+        for document_hash, item in unique_documents.items()
+    }
+    query_registry = {
+        query_hash: {
             **item,
             "occurrence_count": len(item["question_indices"]),
-        })
+        }
+        for query_hash, item in unique_queries.items()
+    }
 
     return {
         "schema_version": 1,
-        "unique_documents": document_rows,
-        "unique_queries": query_rows,
-        "unique_corpora": list(unique_corpora.values()),
+        # These are actual primary-key registries: hash -> record.
+        "unique_documents": document_registry,
+        "unique_queries": query_registry,
+        "unique_corpora": unique_corpora,
         "task_mappings": task_mappings,
         "duplicate_task_groups": duplicate_task_groups,
         "summary": {
             "tasks": len(samples),
-            "unique_documents": len(document_rows),
-            "unique_queries": len(query_rows),
+            "unique_documents": len(document_registry),
+            "unique_queries": len(query_registry),
             "unique_corpora": len(unique_corpora),
             "duplicate_document_occurrences": sum(
-                max(0, row["occurrence_count"] - 1) for row in document_rows
+                max(0, row["occurrence_count"] - 1)
+                for row in document_registry.values()
             ),
             "duplicate_query_occurrences": sum(
-                max(0, row["occurrence_count"] - 1) for row in query_rows
+                max(0, row["occurrence_count"] - 1)
+                for row in query_registry.values()
             ),
             "duplicate_task_groups": len(duplicate_task_groups),
             "original_source_records": sum(

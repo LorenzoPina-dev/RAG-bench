@@ -12,6 +12,9 @@ a content-addressed preparation/cache layer before and across those existing pha
 - A corpus key is a deterministic hash of the ordered document-hash list.
 - A task-content key is the pair of query hash and corpus hash. Identical query
   strings against different corpora therefore remain different retrieval tasks.
+- `unique_documents`, `unique_queries`, and `unique_corpora` are dictionaries
+  keyed directly by their SHA-256/deterministic identity, not arrays requiring a
+  secondary scan.
 - `content_catalog.json` stores unique document text (keyed by hash), unique
   questions, unique ordered corpora, task-to-content mappings and original response
   / annotation records. The experiment manifest points to this immutable cohort
@@ -37,8 +40,10 @@ The default root is `results/.content-cache`; override it with
 
 Chunker parameters, semantic chunker model and embedding model participate in
 cache identities. A cache entry is validated before use; corrupt or incomplete
-entries are recomputed. The new chunk cache can migrate compatible entries from
-the pre-existing `.chunk-cache`.
+entries are recomputed. When all chunk and query vectors are cached, the embedding
+model is not loaded just to recreate vectors; query-processing models are also
+loaded only on a cache miss. The new chunk cache can migrate compatible entries
+from the pre-existing `.chunk-cache`.
 
 ## Gold overlap convention
 
