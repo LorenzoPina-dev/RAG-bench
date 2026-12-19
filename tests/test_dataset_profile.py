@@ -258,3 +258,94 @@ def test_techqa_duplicate_response_rows_report_152_gold_and_152_responses_per_ge
     }
     assert summary["unique_documents"] == 1
     assert summary["corpus_tokens_embedding"] == 5
+
+
+
+def test_load_dataset_profile_persistent_cache_skips_dataset_load_after_restart(
+    monkeypatch, tmp_path
+):
+    from ragbench.datasets.schemas import DatasetSample
+
+    sample = DatasetSample(
+        sample_id="persistent-profile-1",
+        task_id="persistent-profile-1",
+        question="What happened?",
+        documents=["One source document."],
+        original_generated_response="Generated answer.",
+        verified_reference_answer=None,
+        relevant_sentence_ids=["0a"],
+        utilized_sentence_ids=[],
+        metadata={
+            "dataset_name": "techqa",
+            "sentences": [{"sentence_id": "0a", "sentence_text": "One source document.", "doc_idx": 0}],
+            "gold_variants": [{
+                "annotating_model_name": "annotator",
+                "all_relevant_sentence_keys": ["0a"],
+                "documents_sentences": [[["0a", "One source document."]]],
+                "utilized_sentence_ids": [],
+            }],
+            "task": {"response_variants": []},
+        },
+        original_data={},
+    )
+    monkeypatch.setattr(dataset_profile, "_default_token_cache_dir", lambda: tmp_path / "tokens")
+    monkeypatch.setattr(dataset_profile, "_load_tokenizer", lambda _model: FakeTokenizer())
+    load_calls = []
+
+    def fake_load_samples(*args, **kwargs):
+        load_calls.append((args, kwargs))
+        return [sample]
+
+    monkeypatch.setattr("ragbench.api.load_samples", fake_load_samples)
+
+    first = dataset_profile.load_dataset_profile(
+        "techqa", "validation", sample_limit=1, seed=42,
+        dataset_id="dataset/repo", revision="pinned-rev",
+    )
+    assert first["analysis_cache"]["hit"] is False
+    assert first["summary"]["tasks"] == 1
+    assert len(load_calls) == 1
+
+    def fail_load(*_args, **_kwargs):
+        raise AssertionError("persistent profile hit must not reload the dataset")
+
+    monkeypatch.setattr("ragbench.api.load_samples", fail_load)
+    # Clear token-count memory as if a separate server process started.
+    dataset_profile._TOKEN_CACHE_MEMORY.clear()
+    second = dataset_profile.load_dataset_profile(
+        "techqa", "validation", sample_limit=1, seed=42,
+        dataset_id="dataset/repo", revision="pinned-rev",
+    )
+    assert second["analysis_cache"]["hit"] is True
+    assert second["summary"] == first["summary"]
+    assert second["distributions"] == first["distributions"]
+
+
+def test_dataset_task_detail_is_persistently_cached(monkeypatch, tmp_path):
+    from ragbench.storage import content_cache
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    sample = SimpleNamespace(
+        sample_id="detail-1",
+        task_id="detail-1",
+        question="Which sentence?",
+        original_data={"_ragbench_task": {"annotation_conflict": False}},
+        gold_variants=[{
+            "source_record_ids": ["source-1"],
+            "annotating_model_name": "annotator",
+            "documents_sentences": [[["0a", "Gold evidence."], ["0b", "Other evidence."]]],
+            "all_relevant_sentence_keys": ["0a"],
+        }],
+        relevant_sentence_ids=["0a"],
+    )
+    first = build_dataset_task_detail(sample)
+    second = build_dataset_task_detail(sample)
+    assert first == second
+    key = {
+        "task_id": "detail-1",
+        "question": "Which sentence?",
+        "annotation_conflict": False,
+        "annotation_conflict_fields": [],
+        "variants": sample.gold_variants,
+    }
+    assert content_cache.load_analysis_artifact("dataset_task_detail", key) == first
