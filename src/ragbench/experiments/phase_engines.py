@@ -2012,7 +2012,6 @@ def run_query_processing_phase(
         transformed_by_query_hash: dict[str, dict[str, Any]] = {}
         transformed_rows.extend(config_transformed_rows)
         metrics.extend(config_metric_rows)
-        config_started = time.perf_counter()
 
         successful = sum(
             bool(item.get("transform_success"))
@@ -2309,7 +2308,9 @@ def run_query_processing_phase(
         )
 
         unique_generation_latencies = list(generation_latency_by_hash.values())
-        configuration_elapsed = time.perf_counter() - config_started
+        # Derive elapsed time only from persisted per-task measurements so a
+        # resumed run writes byte-for-byte identical summary artifacts.
+        configuration_elapsed = sum(task_latencies)
         failed_records = [
             item for item in config_transformed_rows
             if item.get("transform_status") == "failed"
