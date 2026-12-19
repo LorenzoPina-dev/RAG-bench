@@ -257,3 +257,66 @@ def test_content_addressed_chunk_cache_reports_splitter_work_and_warm_hits(
     assert cached_stats["semantic_internal_embedding_batch_calls"] == 0
     assert cached_stats["semantic_internal_embeddings_created"] == 0
 
+
+def test_document_chunk_cache_never_persists_task_or_gold_labels(
+    monkeypatch, tmp_path
+):
+    """Gold labels are recalculated per occurrence, not stored by document hash."""
+    from llama_index.core import Document
+    from llama_index.core.schema import TextNode
+
+    from ragbench.experiments.phase_engines import _chunk_documents_cached
+    from ragbench.storage import content_cache
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content-cache"))
+    monkeypatch.setenv("RAGBENCH_CHUNK_CACHE_DIR", str(tmp_path / "legacy-cache"))
+
+    text = "The shared source document."
+    document = Document(
+        text=text,
+        metadata={
+            "task_id": "task-from-first-occurrence",
+            "question_id": 0,
+            "doc_idx": 0,
+            "isGold": True,
+            "isGoldByVariant": {"annotator-a": True},
+            "goldOverlapByVariant": {"annotator-a": 0.9},
+            "gold_overlap_threshold": 0.05,
+            "sentence_ids": ["0a"],
+        },
+    )
+
+    class EchoSplitter:
+        def get_nodes_from_documents(self, documents, show_progress=False):
+            source = documents[0]
+            return [
+                TextNode(
+                    text=source.get_content(),
+                    metadata=dict(source.metadata),
+                    start_char_idx=0,
+                    end_char_idx=len(source.get_content()),
+                )
+            ]
+
+    nodes, _stats = _chunk_documents_cached(
+        [document],
+        EchoSplitter(),
+        strategy="fixed",
+        params={"chunk_size": 128, "chunk_overlap": 0},
+        cache_model_key="test-model",
+    )
+    cached = content_cache.load_document_chunks(
+        text, "fixed", {"chunk_size": 128, "chunk_overlap": 0}, "none"
+    )
+
+    assert cached is not None
+    cached_metadata = cached["metadatas"][0]
+    for key in (
+        "task_id", "question_id", "doc_idx", "isGold",
+        "isGoldByVariant", "goldOverlapByVariant",
+        "gold_overlap_threshold", "sentence_ids",
+    ):
+        assert key not in cached_metadata
+        assert key not in nodes[0].metadata
+    assert nodes[0].metadata["task_id"] == "task-from-first-occurrence"
+

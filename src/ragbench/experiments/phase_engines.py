@@ -264,6 +264,17 @@ def _chunk_documents_cached(
         "document_id", "task_id", "contract_id", "question_template_id",
         "document_hash",
     }
+    # Relevance labels and sentence mappings belong to a task/annotator, never
+    # to the reusable document -> chunk cache. Recompute them after restoring
+    # each document occurrence against its own question's annotations.
+    task_annotation_keys = {
+        "isGold", "isGoldByVariant", "goldOverlapByVariant",
+        "gold_overlap_threshold", "sentence_ids",
+        "gold_variants", "documents_sentences",
+        "all_relevant_sentence_keys", "all_utilized_sentence_keys",
+        "annotating_model_name",
+    }
+    cache_excluded_keys = excluded_occurrence_keys | task_annotation_keys
     groups: dict[str, dict[str, Any]] = {}
     for document in documents:
         source_text = document.get_content()
@@ -314,7 +325,16 @@ def _chunk_documents_cached(
         )
         if cache_is_valid:
             chunk_texts = [str(value) for value in cached_texts]
-            chunk_metadata = [dict(value or {}) for value in cached_metadata]
+            # Sanitize older cache entries as well as future ones: cache only
+            # document/chunk-native metadata, not first-task provenance/gold.
+            chunk_metadata = [
+                {
+                    key: value
+                    for key, value in dict(metadata or {}).items()
+                    if key not in cache_excluded_keys
+                }
+                for metadata in cached_metadata
+            ]
             cache_hits += 1
         else:
             if active_splitter is None:
@@ -333,7 +353,11 @@ def _chunk_documents_cached(
             chunk_texts = [node.get_content() for node in split_nodes]
             chunk_metadata = [
                 {
-                    **dict(node.metadata or {}),
+                    **{
+                        key: value
+                        for key, value in dict(node.metadata or {}).items()
+                        if key not in cache_excluded_keys
+                    },
                     "_source_start_char_idx": getattr(node, "start_char_idx", None),
                     "_source_end_char_idx": getattr(node, "end_char_idx", None),
                 }
@@ -352,14 +376,19 @@ def _chunk_documents_cached(
                 clean_metadata = {
                     key: value
                     for key, value in base_metadata.items()
-                    if key not in excluded_occurrence_keys
+                    if key not in cache_excluded_keys
+                }
+                clean_occurrence = {
+                    key: value
+                    for key, value in occurrence.items()
+                    if key not in task_annotation_keys
                 }
                 nodes.append(
                     TextNode(
                         text=chunk_text,
                         metadata={
                             **clean_metadata,
-                            **occurrence,
+                            **clean_occurrence,
                             "document_hash": document_hash,
                         },
                     )
