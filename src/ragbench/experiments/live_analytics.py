@@ -190,12 +190,17 @@ def _query_processing_diagnostics(
         transform_status = str(block.get("transform_status") or "")
         is_attempted = bool(block.get("transform_attempted"))
         transform_success = block.get("transform_success")
+        try:
+            transform_succeeded = float(transform_success) == 1.0
+        except (TypeError, ValueError):
+            transform_succeeded = False
 
         attempted += int(is_attempted)
-        succeeded += int(is_attempted and transform_success is True)
+        succeeded += int(is_attempted and transform_succeeded)
         failed += int(
             transform_status == "failed"
-            or (is_attempted and transform_success is False)
+            or record.get("status") == "failed"
+            or (is_attempted and not transform_succeeded)
         )
         passthrough += int(transform_status == "passthrough")
         fallback += int(bool(block.get("transform_fallback_used")))
