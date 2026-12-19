@@ -86,8 +86,12 @@
             const taskCount = row.task_count == null ? '—' : dom.fmtInt(row.task_count);
             const totalChunks = row.total_chunks == null ? '' : ` · ${dom.fmtInt(row.total_chunks)} chunk`;
             const queryDiagnostics = row.query_processing_diagnostics || {};
+            const queryDiagnosticText = [
+              queryDiagnostics.summary,
+              queryDiagnostics.error_summary,
+            ].filter(Boolean).join(' · ');
             const issue = phase === 'query_processing'
-              ? (queryDiagnostics.error_summary || queryDiagnostics.summary || row.skip_reason || '')
+              ? (queryDiagnosticText || row.skip_reason || '')
               : (row.skip_reason || (row.status === 'failed' ? 'Verificare il dettaglio del nodo nel Lineage.' : ''));
             return `<tr>
               <td><strong>${dom.esc(row.label || row.configuration_id || '—')}</strong><small class="row-sub">${dom.esc(row.configuration_id || '')}${dom.esc(row.branch && row.branch !== 'root' ? ' · ' + row.branch : '')}</small></td>
