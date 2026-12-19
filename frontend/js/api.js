@@ -2,9 +2,9 @@
 (function () {
   const RB = (window.RB = window.RB || {});
 
-  async function request(path, options = {}) {
+  async function request(path, options = {}, timeoutMs = 15000) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response;
     try {
       response = await fetch(path, {
@@ -53,9 +53,9 @@
     getOverview: (experiment) => request('/api/overview' + query({ experiment })),
     getStudio: () => request('/api/studio'),
     getDatasetAnalysis: (subset, role, samples) =>
-      request('/api/dataset-analysis' + query({ subset, role, samples })),
+      request('/api/dataset-analysis' + query({ subset, role, samples }), {}, 180000),
     getDatasetTask: (subset, role, samples, taskId) =>
-      request('/api/dataset-task' + query({ subset, role, samples, task_id: taskId })),
+      request('/api/dataset-task' + query({ subset, role, samples, task_id: taskId }), {}, 45000),
     getValidation: (experiment, metric) => request('/api/validation' + query({ experiment, metric })),
     getTestResults: () => request('/api/test-results'),
     getLineage: (experiment) => request('/api/lineage' + query({ experiment })),
