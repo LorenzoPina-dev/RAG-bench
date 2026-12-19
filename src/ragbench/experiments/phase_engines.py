@@ -66,6 +66,27 @@ def _dataset_input_id(
     return "sha256:" + stable_hash(fingerprint, 64)
 
 
+_QUERY_PROCESSING_IMPLEMENTATION_VERSION = "ragbench-query-transform-v2"
+
+
+def _query_processing_input_id(
+    samples: Sequence[Any],
+    benchmark_config: Any,
+) -> str:
+    """Versioned query-processing input identity shared with downstream consumers."""
+    source_input_id = _dataset_input_id(
+        samples,
+        dataset_id=benchmark_config.settings.dataset_id,
+        revision=benchmark_config.settings.revision,
+        phase="query_processing",
+        model_name=benchmark_config.settings.llm,
+    )
+    return "sha256:" + stable_hash({
+        "source_input_id": source_input_id,
+        "implementation": _QUERY_PROCESSING_IMPLEMENTATION_VERSION,
+    }, 64)
+
+
 def _phase_rows(benchmark_config: Any, phase: str,
                 configuration_ids: Sequence[str] | None) -> list[dict[str, Any]]:
     all_rows = generate_phase_configs(benchmark_config, phase)
@@ -1894,7 +1915,7 @@ def run_query_processing_phase(
     import ragbench.storage.content_cache as content_cache
     from ragbench.datasets.content_identity import content_hash
 
-    implementation_version = "ragbench-query-transform-v2"
+    implementation_version = _QUERY_PROCESSING_IMPLEMENTATION_VERSION
     passthrough_strategies = {"none", "baseline", ""}
     samples = list(samples)
     rows = _phase_rows(benchmark_config, "query_processing", configuration_ids)
@@ -1902,18 +1923,9 @@ def run_query_processing_phase(
         "query_processing", status="running", total_configurations=len(rows),
         completed_configuration_ids=[],
     )
-    source_input_id = _dataset_input_id(
-        samples,
-        dataset_id=benchmark_config.settings.dataset_id,
-        revision=benchmark_config.settings.revision,
-        phase="query_processing",
-        model_name=benchmark_config.settings.llm,
-    )
-    # Invalidate artifacts/checkpoints produced by the old success semantics.
-    input_id = "sha256:" + stable_hash({
-        "source_input_id": source_input_id,
-        "implementation": implementation_version,
-    }, 64)
+    # Versioned identity invalidates artifacts/checkpoints created with the old
+    # transform-success semantics and is shared by the downstream runner.
+    input_id = _query_processing_input_id(samples, benchmark_config)
     config_fingerprint = _artifact_fingerprint(rows)
     artifact_names = ("transformed_queries", "configuration_summary", "metrics")
     if resume:
