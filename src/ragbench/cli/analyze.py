@@ -188,7 +188,7 @@ def cmd_study(args) -> int:
     from ragbench.datasets.splitting import select_common_cohort, select_individual_cohorts
     from ragbench.datasets.loader import normalizza_campione, seleziona_indici
     from ragbench.datasets.validation import audit_huggingface_dataset, write_audit_report
-    from ragbench.chunking import crea_splitter
+    from ragbench.experiments.dataset_analysis import cached_recursive_chunk_counts
     from ragbench.experiments import esegui_esperimento
     from ragbench.experiments.base import SUBSET_PROFILES
     from ragbench.reporting.generator import genera_report_fase
@@ -235,22 +235,15 @@ def cmd_study(args) -> int:
             for row in audit["task_records"]
             if row.get("gold_evaluable")
         } & selected_task_ids
-        chunk_counts: dict[str, dict[str, int]] = {}
-        for size in chunk_sizes:
-            overlap = round(size * config.CHUNK_GRID_OVERLAP_RATIO)
-            per_task: dict[str, int] = {}
-            for sample in samples:
-                # A separate Document per source document prevents chunks
-                # crossing document/contract source boundaries.
-                from ragbench.datasets.loader import costruisci_documenti
-
-                docs = costruisci_documenti([sample])
-                splitter = crea_splitter(
-                    "recursive", chunk_size=size, chunk_overlap=overlap
-                )
-                nodes = splitter.get_nodes_from_documents(docs)
-                per_task[str(sample.task_id)] = len(nodes)
-            chunk_counts[str(size)] = per_task
+        chunk_counts, chunk_count_cache = cached_recursive_chunk_counts(
+            samples,
+            chunk_sizes,
+            overlap_ratio=float(config.CHUNK_GRID_OVERLAP_RATIO),
+            dataset_id=config.RAGBENCH_DATASET_ID,
+            dataset=dataset_name,
+            split=args.split,
+            revision=config.RAGBENCH_REVISION,
+        )
 
         cohort = select_common_cohort(
             chunk_counts, evaluable_ids, min_chunks=args.min_chunks
@@ -299,6 +292,7 @@ def cmd_study(args) -> int:
             },
             "selected_tasks": len(samples),
             "chunk_counts": chunk_counts,
+            "chunk_count_cache": chunk_count_cache,
             "individual_cohorts": individual_cohorts,
             "selected_evaluable_tasks_before_chunking": len(evaluable_ids),
             "selected_non_evaluable_tasks_before_chunking": len(samples)
@@ -326,6 +320,11 @@ def cmd_study(args) -> int:
         for size, counts in chunk_counts.items():
             under = sum(count < args.min_chunks for count in counts.values())
             print(f"  chunk={size}: sotto soglia {under}/{len(counts)}")
+        print(
+            "Cache conteggio chunk: "
+            f"{'hit coorte' if chunk_count_cache.get('cohort_cache_hit') else 'calcolo/riuso per documento'}, "
+            f"documenti chunkati in questo run={chunk_count_cache.get('documents_chunked_this_call', 0)}"
+        )
         print(f"Coorte salvata: {cohort_path}")
 
         if not selected_samples:

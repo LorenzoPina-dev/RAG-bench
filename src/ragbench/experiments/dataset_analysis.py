@@ -42,7 +42,7 @@ from datasets import get_dataset_config_names, get_dataset_split_names, load_dat
 
 from ragbench.chunking import split_frasi
 from ragbench.config import ALL_RAGBENCH_CONFIGS, RAGBENCH_DATASET_ID, RAGBENCH_REVISION, RANDOM_SEED
-from ragbench.datasets.content_identity import identity_hash
+from ragbench.datasets.content_identity import content_hash, identity_hash
 from ragbench.storage import content_cache
 from ragbench.datasets.loader import normalizza_campione, seleziona_indici
 
@@ -109,6 +109,139 @@ def conta_frasi_stimate(testo: str) -> int:
         "split_frasi_count", str(testo or ""),
         lambda value: len(split_frasi(value)),
     )
+
+
+def cached_recursive_chunk_counts(
+    samples: Sequence[Any],
+    chunk_sizes: Sequence[int],
+    *,
+    overlap_ratio: float = 0.20,
+    dataset_id: str | None = None,
+    dataset: str | None = None,
+    split: str | None = None,
+    revision: str | None = None,
+) -> tuple[dict[str, dict[str, int]], dict[str, Any]]:
+    """Count real recursive chunks with per-document and per-cohort persistence.
+
+    Repeated source documents are chunked once regardless of how many tasks or
+    question templates use them. A complete cohort hit returns the task->count
+    matrix immediately; a changed grid reuses each document/configuration
+    count independently. The recursive splitter is not instantiated on hits.
+    """
+    unique_documents: dict[str, str] = {}
+    task_documents: dict[str, list[str]] = {}
+    cohort_rows: list[dict[str, Any]] = []
+
+    for sample in samples:
+        task_id = str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
+        hashes: list[str] = []
+        for raw_text in (getattr(sample, "documents", None) or []):
+            text = str(raw_text or "")
+            if not text.strip():
+                continue
+            digest = content_hash(text)
+            unique_documents.setdefault(digest, text)
+            hashes.append(digest)
+        task_documents[task_id] = hashes
+        cohort_rows.append({"task_id": task_id, "ordered_document_hashes": hashes})
+
+    cache_key = {
+        "dataset_id": dataset_id,
+        "dataset": dataset,
+        "split": split,
+        "dataset_revision": revision,
+        "cohort_hash": identity_hash(cohort_rows),
+        "task_count": len(samples),
+        "chunk_sizes": [int(size) for size in chunk_sizes],
+        "overlap_ratio": float(overlap_ratio),
+        "chunker": "recursive",
+        "chunk_count_metric_version": 1,
+    }
+    cached_cohort = content_cache.load_analysis_artifact(
+        "study_recursive_chunk_counts", cache_key
+    )
+    if isinstance(cached_cohort, dict):
+        counts = cached_cohort.get("chunk_counts")
+        stats = cached_cohort.get("cache_stats")
+        if isinstance(counts, dict) and isinstance(stats, dict):
+            return counts, {
+                **stats,
+                "cohort_cache_hit": True,
+                "documents_chunked_this_call": 0,
+            }
+
+    chunk_counts: dict[str, dict[str, int]] = {}
+    per_size_stats: dict[str, dict[str, int]] = {}
+    for raw_size in chunk_sizes:
+        size = int(raw_size)
+        overlap = round(size * float(overlap_ratio))
+        document_counts: dict[str, int] = {}
+        missing: list[str] = []
+        for digest in unique_documents:
+            document_key = {
+                "document_hash": digest,
+                "chunker": "recursive",
+                "chunk_size": size,
+                "chunk_overlap": overlap,
+                "splitter_metric_version": 1,
+            }
+            cached_count = content_cache.load_analysis_artifact(
+                "study_recursive_document_chunk_count", document_key
+            )
+            if isinstance(cached_count, int) and cached_count >= 0:
+                document_counts[digest] = cached_count
+            else:
+                missing.append(digest)
+
+        if missing:
+            from llama_index.core.schema import Document
+            from ragbench.chunking import crea_splitter
+
+            splitter = crea_splitter(
+                "recursive", chunk_size=size, chunk_overlap=overlap
+            )
+            for digest in missing:
+                nodes = splitter.get_nodes_from_documents([
+                    Document(text=unique_documents[digest])
+                ])
+                count = len(nodes)
+                document_counts[digest] = count
+                content_cache.save_analysis_artifact(
+                    "study_recursive_document_chunk_count",
+                    {
+                        "document_hash": digest,
+                        "chunker": "recursive",
+                        "chunk_size": size,
+                        "chunk_overlap": overlap,
+                        "splitter_metric_version": 1,
+                    },
+                    count,
+                )
+
+        chunk_counts[str(size)] = {
+            task_id: sum(document_counts[digest] for digest in hashes)
+            for task_id, hashes in task_documents.items()
+        }
+        per_size_stats[str(size)] = {
+            "unique_source_documents": len(unique_documents),
+            "document_cache_hits": len(unique_documents) - len(missing),
+            "document_cache_misses": len(missing),
+        }
+
+    stats: dict[str, Any] = {
+        "cohort_cache_hit": False,
+        "unique_source_documents": len(unique_documents),
+        "by_chunk_size": per_size_stats,
+        "documents_chunked_this_call": sum(
+            item["document_cache_misses"] for item in per_size_stats.values()
+        ),
+    }
+    content_cache.save_analysis_artifact(
+        "study_recursive_chunk_counts",
+        cache_key,
+        {"chunk_counts": chunk_counts, "cache_stats": stats},
+    )
+    return chunk_counts, stats
 
 
 def conta_token_stimati(testo: str, estimator: str = "approx") -> int:

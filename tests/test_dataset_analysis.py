@@ -286,3 +286,117 @@ def test_tiktoken_text_metric_cache_is_shared_by_dataset_analysis_calls(
 
     assert first == second == 15
     assert calls == ["Repeated sentence for the report."]
+
+
+
+def test_recursive_chunk_count_cache_deduplicates_documents_and_reuses_cohort(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    samples = [
+        SimpleNamespace(task_id="task-1", documents=["Shared contract.", "Unique clause A."]),
+        SimpleNamespace(task_id="task-2", documents=["Shared contract.", "Unique clause B."]),
+    ]
+    calls = []
+
+    class FakeNode:
+        pass
+
+    class FakeSplitter:
+        def __init__(self, size, overlap):
+            self.size = size
+            self.overlap = overlap
+
+        def get_nodes_from_documents(self, documents):
+            text = documents[0].text
+            calls.append((text, self.size, self.overlap))
+            if not text.strip():
+                return []
+            stride = max(1, self.size - self.overlap)
+            n_chunks = 1 if len(text) <= self.size else 1 + (
+                (len(text) - self.size + stride - 1) // stride
+            )
+            return [FakeNode() for _ in range(n_chunks)]
+
+    monkeypatch.setattr(
+        "ragbench.chunking.crea_splitter",
+        lambda strategy, chunk_size, chunk_overlap: FakeSplitter(
+            chunk_size, chunk_overlap
+        ),
+    )
+    first, first_stats = dataset_analysis.cached_recursive_chunk_counts(
+        samples, [8], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert len(calls) == 3  # three unique source documents, not four task occurrences
+    assert first_stats["cohort_cache_hit"] is False
+    assert first_stats["by_chunk_size"]["8"]["document_cache_misses"] == 3
+    assert set(first["8"]) == {"task-1", "task-2"}
+
+    def fail_splitter(*_args, **_kwargs):
+        raise AssertionError("an exact cached cohort must not create a splitter")
+
+    monkeypatch.setattr("ragbench.chunking.crea_splitter", fail_splitter)
+    second, second_stats = dataset_analysis.cached_recursive_chunk_counts(
+        samples, [8], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert second == first
+    assert second_stats["cohort_cache_hit"] is True
+    assert second_stats["documents_chunked_this_call"] == 0
+
+
+def test_recursive_chunk_count_reuses_document_cache_for_a_changed_cohort(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    calls = []
+
+    class FakeSplitter:
+        def get_nodes_from_documents(self, documents):
+            calls.append(documents[0].text)
+            return [object()]
+
+    monkeypatch.setattr(
+        "ragbench.chunking.crea_splitter",
+        lambda *_args, **_kwargs: FakeSplitter(),
+    )
+    first_samples = [
+        SimpleNamespace(task_id="task-1", documents=["Shared source."])
+    ]
+    dataset_analysis.cached_recursive_chunk_counts(
+        first_samples, [64], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert calls == ["Shared source."]
+
+    # Cohort identity changes, but source-document chunk counts remain reusable.
+    second_samples = [
+        SimpleNamespace(task_id="task-1", documents=["Shared source."]),
+        SimpleNamespace(task_id="task-2", documents=["Shared source."]),
+    ]
+
+    def fail_splitter(*_args, **_kwargs):
+        raise AssertionError("shared source document should come from document cache")
+
+    monkeypatch.setattr("ragbench.chunking.crea_splitter", fail_splitter)
+    counts, stats = dataset_analysis.cached_recursive_chunk_counts(
+        second_samples, [64], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert counts["64"] == {"task-1": 1, "task-2": 1}
+    assert stats["cohort_cache_hit"] is False
+    assert stats["by_chunk_size"]["64"]["document_cache_hits"] == 1
+    assert stats["documents_chunked_this_call"] == 0
