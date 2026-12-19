@@ -696,3 +696,48 @@ def test_configuration_plan_persists_exact_runnable_ids_and_rejects_stale_ids():
             ["chunking"],
             {"chunking": ["stale-configuration-id"]},
         )
+
+
+
+def test_explicit_query_processing_selection_rejects_partial_transform_failure(tmp_path):
+    import pytest
+
+    store = ExperimentStore(tmp_path, "explicit-query-processing-failure")
+    store.write_parquet(
+        "query_processing",
+        "metrics",
+        [
+            {
+                "configuration_id": "rewriting-1",
+                "example_id": "task-1",
+                "status": "completed",
+                "metrics": {
+                    "query_processing": {
+                        "transform_attempted": 1.0,
+                        "transform_success": 1.0,
+                        "transform_status": "succeeded",
+                    }
+                },
+            },
+            {
+                "configuration_id": "rewriting-1",
+                "example_id": "task-2",
+                "status": "failed",
+                "metrics": {
+                    "query_processing": {
+                        "transform_attempted": 1.0,
+                        "transform_success": 0.0,
+                        "transform_status": "failed",
+                        "transform_error": "LLM returned no answer text",
+                    }
+                },
+            },
+        ],
+    )
+
+    with pytest.raises(ValueError, match="1/2 trasformazioni fallite"):
+        _select_explicit_single_configuration(
+            store,
+            "query_processing",
+            {"query_processing": ["rewriting-1"]},
+        )
