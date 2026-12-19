@@ -141,8 +141,24 @@ def summarize_dataset_samples(
         sentence_count += n_sentences
         corpus_words += n_words
         question_count += bool(question.strip())
-        relevant_tasks += bool(getattr(sample, "relevant_sentence_ids", None))
-        utilized_tasks += bool(getattr(sample, "utilized_sentence_ids", None))
+        if variants:
+            task_relevant_ids = [
+                str(key)
+                for variant in variants
+                for key in (variant.get("all_relevant_sentence_keys") or variant.get("relevant_sentence_ids") or [])
+                if key not in (None, "")
+            ]
+            task_utilized_ids = [
+                str(key)
+                for variant in variants
+                for key in (variant.get("utilized_sentence_ids") or [])
+                if key not in (None, "")
+            ]
+        else:
+            task_relevant_ids = list(getattr(sample, "relevant_sentence_ids", None) or [])
+            task_utilized_ids = list(getattr(sample, "utilized_sentence_ids", None) or [])
+        relevant_tasks += bool(task_relevant_ids)
+        utilized_tasks += bool(task_utilized_ids)
         verified_answers += bool(getattr(sample, "verified_reference_answer", None))
         tasks_with_documents += bool(n_documents)
         gold_variant_count += len(variants)
@@ -170,8 +186,8 @@ def summarize_dataset_samples(
             "task_id": task_id, "question": question, "documents": n_documents,
             "sentences": n_sentences, "document_words": n_words,
             "question_words": len(question.split()),
-            "relevant_annotations": len(getattr(sample, "relevant_sentence_ids", None) or []),
-            "utilized_annotations": len(getattr(sample, "utilized_sentence_ids", None) or []),
+            "relevant_annotations": len(task_relevant_ids),
+            "utilized_annotations": len(task_utilized_ids),
             "gold_variants": len(variants),
             "annotators": ", ".join(sorted(set(variant_names))),
             "generators": ", ".join(sorted({
