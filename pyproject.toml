@@ -28,6 +28,7 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=5.0.0",
+    "plotly>=5.20.0",
 ]
 gpu-nvidia = ["pynvml>=11.5.0"]
 rerank-flashrank = ["llama-index-postprocessor-flashrank-rerank>=0.2.1"]

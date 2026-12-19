@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from frontend import server as frontend_server
 from frontend.server import REPO_ROOT, create_app
 
 RESULTS_DIR = REPO_ROOT / "results" / "experiments"
@@ -383,3 +384,24 @@ def test_dataset_analysis_rejects_unknown_split_role(client: TestClient) -> None
     response = client.get("/api/dataset-analysis", params={"role": "unknown"})
     assert response.status_code == 400
     assert "Split role non valido" in response.json()["detail"]
+
+
+def test_dataset_analysis_returns_a_capped_task_preview(client: TestClient, monkeypatch) -> None:
+    def fake_profile(subset, split, sample_limit, seed, dataset_id, revision):
+        return {
+            "dataset": subset,
+            "split": split,
+            "dataset_id": dataset_id,
+            "revision": revision,
+            "summary": {"tasks": 205, "unique_tasks": 205},
+            "distributions": {"document_words": [], "documents_per_task": [], "sentences_per_task": []},
+            "tasks": [{"task_id": str(index)} for index in range(205)],
+        }
+
+    monkeypatch.setattr(frontend_server, "_cached_dataset_profile", fake_profile)
+    response = client.get("/api/dataset-analysis", params={"subset": "techqa", "role": "comparison", "samples": 0})
+    assert response.status_code == 200
+    profile = response.json()["profile"]
+    assert profile["tasks_total"] == 205
+    assert profile["tasks_truncated"] is True
+    assert len(profile["tasks"]) == 200

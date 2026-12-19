@@ -829,8 +829,8 @@ def create_app(
                 p_rows = by_phase_rows.get(phase, [])
                 if not p_rows and not (root / experiment_id / phase).exists():
                     continue
-                panel = ds.validation_panel(root, experiment_id, phase=phase) if (root / experiment_id / phase).exists() else []
-                best = panel[0] if panel else None
+                # Results ranking is rendered separately; live progress reads persisted metadata only.
+                best = None
                 done = sum(1 for r in p_rows if r.get("status") == "completed")
                 failed_cnt = sum(1 for r in p_rows if r.get("status") == "failed")
                 running_cnt = sum(1 for r in p_rows if r.get("status") == "running")
