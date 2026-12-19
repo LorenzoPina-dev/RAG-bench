@@ -47,6 +47,9 @@ def test_response_lines_supports_bullets_numbering_labels_and_json():
         "first query",
         "second query",
     ]
+    assert response_lines(
+        "Sub-questions:\n1. First sub-question\n2. Second sub-question"
+    ) == ["First sub-question", "Second sub-question"]
 
 
 def test_response_lines_never_uses_thinking_as_query_text():
