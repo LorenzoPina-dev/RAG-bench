@@ -7,7 +7,7 @@ from typing import Any
 from llama_index.core import QueryBundle
 from llama_index.core.indices.query.query_transform.base import BaseQueryTransform
 
-from .base import PromptMixinCompat, response_lines
+from .base import PromptMixinCompat, require_response_items
 from .query_validation import validate_query
 
 REWRITE_PROMPT = (
@@ -30,14 +30,17 @@ class LLMQueryRewrite(PromptMixinCompat, BaseQueryTransform):
     def _run(self, query_bundle: QueryBundle, metadata: dict) -> QueryBundle:
         query = validate_query(query_bundle.query_str)
         prompt = self._prompt.format(query_str=query, num_rewrites=self.num_rewrites)
-        rewrites = response_lines(self._llm.complete(prompt).text)
-        if not rewrites:
-            raise ValueError("LLM returned no query rewrites.")
-        self.last_subquestions = rewrites[: self.num_rewrites]
+        response = self._llm.complete(prompt)
+        rewrites = require_response_items(
+            response,
+            expected_count=self.num_rewrites,
+            output_name="query rewrite(s)",
+        )
+        self.last_subquestions = rewrites
         if self.num_rewrites > 1:
             return QueryBundle(
                 query_str=query,
-                custom_embedding_strs=self.last_subquestions,
+                custom_embedding_strs=rewrites,
             )
-        rewritten = self.last_subquestions[0]
+        rewritten = rewrites[0]
         return QueryBundle(query_str=rewritten, custom_embedding_strs=[rewritten])
