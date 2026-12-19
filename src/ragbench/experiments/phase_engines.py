@@ -66,14 +66,28 @@ def _dataset_input_id(
     return "sha256:" + stable_hash(fingerprint, 64)
 
 
-_QUERY_PROCESSING_IMPLEMENTATION_VERSION = "ragbench-query-transform-v2"
+_QUERY_PROCESSING_IMPLEMENTATION_VERSION = "ragbench-query-transform-v3"
+
+
+def _query_processing_runtime_identity(llm_model: str) -> dict[str, Any]:
+    """Serializable identity for the generation runtime used by query transforms."""
+    from ragbench import config as runtime_config
+
+    return {
+        "model": str(llm_model),
+        "base_url": str(runtime_config.LLM_BASE_URL),
+        "temperature": float(runtime_config.LLM_TEMPERATURE),
+        "context_window": int(runtime_config.LLM_CONTEXT_WINDOW),
+        "thinking": bool(runtime_config.LLM_THINKING),
+        "request_timeout_s": float(runtime_config.LLM_TIMEOUT),
+    }
 
 
 def _query_processing_input_id(
     samples: Sequence[Any],
     benchmark_config: Any,
 ) -> str:
-    """Versioned query-processing input identity shared with downstream consumers."""
+    """Versioned query-processing identity shared with downstream consumers."""
     source_input_id = _dataset_input_id(
         samples,
         dataset_id=benchmark_config.settings.dataset_id,
@@ -84,6 +98,9 @@ def _query_processing_input_id(
     return "sha256:" + stable_hash({
         "source_input_id": source_input_id,
         "implementation": _QUERY_PROCESSING_IMPLEMENTATION_VERSION,
+        "llm_runtime": _query_processing_runtime_identity(
+            benchmark_config.settings.llm
+        ),
     }, 64)
 
 
@@ -2430,6 +2447,9 @@ def run_query_processing_phase(
             "tasks": len(samples),
             "configurations": len(rows),
             "implementation": implementation_version,
+            "llm_runtime": _query_processing_runtime_identity(
+                benchmark_config.settings.llm
+            ),
             "metrics_scope": (
                 "query_transformation_only_no_retrieval_reranking_or_generation"
             ),
