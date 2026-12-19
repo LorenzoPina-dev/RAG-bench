@@ -150,8 +150,8 @@
     root.innerHTML = `
       ${dom.pageHeading({
         eyebrow: '03 / ANALISI COMPARATIVA',
-        title: 'Validation Lab',
-        description: 'Valuta i candidati sullo split Validation e isola i migliori per famiglia.',
+        title: 'Risultati',
+        description: 'Confronta le configurazioni e analizza qualità, stabilità e latenza sullo split Validation.',
         actions: `<button type="button" class="btn btn-primary" id="validation-go-test">Vai ai risultati Test ${dom.icon('arrowRight', 'btn-icon')}</button>`,
       })}
 

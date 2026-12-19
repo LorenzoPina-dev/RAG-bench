@@ -10,8 +10,6 @@
     retrieval: 'Retrieval',
     reranking: 'Reranking',
     prompting: 'Generation',
-    context: 'Context',
-    evaluation: 'Evaluation',
     dataset: 'Dataset',
   };
 
@@ -182,8 +180,8 @@
     root.innerHTML = `
       ${dom.pageHeading({
         eyebrow: '07 / OPERAZIONI',
-        title: 'Runs',
-        description: 'Controlla la coda, i progressi e le risorse per fase.',
+        title: 'Avanzamento',
+        description: 'Monitora le configurazioni in esecuzione, gli errori e i risultati parziali.',
         actions: `<button type="button" class="btn btn-primary" id="runs-new-experiment">${dom.icon('plus', 'btn-icon')} Nuovo esperimento</button>`,
       })}
       <div class="toolbar-chips">

@@ -377,3 +377,9 @@ def test_run_endpoint_adds_embeddings_only_for_selected_vector_retrievers(
     assert captured[0]["phases"] == expected_phases
     with dashboard_studio._LOCK:
         dashboard_studio._ACTIVE.pop(response.json()["experiment_id"], None)
+
+
+def test_dataset_analysis_rejects_unknown_split_role(client: TestClient) -> None:
+    response = client.get("/api/dataset-analysis", params={"role": "unknown"})
+    assert response.status_code == 400
+    assert "Split role non valido" in response.json()["detail"]

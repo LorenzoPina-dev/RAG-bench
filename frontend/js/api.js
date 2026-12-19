@@ -52,6 +52,8 @@
     getContext: () => request('/api/context'),
     getOverview: (experiment) => request('/api/overview' + query({ experiment })),
     getStudio: () => request('/api/studio'),
+    getDatasetAnalysis: (subset, role, samples) =>
+      request('/api/dataset-analysis' + query({ subset, role, samples })),
     getValidation: (experiment, metric) => request('/api/validation' + query({ experiment, metric })),
     getTestResults: () => request('/api/test-results'),
     getLineage: (experiment) => request('/api/lineage' + query({ experiment })),

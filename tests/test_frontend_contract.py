@@ -37,6 +37,10 @@ def test_every_spa_api_and_app_call_has_a_matching_export() -> None:
 
 def test_studio_run_flow_uses_the_current_shell_contract() -> None:
     studio = (FRONTEND_JS / "pages" / "studio.js").read_text(encoding="utf-8")
+    dataset = (FRONTEND_JS / "pages" / "dataset.js").read_text(encoding="utf-8")
+    api_source = (FRONTEND_JS / "api.js").read_text(encoding="utf-8")
+    assert "getDatasetAnalysis" in api_source
+    assert "RB.api.getDatasetAnalysis(" in dataset
     assert "RB.api.startRun(" in studio
     assert "RB.app.setExperiment(" in studio
     assert "RB.app.reload()" in studio

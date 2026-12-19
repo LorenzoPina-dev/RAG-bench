@@ -468,32 +468,24 @@ end-to-end con chunking reale, valutazione e report su dataset sintetico.
   stessa versione.
 
 
-## Experiment Studio and validation/test protocol
+## Frontend workspace
 
-The interactive dashboard is available with the optional dashboard extra:
+La UI principale è un workspace FastAPI + JavaScript, senza dashboard Dash
+parallele:
 
-```bash
-uv sync --extra dashboard
-uv run ragbench experiment-studio --results-dir results/experiments --config-dir configs --port 8050
+```powershell
+uv sync --extra frontend
+uv run python frontend/server.py --results-dir results/experiments --config-dir configs --port 8070
 ```
 
-Open `http://127.0.0.1:8050`. The workspace includes Overview, Experiment
-Studio, Validation Lab, Test Results, Pipeline Explorer, DAG / Lineage, Runs,
-Artifacts and Settings. The visual system follows the Figma `bench` workspace;
-metrics, run state and artifact details are read from persisted manifests and
-Parquet outputs.
+Aprire http://127.0.0.1:8070. Il workspace raccoglie analisi Dataset, selezione
+delle configurazioni sperimentali, avanzamento live e risultati. I dettagli
+tecnici (lineage, explorer e artefatti) restano accessibili dalle viste interne.
 
-For the scientific protocol, including the fixed chunker × Dense/BM25/Hybrid
-validation panel, immutable validation snapshots and confirmation/test lock,
-see [docs/experimental_protocol.md](docs/experimental_protocol.md) and
-[docs/multiphase_dashboard.md](docs/multiphase_dashboard.md).
+Per il protocollo scientifico, incluso il pannello fixed chunker × Dense/BM25/Hybrid,
+gli snapshot Validation immutabili e il blocco di conferma/Test, consultare
+[docs/experimental_protocol.md](docs/experimental_protocol.md).
 
-**Current scope boundary:** the fixed panel is Top-10 / candidate-20 and uses
-Recall@K or nDCG@K. It is not yet a fixed context-token-budget or evidence-span
-benchmark. Context Assembly and End-to-End Evaluation are not yet first-class
-executable phases. The dashboard currently reports 95% query-bootstrap CIs for
-the fixed retrieval panel and independent validation/test delta CIs; paired
-candidate-vs-candidate intervals within validation remain to be exposed.
 
 ## Audit e studio RAG-Bench
 

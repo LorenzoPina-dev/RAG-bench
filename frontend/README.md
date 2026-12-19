@@ -1,59 +1,56 @@
-# RAGBench Frontend standalone
+# RAGBench Frontend
 
-Workspace web per RAGBench, servito da un backend FastAPI locale (`frontend/server.py`) con SPA vanilla JS in `frontend/`.
+Workspace web locale basato su una SPA vanilla JavaScript e un backend FastAPI.
+Non richiede Dash né una seconda dashboard.
 
 ## Avvio
 
 ```powershell
-uv sync --extra dev --extra frontend --extra dashboard
-uv run python frontend/server.py --results-dir results/experiments --config-dir configs --port 8070
+uv sync --extra frontend
+uv run python frontend/server.py --results-dir results/experiments --config-dir configs --host 127.0.0.1 --port 8070
 ```
 
-Aprire <http://127.0.0.1:8070>. Il server è locale, senza autenticazione.
+Aprire http://127.0.0.1:8070.
 
-Opzioni: `--host` (default `127.0.0.1`), `--port` (default `8070`), `--results-dir`, `--config-dir`.
+## Flusso di lavoro
 
-## Struttura
+- **Dataset**: profilo descrittivo di TechQA/CuAD, split, campionamento, documenti,
+  frasi, annotazioni gold e varianti degli annotatori.
+- **Esperimenti**: scelta delle configurazioni da confrontare, parametri, subset
+  e split di validazione; l'Embedding viene aggiunto automaticamente quando
+  serve a Dense/Hybrid.
+- **Avanzamento**: stato dei nodi/configurazioni, progressi, errori e log live
+  con polling ogni due secondi.
+- **Risultati**: ranking delle configurazioni, heatmap e analisi di qualità /
+  latenza su dati persistiti. Il test di conferma resta distinto dalla selezione
+  su Validation.
 
-- `frontend/index.html` — entry SPA, carica CSS, Plotly locale e script classici.
-- `frontend/css/bench-theme.css` — token e componenti base condivisi con la dashboard Dash.
-- `frontend/css/app.css` — layout e componenti del workspace standalone (incluso editor parametri e indicatori live).
-- `frontend/vendor/plotly.min.js` — Plotly 2.35.2 vendorizzato (nessuna CDN).
-- `frontend/js/dom.js` — helper DOM, formattazione italiana, icone, toast, routing hash.
-- `frontend/js/api.js` — client JSON verso `/api/*` con timeout a 15 s (`AbortController`).
-- `frontend/js/charts.js` — grafici Plotly (Pareto, trend per query, coordinate parallele, boxplot).
-- `frontend/js/app.js` — shell (sidebar minimalizzata in **Workspace** e **Operazioni**, topbar, switcher esperimento), router hash.
-- `frontend/js/pages/*.js`:
-  - `overview.js` → `#/overview`
-  - `studio.js` → `#/studio` (**Studio & Parametri**: selezione `techqa`/`cuad`, split, campioni, modalità `26 Configurazioni Isolate` / `Baseline Unica`, tab per fase con modifica inline dei parametri dei singoli metodi)
-  - `runs.js` → `#/runs` e `#/runs/detail` (**Runs Live**: polling automatico ogni 2 s durante i run attivi, tabella **Stato e Metriche per Fase** in tempo reale, coda run, log e risorse)
-  - `validation.js` → `#/validation` (ranking, heatmap, Pareto, trend, coordinate parallele, boxplot)
-  - `test-results.js` → `#/test-results`
-  - `explorer.js` → `#/explorer`
-  - `artifacts.js` → `#/artifacts` (ricerca, catalogo, anteprima, download)
-  - `settings.js` → `#/settings`
-  - `lineage.js` → `#/lineage` e `comparison.js` → `#/comparison` (raggiungibili via link diretto)
-- `frontend/server.py` — API FastAPI + mount statico su `/`.
+## Struttura essenziale
 
-## API
+- `frontend/server.py`: API FastAPI e servizio dei file statici.
+- `frontend/index.html`: entry point della SPA.
+- `frontend/js/app.js`: navigazione e shell.
+- `frontend/js/api.js`: client HTTP.
+- `frontend/js/pages/`: Dataset, Studio, Avanzamento e Risultati; le pagine
+  tecniche aggiuntive sono raggiungibili dai collegamenti interni.
+- `src/ragbench/experiments/runtime.py`: esecuzione, progress snapshot,
+  lineage, artefatti e aggregazioni di confronto condivise con il frontend.
+- `src/ragbench/datasets/profile.py`: statistiche descrittive del dataset.
+- `frontend/vendor/plotly.min.js`: libreria locale dei grafici.
 
-Tutte le risposte sono JSON; l'esperimento selezionato viene passato con `?experiment=<experiment_id>` (default: quello più recente in `results/experiments`).
+## API principali
 
-| Metodo | Endpoint | Contenuto |
+| Metodo | Endpoint | Scopo |
 | --- | --- | --- |
-| GET | `/api/context` | progetto, versione, lista esperimenti (lettura rapida da `metadata.json`), dataset |
-| GET | `/api/overview` | banner, KPI, stato fasi, attività recente, diagnostica errori |
-| GET | `/api/studio` | fasi, configurazioni candidate per fase, metriche per fase |
-| GET | `/api/validation` | righe di validazione retrieval, punteggi per panel, snapshot |
-| GET | `/api/test-results` | run e confronti Validation→Test (vuoti se non persistiti) |
-| GET | `/api/lineage` | nodi DAG, dipendenze, artefatti di input/output |
-| GET | `/api/explorer` | nodi con metriche, task Parquet del nodo selezionato |
-| GET | `/api/runs` | `active`, `phase_metrics` live per fase, riepilogo run, righe di progresso, log, risorse |
-| GET | `/api/artifacts` | catalogo artefatti deduplicato per `artifact_id`, filtro `q` |
-| GET | `/api/artifact` | metadati, anteprima e download del singolo file |
-| GET | `/api/settings` | split, gold attesi, preflight configurazioni, modelli, registro metriche |
-| POST | `/api/run` | avvia un esperimento reale in background; supporta `custom_configs` per generare una config isolata per il run senza alterare `configs/` |
+| GET | `/api/context` | Contesto e run persistite |
+| GET | `/api/dataset-analysis` | Profilo del subset / split |
+| GET | `/api/studio` | Configurazioni candidate e impostazioni |
+| POST | `/api/run` | Avvio benchmark selezionato |
+| GET | `/api/runs` | Stato e progresso live |
+| GET | `/api/validation` | Metriche di validazione |
+| GET | `/api/test-results` | Confronto Validation → Test |
+| GET | `/api/artifacts`, `/api/artifact` | Catalogo e anteprime artefatti |
 
-## Dati reali e stati vuoti
-
-L'interfaccia non inietta valori dimostrativi: ogni valore deriva dallo snapshot selezionato in `results/experiments`. Quando la directory è vuota o una fase non è ancora completata, le viste mostrano stati vuoti espliciti.
+I risultati vengono letti dagli store immutabili in `results/experiments`.
+La pagina Dataset esegue profilazione descrittiva e non usa il Test per
+selezionare le configurazioni.

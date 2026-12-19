@@ -4,19 +4,18 @@
   const { dom } = RB;
 
   const NAV_WORKSPACE = [
-    ['overview', 'Overview', 'overview'],
-    ['studio', 'Studio & Parametri', 'studio'],
-    ['runs', 'Runs Live', 'runs'],
-    ['validation', 'Confronto & Test', 'validation'],
-  ];
-  const NAV_OPERATIONS = [
-    ['test-results', 'Test Results', 'test'],
-    ['explorer', 'Pipeline Explorer', 'explorer'],
-    ['artifacts', 'Artifacts', 'artifacts'],
-    ['settings', 'Settings', 'settings'],
+    ['dataset', 'Dataset', 'overview'],
+    ['studio', 'Esperimenti', 'studio'],
+    ['runs', 'Avanzamento', 'runs'],
+    ['validation', 'Risultati', 'overview'],
   ];
   const ROUTE_LABELS = {
-    ...Object.fromEntries([...NAV_WORKSPACE, ...NAV_OPERATIONS]),
+    ...Object.fromEntries(NAV_WORKSPACE.map(([route, label]) => [route, label])),
+    overview: 'Overview',
+    'test-results': 'Test Results',
+    explorer: 'Pipeline Explorer',
+    artifacts: 'Artifacts',
+    settings: 'Settings',
     lineage: 'DAG / Lineage',
     comparison: 'Analisi comparativa',
   };
@@ -116,10 +115,7 @@
           <nav class="nav-stack" aria-label="Workspace">
             ${NAV_WORKSPACE.map(([route, label, iconName]) => navItem(route, label, iconName)).join('')}
           </nav>
-          <div class="bench-nav-label bench-nav-label-secondary">OPERAZIONI</div>
-          <nav class="nav-stack" aria-label="Operazioni">
-            ${NAV_OPERATIONS.map(([route, label, iconName]) => navItem(route, label, iconName)).join('')}
-          </nav>
+
           <div class="bench-environment">
             <div class="bench-sidebar-divider"></div>
             <div class="bench-environment-label">${dom.icon('chip', 'env-icon')} AMBIENTE LOCALE</div>
@@ -272,7 +268,7 @@
     const { path, sub, params } = dom.parseHash();
     const known = ROUTE_LABELS[path] ? path : 'overview';
     if (known !== path) {
-      window.location.hash = '#/overview';
+      window.location.hash = '#/dataset';
       return;
     }
     updateActiveNav();
@@ -353,6 +349,7 @@
   }
 
   async function boot() {
+    if (!window.location.hash || window.location.hash === '#') window.location.hash = '#/dataset';
     window.addEventListener('hashchange', renderRoute);
     await loadContext();
     await renderRoute();

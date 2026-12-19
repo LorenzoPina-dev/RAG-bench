@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+from functools import lru_cache
 import threading
 import time
 from dataclasses import asdict, is_dataclass
@@ -35,9 +36,7 @@ PHASE_CARDS: tuple[tuple[str, str], ...] = (
     ("query_processing", "Query Processing"),
     ("retrieval", "Retrieval"),
     ("reranking", "Reranking"),
-    ("context", "Context"),
     ("prompting", "Generation"),
-    ("evaluation", "Evaluation"),
 )
 
 PHASE_LABELS = {
@@ -47,8 +46,6 @@ PHASE_LABELS = {
     "retrieval": "Retrieval",
     "reranking": "Reranking",
     "prompting": "Generation",
-    "context": "Context",
-    "evaluation": "Evaluation",
     "dataset": "Dataset",
 }
 
@@ -168,7 +165,7 @@ def _experiment_summary(
     stores = 0
     percent = 100.0 if metadata.get("status") == "completed" else 0.0
     if include_progress:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
 
         snapshot = ds.progress_snapshot(root, experiment_id)
         rows = snapshot.get("rows") or []
@@ -226,6 +223,17 @@ def _phase_status(nodes: list[Mapping[str, Any]]) -> str:
     if all(status == "skipped" for status in statuses):
         return "skipped"
     return "pending"
+
+
+@lru_cache(maxsize=24)
+def _cached_dataset_profile(subset: str, split: str, sample_limit: int, seed: int,
+                            dataset_id: str, revision: str) -> dict[str, Any]:
+    """Cache descriptive dataset profiles by immutable dataset and sampling settings."""
+    from ragbench.datasets.profile import load_dataset_profile
+    return load_dataset_profile(
+        subset, split, sample_limit=sample_limit, seed=seed,
+        dataset_id=dataset_id, revision=revision,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -310,10 +318,52 @@ def create_app(
             },
         })
 
+    # -------------------------- dataset analysis -------------------------
+    @app.get("/api/dataset-analysis")
+    def api_dataset_analysis(
+        subset: str | None = Query(default=None),
+        role: str = Query(default="comparison"),
+        samples: int = Query(default=200, ge=0, le=50000),
+    ) -> dict[str, Any]:
+        subsets = tuple(getattr(settings, "subsets", ()) or ())
+        selected_subset = subset or (subsets[0] if subsets else "")
+        if selected_subset not in subsets:
+            raise HTTPException(status_code=400, detail=f"Dataset non supportato: {selected_subset or '(vuoto)'}.")
+        split_roles = dict(getattr(settings, "split_roles", {}) or {})
+        if role not in split_roles:
+            raise HTTPException(status_code=400, detail=f"Split role non valido: {role}")
+        split = str(split_roles[role])
+        seed = int(getattr(settings, "seed", 42))
+        try:
+            profile = _cached_dataset_profile(
+                selected_subset, split, samples, seed,
+                str(getattr(settings, "dataset_id", "")),
+                str(getattr(settings, "revision", "")),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Analisi dataset non riuscita: {type(exc).__name__}: {exc}",
+            ) from exc
+        profile_view = dict(profile)
+        task_rows = list(profile_view.get("tasks") or [])
+        profile_view["tasks_total"] = len(task_rows)
+        profile_view["tasks_truncated"] = len(task_rows) > 200
+        profile_view["tasks"] = task_rows[:200]
+        return _jsonable({
+            "profile": profile_view, "subset": selected_subset, "role": role,
+            "split": split, "sample_limit": samples, "seed": seed,
+            "split_options": [
+                {"value": key, "label": SPLIT_ROLE_LABELS.get(str(key), str(key)), "split": str(value)}
+                for key, value in split_roles.items()
+            ],
+            "subsets": list(subsets),
+        })
+
     # ------------------------------ overview -----------------------------
     @app.get("/api/overview")
     def api_overview(experiment: str | None = Query(default=None)) -> dict[str, Any]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
         from ragbench.experiments.dashboard_analytics import build_live_analytics
 
         experiment_id = require_experiment(experiment)
@@ -330,8 +380,6 @@ def create_app(
         for index, (phase, label) in enumerate(PHASE_CARDS, start=1):
             if phase == "dataset":
                 status = "completed" if nodes else "pending"
-            elif phase in {"context", "evaluation"}:
-                status = "pending"
             else:
                 status = _phase_status(by_phase.get(phase, []))
             cards.append({
@@ -399,7 +447,7 @@ def create_app(
             {
                 "label": "Fasi eseguibili",
                 "value": sum(1 for card in cards if card["status"] == "completed"),
-                "foot": "su 9 fasi del flusso",
+                "foot": "Fasi operative del flusso",
                 "tone": "neutral",
             },
             {
@@ -493,7 +541,7 @@ def create_app(
     # ------------------------------- studio ------------------------------
     @app.get("/api/studio")
     def api_studio() -> dict[str, Any]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
 
         phases = list(PHASES)
         rows_by_phase = {
@@ -534,7 +582,7 @@ def create_app(
         experiment: str | None = Query(default=None),
         metric: str = Query(default="recall"),
     ) -> dict[str, Any]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
 
         experiment_id = require_experiment(experiment)
         rows = _dedupe_retrieval_rows(ds.retrieval_interaction_rows(root, experiment_id))
@@ -575,7 +623,7 @@ def create_app(
     # ----------------------------- test results --------------------------
     @app.get("/api/test-results")
     def api_test_results() -> dict[str, Any]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
 
         runs = ds.confirmation_run_rows(root)
         comparisons = ds.validation_confirmation_comparison_rows(root)
@@ -590,7 +638,7 @@ def create_app(
     # ---------------------------- lineage / dag --------------------------
     @app.get("/api/lineage")
     def api_lineage(experiment: str | None = Query(default=None)) -> dict[str, Any]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
 
         experiment_id = require_experiment(experiment)
         snapshot = ds.progress_snapshot(root, experiment_id)
@@ -631,7 +679,7 @@ def create_app(
         experiment: str | None = Query(default=None),
         node_id: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
 
         experiment_id = require_experiment(experiment)
         snapshot = ds.progress_snapshot(root, experiment_id)
@@ -710,7 +758,7 @@ def create_app(
     # -------------------------------- runs -------------------------------
     @app.get("/api/runs")
     def api_runs(experiment: str | None = Query(default=None)) -> dict[str, Any]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
 
         summaries = []
         for path in _experiment_dirs(root):
@@ -823,7 +871,7 @@ def create_app(
         experiment: str | None = Query(default=None),
         q: str = Query(default=""),
     ) -> dict[str, Any]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
 
         experiment_id = require_experiment(experiment)
         rows = ds.artifact_catalog_rows(root, experiment_id)
@@ -855,7 +903,7 @@ def create_app(
         })
 
     def _find_artifact(experiment_id: str, artifact_id: str) -> tuple[Path, dict[str, Any]]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
 
         for store_path, metadata in ds._stores(root, experiment_id):
             for stage_key, stage in (metadata.get("stages") or {}).items():
@@ -983,7 +1031,7 @@ def create_app(
     # -------------------------------- run --------------------------------
     @app.post("/api/run")
     def api_run(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
-        from ragbench.experiments import dashboard_studio as ds
+        from ragbench.experiments import runtime as ds
         from ragbench.experiments.upstream_selection import DEFAULT_CHUNKING_WEIGHTS, SelectionPolicy
         from ragbench.storage.manager import ExperimentStore
 

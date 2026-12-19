@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from ragbench.experiments.dashboard_studio import (
+from ragbench.experiments.runtime import (
     chunking_panel_family_winners,
     chunking_panel_pairwise_comparisons,
     chunking_panel_scores,

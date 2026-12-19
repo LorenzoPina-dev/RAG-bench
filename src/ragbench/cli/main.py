@@ -10,7 +10,7 @@ from .analyze import cmd_chunking_study, cmd_study
 from .evaluate import cmd_audit, cmd_datasets
 from .report import cmd_compare, cmd_final_report, cmd_list_runs, cmd_report
 from .run import cmd_run
-from .pipeline import cmd_dashboard, cmd_dashboard_pipeline, cmd_phase_report, cmd_run_pipeline
+from .pipeline import cmd_phase_report, cmd_run_pipeline
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -238,32 +238,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_study_pipe.add_argument("--dry-run", action="store_true")
     from .pipeline import cmd_study_pipeline
     p_study_pipe.set_defaults(func=cmd_study_pipeline)
-
-    p_dashboard = sub.add_parser(
-        "dashboard", help="Apre la dashboard interattiva di un esperimento staged."
-    )
-    p_dashboard.add_argument("--experiment-id", required=True)
-    p_dashboard.add_argument("--results-dir", default="results/experiments")
-    p_dashboard.add_argument("--port", type=int, default=8050)
-    p_dashboard.set_defaults(func=cmd_dashboard)
-
-    p_studio = sub.add_parser(
-        "experiment-studio",
-        help="Configura, avvia e monitora esperimenti staged in tempo reale.",
-    )
-    p_studio.add_argument("--results-dir", default="results/experiments")
-    p_studio.add_argument("--config-dir", default=None)
-    p_studio.add_argument("--port", type=int, default=8050)
-    from .pipeline import cmd_experiment_studio
-    p_studio.set_defaults(func=cmd_experiment_studio)
-
-    p_dash_pipe = sub.add_parser(
-        "dashboard-pipeline",
-        help="Ispeziona i log JSON della pipeline (chunking/embedding/retrieval/rerank/generation).",
-    )
-    p_dash_pipe.add_argument("--results-dir", default="results")
-    p_dash_pipe.add_argument("--port", type=int, default=8051)
-    p_dash_pipe.set_defaults(func=cmd_dashboard_pipeline)
 
     p_phase_report = sub.add_parser(
         "phase-report", help="Genera il report scientifico di una fase staged."

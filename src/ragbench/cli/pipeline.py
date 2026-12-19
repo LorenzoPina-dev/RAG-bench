@@ -1,4 +1,4 @@
-"""CLI commands for staged branching runs, dashboards and phase reports."""
+"""CLI commands for staged experiment runs, validation and reporting."""
 from __future__ import annotations
 
 import json
@@ -101,24 +101,6 @@ def cmd_run_validation_confirmation(args) -> int:
     return 0
 
 
-def cmd_dashboard(args) -> int:
-    from ragbench.experiments.dashboard_phases import create_app
-
-    app = create_app(args.results_dir, args.experiment_id)
-    print(f"Dashboard: http://127.0.0.1:{args.port}")
-    app.run(debug=False, port=args.port)
-    return 0
-
-
-def cmd_dashboard_pipeline(args) -> int:
-    from ragbench.experiments.dashboard_pipeline import create_app
-
-    app = create_app(args.results_dir)
-    print(f"Dashboard pipeline: http://127.0.0.1:{args.port}")
-    app.run(debug=False, port=args.port)
-    return 0
-
-
 def cmd_phase_report(args) -> int:
     from ragbench.reporting.experiment_report import generate_experiment_phase_report
 
@@ -131,15 +113,6 @@ def cmd_phase_report(args) -> int:
         seed=args.seed,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-    return 0
-
-
-def cmd_experiment_studio(args) -> int:
-    from ragbench.experiments.dashboard_studio import create_app
-
-    app = create_app(args.results_dir, args.config_dir)
-    print(f"RAGBench Experiment Studio: http://127.0.0.1:{args.port}")
-    app.run(debug=False, port=args.port)
     return 0
 
 
