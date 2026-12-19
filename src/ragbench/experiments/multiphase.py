@@ -521,7 +521,14 @@ def run_benchmark_candidates(
 
         next_phase = requested[next_index]
         is_chunk_source = phase == "chunking" and next_phase != "chunking"
-        is_stage_source = source_for_consumer.get(phase) == next_phase
+        # Embeddings are prepared before query processing in the default phase
+        # order, but their selected configuration is consumed by retrieval.
+        # Branch here so each selected embedding configuration is propagated
+        # through query processing into the eventual retrieval phase.
+        is_stage_source = (
+            source_for_consumer.get(phase) == next_phase
+            or (phase == "embedding" and next_phase == "query_processing")
+        )
         if not (is_chunk_source or is_stage_source):
             if phase in allowed_selection_phases:
                 result["selection"] = _select_for_phase(store, phase)
