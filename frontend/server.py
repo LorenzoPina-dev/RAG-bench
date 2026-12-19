@@ -226,13 +226,25 @@ def _phase_status(nodes: list[Mapping[str, Any]]) -> str:
 
 
 @lru_cache(maxsize=24)
+def _cached_dataset_samples(subset: str, split: str, sample_limit: int, seed: int,
+                            dataset_id: str, revision: str) -> tuple[Any, ...]:
+    """Cache normalized samples so profile and click-through detail share one dataset load."""
+    from ragbench.api import load_samples
+    samples = load_samples(
+        subset, split=split, num_samples=sample_limit or None, seed=seed,
+        sampling="seeded", unique=True, dataset_id=dataset_id, revision=revision,
+    )
+    return tuple(samples)
+
+
+@lru_cache(maxsize=24)
 def _cached_dataset_profile(subset: str, split: str, sample_limit: int, seed: int,
                             dataset_id: str, revision: str) -> dict[str, Any]:
-    """Cache descriptive dataset profiles by immutable dataset and sampling settings."""
-    from ragbench.datasets.profile import load_dataset_profile
-    return load_dataset_profile(
-        subset, split, sample_limit=sample_limit, seed=seed,
-        dataset_id=dataset_id, revision=revision,
+    """Cache token-aware dataset profiles by immutable dataset and sampling settings."""
+    from ragbench.datasets.profile import summarize_dataset_samples
+    return summarize_dataset_samples(
+        _cached_dataset_samples(subset, split, sample_limit, seed, dataset_id, revision),
+        subset=subset, split=split, dataset_id=dataset_id, revision=revision,
     )
 
 
@@ -358,6 +370,49 @@ def create_app(
                 for key, value in split_roles.items()
             ],
             "subsets": list(subsets),
+        })
+
+    @app.get("/api/dataset-task")
+    def api_dataset_task(
+        task_id: str = Query(min_length=1, max_length=256),
+        subset: str | None = Query(default=None),
+        role: str = Query(default="comparison"),
+        samples: int = Query(default=200, ge=0, le=50000),
+    ) -> dict[str, Any]:
+        from ragbench.datasets.profile import build_dataset_task_detail
+
+        subsets = tuple(getattr(settings, "subsets", ()) or ())
+        selected_subset = subset or (subsets[0] if subsets else "")
+        if selected_subset not in subsets:
+            raise HTTPException(status_code=400, detail=f"Dataset non supportato: {selected_subset or '(vuoto)'}.")
+        split_roles = dict(getattr(settings, "split_roles", {}) or {})
+        if role not in split_roles:
+            raise HTTPException(status_code=400, detail=f"Split role non valido: {role}")
+        split = str(split_roles[role])
+        seed = int(getattr(settings, "seed", 42))
+        try:
+            dataset_samples = _cached_dataset_samples(
+                selected_subset, split, samples, seed,
+                str(getattr(settings, "dataset_id", "")),
+                str(getattr(settings, "revision", "")),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Caricamento del dettaglio dataset non riuscito: {type(exc).__name__}: {exc}",
+            ) from exc
+        selected = next(
+            (sample for sample in dataset_samples
+             if str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")) == task_id),
+            None,
+        )
+        if selected is None:
+            raise HTTPException(status_code=404, detail=f"Task non trovato nel campione selezionato: {task_id}")
+        return _jsonable({
+            **build_dataset_task_detail(selected),
+            "subset": selected_subset,
+            "role": role,
+            "split": split,
         })
 
     # ------------------------------ overview -----------------------------
