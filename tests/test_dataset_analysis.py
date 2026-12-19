@@ -400,3 +400,38 @@ def test_recursive_chunk_count_reuses_document_cache_for_a_changed_cohort(
     assert stats["cohort_cache_hit"] is False
     assert stats["by_chunk_size"]["64"]["document_cache_hits"] == 1
     assert stats["documents_chunked_this_call"] == 0
+
+
+
+def test_recursive_chunk_count_warm_cohort_hit_does_not_read_document_text(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    samples = [
+        SimpleNamespace(task_id="task-1", documents=["Shared contract."]),
+    ]
+    real_splitter = dataset_analysis.cached_recursive_chunk_counts
+    first, _ = real_splitter(
+        samples, [64], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+
+    class TaskWithoutDocuments:
+        task_id = "task-1"
+
+        @property
+        def documents(self):
+            raise AssertionError("warm cohort cache must not touch document payloads")
+
+    second, stats = real_splitter(
+        [TaskWithoutDocuments()], [64], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert second == first
+    assert stats["cohort_cache_hit"] is True

@@ -121,41 +121,28 @@ def cached_recursive_chunk_counts(
     split: str | None = None,
     revision: str | None = None,
 ) -> tuple[dict[str, dict[str, int]], dict[str, Any]]:
-    """Count real recursive chunks with per-document and per-cohort persistence.
+    """Count real recursive chunks with per-cohort, task and document caches.
 
-    Repeated source documents are chunked once regardless of how many tasks or
-    question templates use them. A complete cohort hit returns the task->count
-    matrix immediately; a changed grid reuses each document/configuration
-    count independently. The recursive splitter is not instantiated on hits.
+    The warm cohort lookup uses only the pinned dataset identity and ordered
+    task IDs: it returns before reading or hashing document text. When the grid
+    changes, a persisted task->document-hashes manifest avoids re-hashing the
+    corpus, and unique document/config counts are reused independently.
     """
-    unique_documents: dict[str, str] = {}
-    task_documents: dict[str, list[str]] = {}
-    cohort_rows: list[dict[str, Any]] = []
-
-    for sample in samples:
-        task_id = str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
-        hashes: list[str] = []
-        for raw_text in (getattr(sample, "documents", None) or []):
-            text = str(raw_text or "")
-            if not text.strip():
-                continue
-            digest = content_hash(text)
-            unique_documents.setdefault(digest, text)
-            hashes.append(digest)
-        task_documents[task_id] = hashes
-        cohort_rows.append({"task_id": task_id, "ordered_document_hashes": hashes})
-
+    task_ids = [
+        str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
+        for sample in samples
+    ]
     cache_key = {
         "dataset_id": dataset_id,
         "dataset": dataset,
         "split": split,
         "dataset_revision": revision,
-        "cohort_hash": identity_hash(cohort_rows),
+        "ordered_task_ids": task_ids,
         "task_count": len(samples),
         "chunk_sizes": [int(size) for size in chunk_sizes],
         "overlap_ratio": float(overlap_ratio),
         "chunker": "recursive",
-        "chunk_count_metric_version": 1,
+        "chunk_count_metric_version": 2,
     }
     cached_cohort = content_cache.load_analysis_artifact(
         "study_recursive_chunk_counts", cache_key
@@ -169,6 +156,42 @@ def cached_recursive_chunk_counts(
                 "cohort_cache_hit": True,
                 "documents_chunked_this_call": 0,
             }
+
+    unique_documents: dict[str, str] = {}
+    task_documents: dict[str, list[str]] = {}
+    task_manifest_hits = 0
+    for sample, task_id in zip(samples, task_ids):
+        texts = [
+            str(raw_text or "")
+            for raw_text in (getattr(sample, "documents", None) or [])
+            if str(raw_text or "").strip()
+        ]
+        task_manifest_key = {
+            "dataset_id": dataset_id,
+            "dataset": dataset,
+            "split": split,
+            "dataset_revision": revision,
+            "task_id": task_id,
+            "task_document_manifest_version": 1,
+        }
+        cached_hashes = content_cache.load_analysis_artifact(
+            "study_task_document_hashes", task_manifest_key
+        )
+        if (
+            isinstance(cached_hashes, list)
+            and len(cached_hashes) == len(texts)
+            and all(isinstance(value, str) and value for value in cached_hashes)
+        ):
+            hashes = list(cached_hashes)
+            task_manifest_hits += 1
+        else:
+            hashes = [content_hash(text) for text in texts]
+            content_cache.save_analysis_artifact(
+                "study_task_document_hashes", task_manifest_key, hashes
+            )
+        task_documents[task_id] = hashes
+        for digest, text in zip(hashes, texts):
+            unique_documents.setdefault(digest, text)
 
     chunk_counts: dict[str, dict[str, int]] = {}
     per_size_stats: dict[str, dict[str, int]] = {}
@@ -230,6 +253,8 @@ def cached_recursive_chunk_counts(
 
     stats: dict[str, Any] = {
         "cohort_cache_hit": False,
+        "task_document_manifest_hits": task_manifest_hits,
+        "task_document_manifest_misses": len(samples) - task_manifest_hits,
         "unique_source_documents": len(unique_documents),
         "by_chunk_size": per_size_stats,
         "documents_chunked_this_call": sum(
