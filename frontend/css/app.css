@@ -937,7 +937,7 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
 
 
 /* Dataset: one row per task ID, unique annotation panes and synchronized reading */
-.dataset-task-table td:first-child { min-width: 0; white-space: normal; }
+
 .dataset-task-link {
   background: transparent; border: 0; color: var(--bench-blue, #234db8);
   cursor: pointer; font: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
