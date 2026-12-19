@@ -41,8 +41,10 @@ def test_conflicting_annotators_keep_one_task_and_two_independent_gold_sets():
 
     sample = normalizza_campione(canonical[0], dataset="techqa", split="validation")
     assert len(sample.gold_variants) == 2
-    assert {v["generation_model_name"] for v in sample.gold_variants} == {"GPT", "Claude"}
+    assert {v["annotating_model_name"] for v in sample.gold_variants} == {"GPT", "Claude"}
     assert all(v["all_relevant_sentence_keys"] for v in sample.gold_variants)
+    response_variants = canonical[0]["_ragbench_task"]["response_variants"]
+    assert {v["generation_model_name"] for v in response_variants} == {"GPT", "Claude"}
 
     chunks = [
         {"chunk_id": "c1", "question_id": "0", "doc_idx": 0, "text": "The pump failed."},
