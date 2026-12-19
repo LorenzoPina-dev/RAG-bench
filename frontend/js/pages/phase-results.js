@@ -140,6 +140,7 @@
     RB.charts.chunkingPreservation(document.getElementById('phase-chart-preservation'), rows);
     RB.charts.chunkingFragmentation(document.getElementById('phase-chart-fragmentation'), rows);
     RB.charts.chunkingStructure(document.getElementById('phase-chart-structure'), rows);
+    RB.charts.chunkingRedundancy(document.getElementById('phase-chart-redundancy'), rows);
     RB.charts.phaseRuntime(document.getElementById('phase-chart-runtime'), rows, 'chunking');
   }
 
@@ -177,7 +178,8 @@
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Ranking · preservazione gold</h3><p class="panel-sub">Metrica primaria; grigio = configurazione non idonea.</p></div></div><div id="phase-chart-primary" class="phase-results-chart"></div></section>
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Copertura e integrità</h3><p class="panel-sub">Le varianti di annotazione restano separate: non vengono fuse in un unico gold.</p></div></div><div id="phase-chart-preservation" class="phase-results-chart"></div></section>
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Frammentazione e confini</h3><p class="panel-sub">Frammentazione, tagli sui confini e duplicazione per annotatore.</p></div></div><div id="phase-chart-fragmentation" class="phase-results-chart"></div></section>
-          <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Struttura dei chunk</h3><p class="panel-sub">Chunk medi per task, lunghezza media e ridondanza del testo sorgente.</p></div></div><div id="phase-chart-structure" class="phase-results-chart"></div></section>
+          <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Struttura dei chunk</h3><p class="panel-sub">Numero medio di chunk per task e lunghezza media in token, su assi distinti.</p></div></div><div id="phase-chart-structure" class="phase-results-chart"></div></section>
+          <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Ridondanza e duplicazione</h3><p class="panel-sub">Duplicazione nel testo sorgente e nelle evidenze gold, mantenendo separate le annotazioni.</p></div></div><div id="phase-chart-redundancy" class="phase-results-chart"></div></section>
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Tempo di esecuzione</h3><p class="panel-sub">Tempo registrato per configurazione; non è una stima.</p></div></div><div id="phase-chart-runtime" class="phase-results-chart"></div></section>
         </div>`
       : `<div class="phase-results-chart-grid">
