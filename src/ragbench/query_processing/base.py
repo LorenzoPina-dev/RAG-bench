@@ -20,7 +20,16 @@ def completion_text(response: Any) -> str:
 
     text = getattr(response, "text", None)
     if isinstance(text, str) and text.strip():
-        return text.strip()
+        answer_text = re.sub(
+            r"<think>.*?</think>", "", text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if re.search(r"<think>", answer_text, flags=re.IGNORECASE):
+            answer_text = re.split(
+                r"<think>", answer_text, maxsplit=1, flags=re.IGNORECASE
+            )[0]
+        if answer_text.strip():
+            return answer_text.strip()
 
     raw = getattr(response, "raw", None)
     candidates: list[Any] = []
