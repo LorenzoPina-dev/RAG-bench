@@ -124,6 +124,8 @@ def test_profile_uses_embedding_tokens_for_unique_docs_and_generator_tokens_for_
     assert distributions["document_tokens_embedding"] == [6, 3]
     assert distributions["question_tokens_embedding"] == [5, 0]
     assert distributions["document_tokens_embedding_per_task"] == [9, 6]
+    assert [row["document_tokens_embedding"] for row in profile["tasks"]] == [9, 6]
+    assert [row["question_tokens_embedding"] for row in profile["tasks"]] == [5, 0]
     assert "document_tokens_generation" not in distributions
     assert len(distributions["response_tokens_generation"]) == 2
     assert distributions["response_chunks"]["64_overlap_20"][0] == 2
