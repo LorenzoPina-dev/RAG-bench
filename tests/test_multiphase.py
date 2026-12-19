@@ -100,7 +100,7 @@ def test_explicit_single_chunking_baseline_still_enforces_minimum_chunks(tmp_pat
 
 def test_dashboard_phase_dependencies_are_validated():
     import pytest
-    from ragbench.experiments.dashboard_studio import validate_phase_dependencies
+    from ragbench.experiments.runtime import validate_phase_dependencies
 
     assert validate_phase_dependencies(["chunking", "retrieval"]) == (
         "chunking", "retrieval"
@@ -116,7 +116,7 @@ def test_dashboard_phase_dependencies_are_validated():
 
 def test_dashboard_progress_reads_incremental_chunk_artifacts(tmp_path):
     import json
-    from ragbench.experiments.dashboard_studio import progress_snapshot
+    from ragbench.experiments.runtime import progress_snapshot
 
     experiment_id = "experiment-live"
     folder = tmp_path / experiment_id
@@ -148,7 +148,7 @@ def test_dashboard_progress_reads_incremental_chunk_artifacts(tmp_path):
 
 def test_dashboard_deduplicates_inherited_lineage_and_finds_nested_branches(tmp_path):
     import json
-    from ragbench.experiments.dashboard_studio import progress_snapshot
+    from ragbench.experiments.runtime import progress_snapshot
 
     root_id = "dag-root"
     child_id = f"{root_id}__chunking-a"
@@ -216,7 +216,7 @@ def test_dashboard_deduplicates_inherited_lineage_and_finds_nested_branches(tmp_
 
 
 def test_confirmation_run_catalog_aggregates_branch_artifacts_once(tmp_path):
-    from ragbench.experiments.dashboard_studio import confirmation_run_rows
+    from ragbench.experiments.runtime import confirmation_run_rows
 
     root = ExperimentStore(
         tmp_path,
