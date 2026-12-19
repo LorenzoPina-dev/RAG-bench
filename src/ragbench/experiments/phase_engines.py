@@ -66,7 +66,7 @@ def _dataset_input_id(
     return "sha256:" + stable_hash(fingerprint, 64)
 
 
-_QUERY_PROCESSING_IMPLEMENTATION_VERSION = "ragbench-query-transform-v3"
+_QUERY_PROCESSING_IMPLEMENTATION_VERSION = "ragbench-query-transform-v4"
 
 
 def _query_processing_runtime_identity(llm_model: str) -> dict[str, Any]:
