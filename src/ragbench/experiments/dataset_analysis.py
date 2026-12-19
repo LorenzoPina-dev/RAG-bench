@@ -79,6 +79,11 @@ def _cached_text_integer_metric(
         "text_hash": digest,
         "metric": category,
         "metric_version": metric_version,
+        **(
+            {"tokenizer": "tiktoken_cl100k_base"}
+            if category == "tiktoken_cl100k_token_count"
+            else {}
+        ),
     }
     cached = content_cache.load_analysis_artifact("dataset_text_metric", cache_key)
     if isinstance(cached, int) and cached >= 0:
