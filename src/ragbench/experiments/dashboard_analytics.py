@@ -106,18 +106,13 @@ def _first_metric(value: Mapping[str, Any], paths: Sequence[Sequence[str]]) -> f
 
 
 def _config_label(node: Mapping[str, Any]) -> str:
-    strategy = str(node.get("strategy") or "")
-    configuration = node.get("configuration") or {}
-    if not isinstance(configuration, Mapping) or not configuration:
-        return strategy or str(node.get("configuration_id") or "configurazione")
-    params = []
-    for key, value in configuration.items():
-        if isinstance(value, (list, tuple)):
-            rendered = "[" + ",".join(str(item) for item in value) + "]"
-        else:
-            rendered = str(value)
-        params.append(f"{key}={rendered}")
-    return f"{strategy} · " + " · ".join(params)
+    from ragbench.core.configuration import format_configuration_label
+
+    return format_configuration_label(
+        node.get("strategy"),
+        node.get("configuration"),
+        fallback=str(node.get("configuration_id") or "configurazione"),
+    )
 
 
 def _stage_for_artifact(stages: Mapping[str, Any], artifact_id: str | None):

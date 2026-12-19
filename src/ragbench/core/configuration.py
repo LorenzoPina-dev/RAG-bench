@@ -60,6 +60,31 @@ class BenchmarkConfig:
     default_phases: tuple[str, ...]
 
 
+def format_configuration_label(
+    strategy: Any,
+    configuration: Mapping[str, Any] | None = None,
+    *,
+    fallback: str = "configurazione",
+) -> str:
+    """Human-readable configuration label: strategy · key=value · ..."""
+    strategy_text = str(strategy or "").strip()
+    values = configuration if isinstance(configuration, Mapping) else {}
+    if not values:
+        return strategy_text or str(fallback)
+    settings = " · ".join(
+        f"{key}="
+        + (
+            str(value)
+            if isinstance(value, str)
+            else "[" + ",".join(str(item) for item in value) + "]"
+            if isinstance(value, (list, tuple))
+            else json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+        )
+        for key, value in values.items()
+    )
+    return f"{strategy_text} · {settings}" if strategy_text else settings
+
+
 def _default_config_dir() -> Path:
     checkout = Path(__file__).resolve().parents[3] / "configs"
     if checkout.is_dir():

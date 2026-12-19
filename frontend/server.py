@@ -70,7 +70,7 @@ SPLIT_ROLE_LABELS = {
 METRIC_REGISTRY = [
     {
         "group": "Retrieval",
-        "items": "Recall@K, Precision@K, MRR, nDCG, MAP, Hit Rate",
+        "items": "Precision@K, Recall@K, F1@K, Hit Rate@K, MRR@K, MAP@K, nDCG@K",
     },
     {
         "group": "Evidence",
@@ -538,7 +538,7 @@ def create_app(
 
         experiment_id = require_experiment(experiment)
         rows = _dedupe_retrieval_rows(ds.retrieval_interaction_rows(root, experiment_id))
-        metric = metric if metric in {"recall", "ndcg"} else "recall"
+        metric = metric if metric in ds._RETRIEVAL_RANKING_METRICS else "recall"
         try:
             panel_scores = ds.chunking_panel_scores(rows, metric)
         except Exception:

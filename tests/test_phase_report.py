@@ -91,6 +91,40 @@ def test_retrieval_phase_ranks_known_best_and_writes_report(tmp_path):
             assert "N osservazioni: 40" in figure["caption"], figure["file"]
 
 
+def test_readable_labels_and_best_per_strategy_use_max_instead_of_average(tmp_path):
+    configs = {
+        "phase-dense-5": (0.45, {"strategy": "dense", "top_k": 5, "configuration_label": "dense · top_k=5"}),
+        "phase-dense-10": (0.70, {"strategy": "dense", "top_k": 10, "configuration_label": "dense · top_k=10"}),
+        "phase-sparse-10": (0.60, {"strategy": "sparse", "top_k": 10, "configuration_label": "sparse · top_k=10"}),
+    }
+    comparison, tasks = _frames(configs, n_tasks=30)
+    strategy = comparison.set_index("configuration")["strategy"]
+    label = comparison.set_index("configuration")["configuration_label"]
+    tasks["strategy"] = tasks["configuration"].map(strategy)
+    tasks["configuration_label"] = tasks["configuration"].map(label)
+    summary = genera_relazione_fase(
+        fase="retrieval", dataset="techqa", split="validation",
+        comparison=comparison, task_frame=tasks,
+        results=[{"manifest": {"cohort_hash": "abc123def4567890"}}],
+        report_dir=tmp_path, n_boot=100, seed=1,
+    )
+    assert summary["warnings"] == []
+    assert summary["best_configuration"] == "phase-dense-10"
+    assert summary["best_configuration_label"] == "dense · top_k=10"
+    rank = pd.read_csv(tmp_path / "tables" / "ranking_primary.csv").set_index("configuration")
+    assert rank.loc["phase-dense-10", "configuration_label"] == "dense · top_k=10"
+    best = pd.read_csv(tmp_path / "tables" / "best_config_per_strategy.csv").set_index("strategia")
+    assert best.loc["dense", "configuration"] == "phase-dense-10"
+    assert best.loc["dense", "configuration_label"] == "dense · top_k=10"
+    assert best.loc["dense", "stima"] == pytest.approx(rank.loc["phase-dense-10", "estimate"])
+    assert best.loc["dense", "stima"] > rank.loc["phase-dense-5", "estimate"]
+    assert best.loc["dense", "n_configurazioni"] == 2
+    assert best.loc["sparse", "configuration"] == "phase-sparse-10"
+    text = (tmp_path / "relazione.md").read_text(encoding="utf-8")
+    assert "dense · top_k=10" in text
+    assert "`phase-dense-10`" not in text
+
+
 def test_clearly_separated_best_is_not_tied_and_close_configs_are_tied(tmp_path):
     configs = {
         "baseline": (0.50, {"top_k": 5}),

@@ -284,6 +284,7 @@ def confronta_run(run_ids: Sequence[str]) -> List[Dict[str, Any]]:
         "chunk_strict_recall_mean",
         "chunk_inclusive_recall_mean",
         "sentence_strict_recall_mean",
+        "sentence_strict_f1_mean",
         "sentence_inclusive_recall_mean",
         "sentence_strict_mrr_mean",
         "sentence_strict_ndcg_mean",
@@ -309,7 +310,7 @@ def confronta_run(run_ids: Sequence[str]) -> List[Dict[str, Any]]:
                 "sentence_strict",
                 "sentence_inclusive",
             ):
-                for metrica in ("recall", "ndcg", "mrr", "map"):
+                for metrica in ("recall", "f1", "ndcg", "mrr", "map"):
                     ci = confronto_paired(base, altro, livello, metrica)
                     if ci:
                         print(
@@ -366,7 +367,7 @@ def _grafico_metriche(riepilogo: Dict[str, Any], outdir: str) -> None:
         "sentence_strict",
         "sentence_inclusive",
     ):
-        for metrica in ("recall", "precision", "mrr", "ndcg", "map", "hit_rate"):
+        for metrica in ("recall", "precision", "f1", "mrr", "ndcg", "map", "hit_rate"):
             valore = riepilogo.get(f"{livello}_{metrica}_mean")
             if valore is not None:
                 coppie.append((f"{livello}_{metrica}", valore))
@@ -542,6 +543,7 @@ def _phase_primary_metric_columns(phase: str) -> List[tuple[str, str]]:
         ("retrieval.sentence_strict.metriche.ndcg.mean", "Sentence nDCG@K"),
         ("retrieval.sentence_strict.metriche.recall.mean", "Sentence Recall@K"),
         ("retrieval.sentence_strict.metriche.precision.mean", "Sentence Precision@K"),
+        ("retrieval.sentence_strict.metriche.f1.mean", "Sentence F1@K"),
         ("retrieval.sentence_strict.metriche.mrr.mean", "Sentence MRR@K"),
         ("retrieval.sentence_strict.metriche.map.mean", "Sentence MAP@K"),
         ("retrieval.sentence_strict.metriche.hit_rate.mean", "Sentence Hit Rate@K"),
@@ -797,6 +799,11 @@ def genera_report_fase(
     metric_directions = {
         "retrieval.sentence_strict.metriche.ndcg.mean": "maximize",
         "retrieval.sentence_strict.metriche.recall.mean": "maximize",
+        "retrieval.sentence_strict.metriche.precision.mean": "maximize",
+        "retrieval.sentence_strict.metriche.f1.mean": "maximize",
+        "retrieval.sentence_strict.metriche.mrr.mean": "maximize",
+        "retrieval.sentence_strict.metriche.map.mean": "maximize",
+        "retrieval.sentence_strict.metriche.hit_rate.mean": "maximize",
         "retrieval.evidence.evidence_coverage_at_k.mean": "maximize",
         "retrieval.evidence.evidence_complete_recall_at_k.mean": "maximize",
         "retrieval.evidence.gold_token_precision_at_k.mean": "maximize",

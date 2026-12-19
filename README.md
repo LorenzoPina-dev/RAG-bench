@@ -149,6 +149,7 @@ Entrambi i livelli calcolano le stesse metriche:
 
 - Precision@K
 - Recall@K
+- F1@K
 - MRR
 - nDCG@K
 - MAP@K

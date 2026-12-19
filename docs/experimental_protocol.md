@@ -73,9 +73,10 @@ retrieval configuration ID per Dense/BM25/Hybrid family must be used for every
 chunker. The score is rejected when a baseline is missing, duplicated or
 changes between chunker branches.
 
-For a given dataset, query-level Recall@K or nDCG@K values are aggregated only
-on the intersection of evaluable query IDs shared by every chunker-configuration
-× retriever combination in the panel. This avoids comparing different query
+For a given dataset, query-level retrieval ranking metric values (Precision@K,
+Recall@K, F1@K, Hit Rate@K, MRR@K, MAP@K, nDCG@K; the Validation Lab UI currently
+exposes Recall@K and nDCG@K) are aggregated only on the intersection of evaluable
+query IDs shared by every chunker-configuration × retriever combination in the panel. This avoids comparing different query
 cohorts. Each retriever receives weight 1/3:
 
 `macro_score = (Dense + BM25 + Hybrid) / 3`.
@@ -89,8 +90,8 @@ the corresponding shared retrieval/embedding baselines in an immutable
 validation selection snapshot.
 
 **Important limitations:** this currently uses a fixed Top-10 / candidate-20
-panel, not a fixed context-token budget. Recall@K and nDCG@K are not Evidence
-Recall. Evidence Recall is only reportable when the dataset contains aligned
+panel, not a fixed context-token budget. Retrieval ranking metrics (including
+Recall@K and nDCG@K) are not Evidence Recall. Evidence Recall is only reportable when the dataset contains aligned
 evidence spans/offsets; the current panel does not substitute sentence recall
 for evidence-span recall. The retrieval grid does not yet expose every
 parameter in the proposed protocol (for example RRF K and a unified token
@@ -111,7 +112,8 @@ The intended research procedure is:
 7. Report per-query paired differences and bootstrap confidence intervals.
 
 The current panel preparation, macro scoring and freeze action cover steps 2,
-3 and 5 for Recall@K/nDCG@K. The dashboard calculates deterministic 95%
+3 and 5 for the retrieval ranking metrics (the Validation Lab UI exposes
+Recall@K/nDCG@K). The dashboard calculates deterministic 95%
 percentile bootstrap intervals (1,000 resamples) for each retrieval baseline
 and the per-query Dense/BM25/Hybrid macro score on the shared cohort. Family
 winners use a hierarchical bootstrap that samples datasets with equal weight

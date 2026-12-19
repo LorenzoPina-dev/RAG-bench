@@ -85,6 +85,95 @@ def load_experiment_frame(root: str | Path, experiment_id: str) -> tuple[pd.Data
         "experiment_id": experiment_id, "stores": manifests,
     }
 
+def _label_lookup(subset: pd.DataFrame) -> dict[str, str]:
+    if "configuration_label" not in subset.columns or "configuration" not in subset.columns:
+        return {}
+    labels: dict[str, str] = {}
+    for configuration, label in zip(subset["configuration"], subset["configuration_label"]):
+        if pd.isna(configuration):
+            continue
+        text = "" if pd.isna(label) else str(label).strip()
+        if text:
+            labels[str(configuration)] = text
+    return labels
+
+
+def _configuration_options(subset: pd.DataFrame) -> list[dict[str, str]]:
+    if "configuration" not in subset.columns:
+        return []
+    labels = _label_lookup(subset)
+    configurations = sorted(subset["configuration"].dropna().astype(str).unique())
+    return [
+        {"label": labels.get(configuration, configuration), "value": configuration}
+        for configuration in configurations
+    ]
+
+
+def best_configuration_per_strategy(
+    frame: pd.DataFrame,
+    phase: str,
+    metric: str,
+    *,
+    aggregation: str = "mean",
+) -> pd.DataFrame:
+    """Choose the best configuration for each strategy by maximum value.
+
+    Each configuration is first aggregated across its tasks; then, within a
+    strategy, the configuration with the highest value is selected (not the
+    average across configurations).
+    """
+    columns = [
+        "phase", "strategy", "configuration", "configuration_label",
+        "value", "n_configurations", "n_tasks",
+    ]
+    if frame is None or frame.empty or "phase" not in frame.columns or metric not in frame.columns:
+        return pd.DataFrame(columns=columns)
+    subset = frame[frame["phase"] == phase].copy()
+    if subset.empty:
+        return pd.DataFrame(columns=columns)
+    subset["_value"] = pd.to_numeric(subset[metric], errors="coerce")
+    subset = subset.dropna(subset=["_value"])
+    if subset.empty:
+        return pd.DataFrame(columns=columns)
+    labels = _label_lookup(subset)
+    subset["_label"] = [labels.get(str(c), str(c)) for c in subset["configuration"]]
+    if "strategy" in subset.columns:
+        subset["_strategy"] = (
+            subset["strategy"].fillna("").astype(str).str.strip().replace("", "n/d")
+        )
+    else:
+        subset["_strategy"] = "n/d"
+    scores = (
+        subset.groupby(["_strategy", "configuration", "_label"], sort=False)["_value"]
+        .agg(aggregation)
+        .reset_index()
+    )
+    task_counts = (
+        subset.groupby("configuration")["task_id"].nunique().to_dict()
+        if "task_id" in subset.columns else {}
+    )
+    rows = []
+    for strategy, group in scores.groupby("_strategy", sort=True):
+        candidates = group.dropna(subset=["_value"]).to_dict("records")
+        if not candidates:
+            continue
+        winner = sorted(
+            candidates,
+            key=lambda row: (-float(row["_value"]), str(row["configuration"])),
+        )[0]
+        configuration = str(winner["configuration"])
+        rows.append({
+            "phase": phase,
+            "strategy": str(strategy),
+            "configuration": configuration,
+            "configuration_label": str(winner["_label"]),
+            "value": float(winner["_value"]),
+            "n_configurations": int(len(group)),
+            "n_tasks": int(task_counts.get(configuration, 0)),
+        })
+    return pd.DataFrame(rows, columns=columns)
+
+
 def create_app(root: str | Path, experiment_id: str, config_path: str | Path | None = None):
     try:
         from dash import Dash, Input, Output, dcc, html, dash_table
@@ -106,6 +195,8 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
     default_x = preferred[0] if preferred else (numeric[0] if numeric else "execution_time")
     default_y = preferred[1] if len(preferred) > 1 else (numeric[1] if len(numeric) > 1 else default_x)
     configurations = sorted(initial["configuration"].dropna().astype(str).unique())
+    configuration_options = _configuration_options(initial)
+    default_color = "configuration_label" if "configuration_label" in initial.columns else "configuration"
     app = Dash(__name__, title=str(settings.get("title") or f"RAGBench · {experiment_id}"))
     app.layout = html.Div([
         html.H2("RAGBench · Multi-phase experiment"),
@@ -114,8 +205,8 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
             html.Div([html.Label("Fase"), dcc.Dropdown(id="phase", options=[{"label": p, "value": p} for p in phases], value=default_phase, clearable=False)]),
             html.Div([html.Label("Metrica X"), dcc.Dropdown(id="metric-x", value=default_x)]),
             html.Div([html.Label("Metrica Y"), dcc.Dropdown(id="metric-y", value=default_y)]),
-            html.Div([html.Label("Colore"), dcc.Dropdown(id="color", value="configuration")]),
-            html.Div([html.Label("Configurazioni"), dcc.Dropdown(id="configs", multi=True, value=configurations)]),
+            html.Div([html.Label("Colore"), dcc.Dropdown(id="color", value=default_color)]),
+            html.Div([html.Label("Configurazioni"), dcc.Dropdown(id="configs", multi=True, options=configuration_options, value=configurations)]),
         ], style={"display": "grid", "gridTemplateColumns": "repeat(auto-fit,minmax(210px,1fr))", "gap": "12px"}),
         dcc.Tabs([
             dcc.Tab(label="Esplora", children=[
@@ -126,6 +217,10 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
                 dcc.Dropdown(id="aggregation", options=[{"label": x, "value": x} for x in ["mean", "median", "min", "max", "std"]], value="mean", clearable=False),
                 dcc.Graph(id="comparison"),
                 dash_table.DataTable(id="comparison-table", page_size=int(settings.get('page_size', 20)), sort_action="native", style_table={"overflowX": "auto"}),
+            ]),
+            dcc.Tab(label="Miglior configurazione", children=[
+                html.P("Per ogni strategia della fase selezionata sceglie la configurazione con il valore massimo della metrica Y (non la media tra configurazioni)."),
+                dash_table.DataTable(id="best-table", page_size=int(settings.get('page_size', 20)), sort_action="native", style_table={"overflowX": "auto"}),
             ]),
             dcc.Tab(label="Selezione upstream", children=[
                 html.P("Seleziona le configurazioni da passare alla fase successiva. Il ranking usa la metrica primaria dichiarata per la fase."),
@@ -146,12 +241,13 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
         subset = frame[frame.phase == phase]
         metrics = [c for c in subset.select_dtypes(include="number").columns if subset[c].notna().any()]
         options = [{"label": c, "value": c} for c in metrics]
-        colors = [c for c in ["configuration", "strategy", "pipeline_branch", "branch_configuration_id", "branch_from_phase"] if c in subset]
+        colors = [c for c in ["configuration_label", "configuration", "strategy", "pipeline_branch", "branch_configuration_id", "branch_from_phase"] if c in subset]
         config_values = sorted(subset.configuration.dropna().astype(str).unique())
+        default_color = "configuration_label" if "configuration_label" in colors else ("configuration" if "configuration" in colors else (colors[0] if colors else None))
         return (options, metrics[0] if metrics else None, options,
                 metrics[1] if len(metrics) > 1 else (metrics[0] if metrics else None),
-                [{"label": c, "value": c} for c in colors], "configuration" if "configuration" in colors else (colors[0] if colors else None),
-                [{"label": c, "value": c} for c in config_values], config_values)
+                [{"label": c, "value": c} for c in colors], default_color,
+                _configuration_options(subset), config_values)
 
     @app.callback(
         Output("scatter", "figure"), Output("task-table", "data"), Output("task-table", "columns"),
@@ -166,10 +262,11 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
             return px.scatter(title="Metriche non disponibili per questa fase"), [], []
         if color in subset:
             subset[color] = subset[color].fillna("n/a").astype(str)
+        hover_data = [c for c in ["task_id", "configuration_label", "configuration", "store_experiment_id"] if c in subset]
         fig = px.scatter(subset, x=x, y=y, color=color if color in subset else None,
-                         hover_data=["task_id", "configuration", "store_experiment_id"],
+                         hover_data=hover_data,
                          template="plotly_white", opacity=0.7)
-        cols = [c for c in ["task_id", "configuration", "strategy", "pipeline_branch", "branch_configuration_id", x, y, "execution_time"] if c in subset]
+        cols = [c for c in ["task_id", "configuration_label", "strategy", "pipeline_branch", "branch_configuration_id", x, y, "execution_time"] if c in subset]
         data = subset[cols].where(pd.notna(subset[cols]), None).to_dict("records")
         return fig, data, [{"name": c, "id": c} for c in cols]
 
@@ -183,11 +280,33 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
             subset = subset[subset.configuration.astype(str).isin(selected)]
         if not metric or metric not in subset:
             return px.bar(title="Metrica non disponibile"), [], []
-        group_columns = ["pipeline_branch", "configuration"] if "pipeline_branch" in subset else ["configuration"]
+        group_columns = ([c for c in ["pipeline_branch"] if c in subset.columns]
+                         + ["configuration"]
+                         + ([c for c in ["configuration_label"] if c in subset.columns]))
         summary = subset.groupby(group_columns, sort=False)[metric].agg(aggregation).reset_index()
-        fig = px.bar(summary, x="configuration", y=metric, color="pipeline_branch" if "pipeline_branch" in summary else None,
+        x_column = "configuration_label" if "configuration_label" in summary.columns else "configuration"
+        fig = px.bar(summary, x=x_column, y=metric, color="pipeline_branch" if "pipeline_branch" in summary else None,
                      barmode="group", template="plotly_white")
-        return fig, summary.where(pd.notna(summary), None).to_dict("records"), [{"name": c, "id": c} for c in summary.columns]
+        display = summary.drop(columns=["configuration"]) if "configuration_label" in summary.columns else summary
+        return fig, display.where(pd.notna(display), None).to_dict("records"), [{"name": c, "id": c} for c in display.columns]
+
+    @app.callback(
+        Output("best-table", "data"), Output("best-table", "columns"),
+        Input("phase", "value"), Input("metric-y", "value"),
+    )
+    def best_per_strategy(phase, metric):
+        table = best_configuration_per_strategy(frame, phase, metric)
+        if table.empty:
+            return [], []
+        headers = {
+            "phase": "Fase", "strategy": "Strategia", "configuration": "ID configurazione",
+            "configuration_label": "Configurazione", "value": "Valore",
+            "n_configurations": "Configurazioni nella strategia", "n_tasks": "N task",
+        }
+        return (
+            table.where(pd.notna(table), None).to_dict("records"),
+            [{"name": headers.get(c, c), "id": c} for c in table.columns],
+        )
 
     @app.callback(
         Output("selection-output", "children"),
@@ -196,6 +315,7 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
     def upstream_selection(phase, mode, k):
         subset = frame[(frame.phase == phase) & (frame.branch_from_phase != phase)]
         selections = {}
+        labels = _label_lookup(subset)
         for store_id, store_rows in subset.groupby("store_experiment_id", sort=False):
             try:
                 ranked = rank_upstream_configurations(store_rows.to_dict("records"), phase)
@@ -204,7 +324,16 @@ def create_app(root: str | Path, experiment_id: str, config_path: str | Path | N
             chosen = ranked[:1] if mode == "top" else ranked[:max(1, int(k or 1))] if mode == "best_k" else ranked
             selections[str(store_id)] = {
                 "selected_configuration_ids": [row["configuration_id"] for row in chosen],
-                "ranking": chosen,
+                "ranking": [
+                    {
+                        **row,
+                        "configuration_label": labels.get(
+                            str(row.get("configuration_id")),
+                            row.get("configuration_id"),
+                        ),
+                    }
+                    for row in chosen
+                ],
             }
         if not selections:
             return f"Selezione non disponibile: nessun risultato valutabile per {phase}."

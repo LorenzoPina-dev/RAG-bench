@@ -9,6 +9,7 @@ Let R be the unique relevant units and L_K the unique retrieved units up to K.
 |---|---|---|
 | Precision@K | relevant unique results in L_K / K (also report available result count when fewer than K are returned) | chunk/sentence |
 | Recall@K | relevant unique results in L_K / |R| | chunk/sentence |
+| F1@K | harmonic mean of Precision@K and Recall@K: 2·P·R/(P+R), 0 when P+R=0 | chunk/sentence |
 | Hit Rate@K | 1 if L_K intersects R, else 0 | chunk/sentence |
 | MRR | reciprocal rank of first relevant result; 0 if none | chunk/sentence |
 | MAP@K | mean precision at relevant ranks with K-limited normalization | chunk/sentence |

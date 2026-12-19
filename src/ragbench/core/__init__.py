@@ -3,6 +3,7 @@
 from .configuration import (
     BenchmarkConfig,
     ExperimentSettings,
+    format_configuration_label,
     generate_phase_configs,
     load_benchmark_config,
     preflight,
@@ -16,6 +17,7 @@ __all__ = [
     "ExperimentSettings",
     "Registry",
     "current_experiment",
+    "format_configuration_label",
     "generate_phase_configs",
     "load_benchmark_config",
     "preflight",

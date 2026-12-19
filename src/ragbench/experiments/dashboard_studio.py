@@ -616,6 +616,20 @@ def _query_metric_values(row: Mapping[str, Any], metric: str) -> dict[str, float
     return values
 
 
+_RETRIEVAL_RANKING_METRICS = (
+    "ndcg", "map", "mrr", "f1", "recall", "precision", "hit_rate",
+)
+_RETRIEVAL_RANKING_LABELS = {
+    "ndcg": "nDCG@K",
+    "map": "MAP@K",
+    "mrr": "MRR@K",
+    "f1": "F1@K",
+    "recall": "Recall@K",
+    "precision": "Precision@K",
+    "hit_rate": "Hit Rate@K",
+}
+
+
 def _retrieval_metric(record: Mapping[str, Any], metric: str) -> float | None:
     payload = record.get("metrics") or {}
     retrieval = payload.get("retrieval") or {}
@@ -690,14 +704,19 @@ def retrieval_interaction_rows(
                 continue
             target = grouped.setdefault(
                 configuration_id,
-                {"recall": [], "ndcg": [], "latency": [], "query_metrics": []},
+                {
+                    **{metric: [] for metric in _RETRIEVAL_RANKING_METRICS},
+                    "latency": [],
+                    "query_metrics": [],
+                },
             )
-            recall = _retrieval_metric(record, "recall")
-            ndcg = _retrieval_metric(record, "ndcg")
-            if recall is not None:
-                target["recall"].append(recall)
-            if ndcg is not None:
-                target["ndcg"].append(ndcg)
+            metric_values = {
+                metric: _retrieval_metric(record, metric)
+                for metric in _RETRIEVAL_RANKING_METRICS
+            }
+            for metric, value in metric_values.items():
+                if value is not None:
+                    target[metric].append(value)
             timings = (record.get("metrics") or {}).get("timings") or {}
             latency = _finite_metric(
                 timings.get("retrieval_s")
@@ -715,8 +734,7 @@ def retrieval_interaction_rows(
             if query_id:
                 target["query_metrics"].append({
                     "query_id": query_id,
-                    "recall": recall,
-                    "ndcg": ndcg,
+                    **metric_values,
                     "latency_s": latency,
                 })
 
@@ -735,16 +753,6 @@ def retrieval_interaction_rows(
                 "hybrid": "Hybrid",
             }.get(strategy, strategy.title())
             query_metrics = values["query_metrics"]
-            recall_values = [item["recall"] for item in query_metrics if item["recall"] is not None]
-            ndcg_values = [item["ndcg"] for item in query_metrics if item["ndcg"] is not None]
-            recall_query_ids = [
-                str(item["query_id"]) for item in query_metrics if item["recall"] is not None
-            ]
-            ndcg_query_ids = [
-                str(item["query_id"]) for item in query_metrics if item["ndcg"] is not None
-            ]
-            recall_duplicate_count = len(recall_query_ids) - len(set(recall_query_ids))
-            ndcg_duplicate_count = len(ndcg_query_ids) - len(set(ndcg_query_ids))
             row_seed = (
                 str(metadata.get("dataset_id") or metadata.get("subset") or ""),
                 str(metadata.get("dataset_revision") or ""),
@@ -752,15 +760,7 @@ def retrieval_interaction_rows(
                 configuration_id,
                 store_id,
             )
-            recall_ci = (
-                _bootstrap_mean_ci(recall_values, seed_parts=(*row_seed, "recall"))
-                if recall_duplicate_count == 0 else (None, None)
-            )
-            ndcg_ci = (
-                _bootstrap_mean_ci(ndcg_values, seed_parts=(*row_seed, "ndcg"))
-                if ndcg_duplicate_count == 0 else (None, None)
-            )
-            rows.append({
+            row = {
                 "experiment_id": store_id,
                 "chunker": chunker_strategy or "Non identificato",
                 "chunking_configuration_id": chunking_id or None,
@@ -772,27 +772,32 @@ def retrieval_interaction_rows(
                 "retriever": retriever,
                 "retrieval_configuration_id": configuration_id,
                 "query_count": len({str(item["query_id"]) for item in query_metrics}),
-                "recall_n": len(recall_values),
-                "recall_duplicate_query_count": recall_duplicate_count,
-                "ndcg_n": len(ndcg_values),
-                "ndcg_duplicate_query_count": ndcg_duplicate_count,
-                "recall": (
-                    mean(recall_values)
-                    if recall_values and recall_duplicate_count == 0 else None
-                ),
-                "recall_ci_low": recall_ci[0],
-                "recall_ci_high": recall_ci[1],
-                "ndcg": (
-                    mean(ndcg_values)
-                    if ndcg_values and ndcg_duplicate_count == 0 else None
-                ),
-                "ndcg_ci_low": ndcg_ci[0],
-                "ndcg_ci_high": ndcg_ci[1],
                 "latency_s": mean(values["latency"]) if values["latency"] else None,
                 # Query traces are consumed by paired panel analysis and are
                 # intentionally omitted from the compact DataTable payload.
                 "query_metrics": query_metrics,
-            })
+            }
+            for metric in _RETRIEVAL_RANKING_METRICS:
+                metric_values = [
+                    item[metric] for item in query_metrics if item.get(metric) is not None
+                ]
+                query_ids = [
+                    str(item["query_id"]) for item in query_metrics if item.get(metric) is not None
+                ]
+                duplicate_count = len(query_ids) - len(set(query_ids))
+                ci = (
+                    _bootstrap_mean_ci(metric_values, seed_parts=(*row_seed, metric))
+                    if duplicate_count == 0 else (None, None)
+                )
+                row[f"{metric}_n"] = len(metric_values)
+                row[f"{metric}_duplicate_query_count"] = duplicate_count
+                row[metric] = (
+                    mean(metric_values)
+                    if metric_values and duplicate_count == 0 else None
+                )
+                row[f"{metric}_ci_low"] = ci[0]
+                row[f"{metric}_ci_high"] = ci[1]
+            rows.append(row)
     return sorted(
         rows,
         key=lambda row: (
@@ -993,8 +998,10 @@ def chunking_panel_scores(
     The same Dense/BM25/Hybrid configuration IDs and the intersection of
     evaluable query IDs are used for every chunker configuration in a dataset.
     """
-    if metric not in {"recall", "ndcg"}:
-        raise ValueError("Chunking panel metric must be 'recall' or 'ndcg'.")
+    if metric not in _RETRIEVAL_RANKING_METRICS:
+        raise ValueError(
+            f"Chunking panel metric must be one of {_RETRIEVAL_RANKING_METRICS}."
+        )
     families = ("Dense", "BM25", "Hybrid")
     baseline_ids: dict[str, set[str]] = {family: set() for family in families}
     grouped: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
@@ -1261,8 +1268,10 @@ def chunking_panel_pairwise_comparisons(
     within each dataset. These are exploratory pairwise intervals; no
     multiple-comparison adjustment is applied.
     """
-    if metric not in {"recall", "ndcg"}:
-        raise ValueError("Chunking panel metric must be 'recall' or 'ndcg'.")
+    if metric not in _RETRIEVAL_RANKING_METRICS:
+        raise ValueError(
+            f"Chunking panel metric must be one of {_RETRIEVAL_RANKING_METRICS}."
+        )
     scored = chunking_panel_scores(rows, metric)
     all_datasets = sorted({
         str(row.get("dataset") or "")
@@ -1601,12 +1610,13 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
 
     def configuration_label(row: Mapping[str, Any]) -> str:
         """Show human-readable parameter values while keeping the ID internal."""
-        parameters = row.get("configuration") or {}
-        settings = " · ".join(
-            f"{key}={value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)}"
-            for key, value in parameters.items()
+        from ragbench.core.configuration import format_configuration_label
+
+        label = format_configuration_label(
+            row.get("strategy"),
+            row.get("configuration"),
+            fallback=str(row.get("configuration_id") or "configurazione"),
         )
-        label = f"{row['strategy']} · {settings}" if settings else str(row["strategy"])
         if not row.get("runnable", True):
             label += f" · esclusa: {row.get('reason')}"
         return label
@@ -2125,8 +2135,8 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             dcc.Dropdown(
                                 id="chunking-panel-metric",
                                 options=[
-                                    {"label": "Recall@K", "value": "recall"},
-                                    {"label": "nDCG@K", "value": "ndcg"},
+                                    {"label": _RETRIEVAL_RANKING_LABELS[metric], "value": metric}
+                                    for metric in _RETRIEVAL_RANKING_METRICS
                                 ],
                                 value="recall", clearable=False,
                             ),
@@ -2187,8 +2197,8 @@ def create_app(output_root: str | Path = "results/experiments", config_dir: str 
                             dcc.Dropdown(
                                 id="retrieval-interaction-metric",
                                 options=[
-                                    {"label": "Recall", "value": "recall"},
-                                    {"label": "nDCG", "value": "ndcg"},
+                                    {"label": _RETRIEVAL_RANKING_LABELS[metric], "value": metric}
+                                    for metric in _RETRIEVAL_RANKING_METRICS
                                 ],
                                 value="recall", clearable=False,
                             ),

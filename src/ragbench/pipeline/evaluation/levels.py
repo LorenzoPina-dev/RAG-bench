@@ -375,7 +375,7 @@ def delta_metriche_retrieval(
         left = (baseline.get(level) or {}).get("metrics") or {}
         right = (candidate.get(level) or {}).get("metrics") or {}
         out[level] = {}
-        for metric in ("precision", "recall", "mrr", "map", "ndcg", "hit_rate"):
+        for metric in ("precision", "recall", "f1", "mrr", "map", "ndcg", "hit_rate"):
             a, b = left.get(metric), right.get(metric)
             out[level][metric] = (
                 float(b) - float(a)

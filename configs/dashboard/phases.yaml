@@ -21,7 +21,7 @@ dashboard:
       primary_metric: q_success
     retrieval:
       label: "Retrieval"
-      default_metrics: [retrieval.sentence_strict.metrics.ndcg, retrieval.sentence_strict.metrics.recall, evidence_diagnostics.evidence_coverage_at_k, execution_time]
+      default_metrics: [retrieval.sentence_strict.metrics.ndcg, retrieval.sentence_strict.metrics.recall, retrieval.sentence_strict.metrics.f1, evidence_diagnostics.evidence_coverage_at_k, execution_time]
       primary_metric: s_ndcg
     reranking:
       label: "Reranking"

@@ -74,6 +74,7 @@ class MetricheRetrieval:
 NOMI_METRICHE = (
     "precision",
     "recall",
+    "f1",
     "mrr",
     "reciprocal_rank",
     "ndcg",
@@ -270,9 +271,12 @@ def calcola_metriche_ranking_con_pareggi(
         retrieved_count_at_k += len(group)
         rank_position += len(group)
 
+    precision = expected_hits / k
+    recall = expected_hits / total_relevant
     metrics = {
-        "precision": expected_hits / k,
-        "recall": expected_hits / total_relevant,
+        "precision": precision,
+        "recall": recall,
+        "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0,
         "mrr": expected_mrr,
         "reciprocal_rank": expected_mrr,
         "ndcg": expected_dcg / idcg if idcg else 0.0,
@@ -366,11 +370,15 @@ def calcola_con_ir_measures(
         "hit_rate": HitRate @ k,
     }
     results = ir_measures.calc_aggregate(list(measures.values()), qrels, run)
-    return {
+    output = {
         name: float(results[metric])
         for name, metric in measures.items()
         if metric in results
     }
+    if "precision" in output and "recall" in output:
+        p, r = output["precision"], output["recall"]
+        output["f1"] = 2 * p * r / (p + r) if p + r else 0.0
+    return output
 
 
 def valuta_retrieval_campione(
@@ -461,22 +469,7 @@ def valuta_retrieval_campione(
 
 def aggrega_metriche(risultati: Sequence[dict[str, Any]], level: str) -> dict[str, Any]:
     """Aggregate query-level metrics with explicit sample counts and quantiles."""
-    nomi = (
-        "precision",
-        "recall",
-        "mrr",
-        "reciprocal_rank",
-        "ndcg",
-        "dcg",
-        "map",
-        "hit_rate",
-        "retrieved_count_at_k",
-        "relevant_count_at_k",
-        "first_relevant_rank",
-        "first_relevant_rank_min",
-        "first_relevant_rank_max",
-        "first_relevant_rank_at_k",
-    )
+    nomi = NOMI_METRICHE
     values: dict[str, list[float]] = {name: [] for name in nomi}
     n_evaluable = 0
     excluded: dict[str, int] = {}
