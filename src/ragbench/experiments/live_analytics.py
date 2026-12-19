@@ -194,12 +194,29 @@ def _query_processing_diagnostics(
             or {}
         )
         transform_status = str(block.get("transform_status") or "")
-        is_attempted = bool(block.get("transform_attempted"))
+        strategy = str(record.get("strategy") or block.get("strategy") or "").lower()
+        explicit_attempted = block.get("transform_attempted")
         transform_success = block.get("transform_success")
         try:
             transform_succeeded = float(transform_success) == 1.0
         except (TypeError, ValueError):
             transform_succeeded = False
+
+        # Older artifacts did not persist transform_attempted/status. Recover
+        # their semantics from strategy + transform_success/error so opening an
+        # existing experiment does not mislabel every LLM failure as baseline.
+        if explicit_attempted is None:
+            is_attempted = (
+                strategy not in {"none", "baseline", ""}
+                and (
+                    transform_success is not None
+                    or bool(block.get("transform_error"))
+                )
+            )
+            is_passthrough = strategy in {"none", "baseline", ""}
+        else:
+            is_attempted = bool(explicit_attempted)
+            is_passthrough = transform_status == "passthrough"
 
         attempted += int(is_attempted)
         succeeded += int(is_attempted and transform_succeeded)
@@ -208,8 +225,11 @@ def _query_processing_diagnostics(
             or record.get("status") == "failed"
             or (is_attempted and not transform_succeeded)
         )
-        passthrough += int(transform_status == "passthrough")
-        fallback += int(bool(block.get("transform_fallback_used")))
+        passthrough += int(is_passthrough)
+        fallback += int(
+            bool(block.get("transform_fallback_used"))
+            or (is_attempted and not transform_succeeded and bool(block.get("transform_error")))
+        )
         cache_hits += int(bool(block.get("transform_cache_hit")))
 
         error = block.get("transform_error")
@@ -652,7 +672,7 @@ def build_live_analytics(
                 phase,
                 (metric_records[0].get("metrics") or {}) if metric_records else {},
             )
-            phase_rows.append({
+            phase_row = {
                 **row_base,
                 "primary_metric_label": metric_label,
                 "primary_metric_direction": direction,
@@ -662,10 +682,13 @@ def build_live_analytics(
                     if (number := _number(record.get("execution_time"))) is not None
                 ) if metric_records else None,
                 "metrics_summary": _phase_metric_summary(phase, metric_records),
-                **({
-                    "query_processing_diagnostics": _query_processing_diagnostics(metric_records)
-                } if phase == "query_processing" else {}),
-            })
+            }
+            if phase == "query_processing":
+                query_diagnostics = _query_processing_diagnostics(metric_records)
+                phase_row["query_processing_diagnostics"] = query_diagnostics
+                if query_diagnostics["failed_transforms"]:
+                    phase_row["status"] = "failed"
+            phase_rows.append(phase_row)
 
     chunking_rows.sort(key=lambda row: (
         not bool(row.get("eligible")),
