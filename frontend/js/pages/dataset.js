@@ -298,7 +298,7 @@
     '<section class="bench-panel"><div class="panel-head"><div><h3>Task del dataset</h3><p class="panel-sub">' +
       fmt(profile.tasks_total == null ? tasks.length : profile.tasks_total, 0) +
       ' task totali; ' + fmt(tasks.length, 0) +
-      ' ID disponibili nella tabella. Seleziona un ID per vedere domanda e testi annotati.</p></div></div>' +
+      ' task visibili nella tabella. Seleziona il numero progressivo per aprire domanda e testi annotati.</p></div></div>' +
       tasksTable(tasks) +
       '<div id="dataset-task-detail" class="dataset-task-detail-host"><p class="chart-empty">Seleziona un ID per mostrare la domanda e il testo con le frasi gold evidenziate.</p></div></section>' +
     '<p class="fine-print">Cache persistente: ' + dom.esc((profile.token_cache || {}).directory || 'results/dataset_analysis/token_counts') +
