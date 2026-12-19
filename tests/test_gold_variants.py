@@ -1,5 +1,6 @@
 from ragbench.datasets.loader import normalizza_campione
 from ragbench.datasets.normalization import canonicalize_task_records
+from ragbench.datasets.profile import build_dataset_task_detail
 from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
 from ragbench.evaluation.metrics.retrieval.core import valuta_retrieval_campione
 
@@ -46,6 +47,16 @@ def test_conflicting_annotators_keep_one_task_and_two_independent_gold_sets():
     assert all(v["all_relevant_sentence_keys"] for v in sample.gold_variants)
     response_variants = canonical[0]["_ragbench_task"]["response_variants"]
     assert {v["generation_model_name"] for v in response_variants} == {"GPT", "Claude"}
+
+    detail = build_dataset_task_detail(sample)
+    generators_by_annotator = {
+        variant["annotating_model_name"]: sorted(
+            item["generation_model_name"]
+            for item in variant["source_generators"]
+        )
+        for variant in detail["gold_variants"]
+    }
+    assert generators_by_annotator == {"GPT": ["GPT"], "Claude": ["Claude"]}
 
     chunks = [
         {"chunk_id": "c1", "question_id": "0", "doc_idx": 0, "text": "The pump failed."},
@@ -115,7 +126,16 @@ def test_identical_gold_repeated_for_two_generators_is_one_annotator_variant_eve
 
     assert len(sample.gold_variants) == 1
     assert sample.gold_variants[0]["annotating_model_name"] == "gpt-4-turbo-2024-04-09"
-    assert task["gold_variant_count"] == 1
+    assert {
+        item["generation_model_name"]
+        for item in sample.gold_variants[0]["source_generators"]
+    } == {"gpt-4", "claude-3-haiku"}
+    detail = build_dataset_task_detail(sample)
+    assert {
+        item["generation_model_name"]
+        for item in detail["gold_variants"][0]["source_generators"]
+    } == {"gpt-4", "claude-3-haiku"}
+    task["gold_variant_count"] == 1
     assert len(task["response_variants"]) == 2
     assert {v["generation_model_name"] for v in task["response_variants"]} == {
         "gpt-4", "claude-3-haiku"
