@@ -494,7 +494,7 @@ def summarize_dataset_samples(
 
     task_rows = []
     task_doc_token_counts = []
-    for task in task_records:
+    for task_index, task in enumerate(task_records):
         hashes = task["document_hashes"]
         token_total = (
             sum(embedding_tokens_by_hash[digest] for digest in hashes)
@@ -508,6 +508,11 @@ def summarize_dataset_samples(
             "sentences": task["sentences"],
             "document_words": task["document_words"],
             "question_words": task["question_words"],
+            "question_tokens_embedding": (
+                question_token_values[task_index]
+                if embedding_status["available"] and task_index < len(question_token_values)
+                else None
+            ),
             "document_tokens_embedding": token_total,
             "relevant_annotations": task["relevant_annotations"],
             "utilized_annotations": task["utilized_annotations"],
