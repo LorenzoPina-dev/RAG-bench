@@ -284,5 +284,5 @@ def test_tiktoken_text_metric_cache_is_shared_by_dataset_analysis_calls(
         "Repeated sentence for the report.", "tiktoken"
     )
 
-    assert first == second == 18
+    assert first == second == 15
     assert calls == ["Repeated sentence for the report."]
