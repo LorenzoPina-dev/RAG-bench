@@ -7,11 +7,13 @@
     ['dataset', 'Dataset', 'overview'],
     ['studio', 'Esperimenti', 'studio'],
     ['runs', 'Avanzamento', 'runs'],
-    ['validation', 'Risultati', 'overview'],
+    ['phase-results', 'Risultati per fase', 'overview'],
+    ['validation', 'Validation Lab', 'overview'],
   ];
   const ROUTE_LABELS = {
     ...Object.fromEntries(NAV_WORKSPACE.map(([route, label]) => [route, label])),
     overview: 'Overview',
+    'phase-results': 'Risultati per fase',
     'test-results': 'Test Results',
     explorer: 'Pipeline Explorer',
     artifacts: 'Artifacts',
@@ -20,7 +22,7 @@
     comparison: 'Analisi comparativa',
   };
   // Views that cannot render without a persisted experiment snapshot.
-  const EXPERIMENT_ROUTES = new Set(['overview', 'validation', 'explorer', 'lineage', 'artifacts']);
+  const EXPERIMENT_ROUTES = new Set(['overview', 'phase-results', 'validation', 'explorer', 'lineage', 'artifacts']);
 
   const state = {
     context: null,
