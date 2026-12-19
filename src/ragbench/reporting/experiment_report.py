@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Mapping
 import pandas as pd
 import yaml
+from ragbench.core.configuration import format_configuration_label
 from ragbench.reporting.phase_report import PHASE_SPEC, genera_relazione_fase
 from ragbench.evaluation.metric_contract import STAGED_TO_LEGACY_SECTION
 
@@ -34,6 +35,11 @@ def flatten_result_record(record: Mapping[str, Any]) -> dict[str, Any]:
     configuration = record.get("configuration") or {}
     if isinstance(configuration, Mapping):
         flat.update(configuration)
+    flat["configuration_label"] = format_configuration_label(
+        record.get("strategy"),
+        configuration if isinstance(configuration, Mapping) else None,
+        fallback=flat["configuration"],
+    )
     for section, payload in metrics.items():
         name = SECTION_ALIASES.get(str(section), str(section))
         flat.update(_flatten(payload, name))
@@ -105,7 +111,7 @@ def generate_experiment_phase_report(
     grouped = task_frame.groupby("configuration", sort=False)
     comparison = grouped[numeric].mean(numeric_only=True).reset_index()
     first_values = grouped.first().reset_index()
-    for column in ("strategy", "chunk_size", "chunk_overlap", "top_k", "candidate_k",
+    for column in ("strategy", "configuration_label", "chunk_size", "chunk_overlap", "top_k", "candidate_k",
                    "final_k", "similarity", "fusion", "num_rewrites", "examples_count",
                    "templates", "context_budget_tokens"):
         if column in first_values.columns and column not in comparison.columns:

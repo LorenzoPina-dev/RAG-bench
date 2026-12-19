@@ -5,6 +5,7 @@ retriever caches, temporary indices, and task-isolation checks.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from llama_index.core.vector_stores import (
@@ -12,9 +13,11 @@ from llama_index.core.vector_stores import (
     MetadataFilters,
 )
 
+import ragbench.config as config
 from ragbench.retrieval.bm25 import build_bm25_retriever, nodes_for_question
 from ragbench.retrieval.dense import build_dense_retriever
 from ragbench.retrieval.hybrid import WeightedHybridRetriever
+from ragbench.utils.hashing import stable_hash
 
 
 class RetrievalRuntime:
@@ -65,12 +68,26 @@ class RetrievalRuntime:
                     f"the active task ({expected_task}); got {actual_task!r}."
                 )
 
+    def _bm25_persist_dir(self, scoped_nodes: List[Any]) -> Optional[Path]:
+        chunk_ids = [
+            str((getattr(n, "metadata", {}) or {}).get("chunk_id") or "")
+            for n in scoped_nodes
+        ]
+        if not chunk_ids or not all(chunk_ids):
+            return None
+        digest = stable_hash({"chunk_ids": chunk_ids}, 16)
+        return Path(config.RESULTS_DIR) / ".bm25-cache" / digest
+
     def _build(self, *, filters=None, index=None, nodes=None):
         """Build a retriever from the strategy's actual, explicitly scoped inputs."""
         target = index or self.indice
         scoped_nodes = list(nodes if nodes is not None else getattr(target, "nodes", []))
         if self.cfg.retrieval == "sparse":
-            return build_bm25_retriever(scoped_nodes, self.cfg.pool_size)
+            return build_bm25_retriever(
+                scoped_nodes,
+                self.cfg.pool_size,
+                persist_dir=self._bm25_persist_dir(scoped_nodes),
+            )
         if target is None or getattr(target, "index", None) is None:
             raise ValueError(
                 f"{self.cfg.retrieval} retrieval requires a vector index built from persisted embeddings."
@@ -80,7 +97,9 @@ class RetrievalRuntime:
             return dense
         if self.cfg.retrieval == "hybrid":
             sparse = build_bm25_retriever(
-                scoped_nodes, self.cfg.sparse_top_k or self.cfg.pool_size
+                scoped_nodes,
+                self.cfg.sparse_top_k or self.cfg.pool_size,
+                persist_dir=self._bm25_persist_dir(scoped_nodes),
             )
             use_rrf = str(self.cfg.hybrid_fusion).lower() == "rrf"
             return WeightedHybridRetriever(

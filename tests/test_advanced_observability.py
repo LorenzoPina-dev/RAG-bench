@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 from llama_index.core.callbacks.schema import CBEventType, EventPayload
 
-from ragbench.experiments.dashboard_studio import load_node_task_records
+from ragbench.experiments.runtime import load_node_task_records
 from ragbench.experiments.lineage import (
     mark_running_configuration_nodes_failed,
     record_configuration_node,

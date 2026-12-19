@@ -149,6 +149,7 @@ Entrambi i livelli calcolano le stesse metriche:
 
 - Precision@K
 - Recall@K
+- F1@K
 - MRR
 - nDCG@K
 - MAP@K
@@ -465,6 +466,25 @@ end-to-end con chunking reale, valutazione e report su dataset sintetico.
 - I risultati prodotti con versioni precedenti del codice non sono
   confrontabili con le run attuali: usare solo run con lo stesso manifest e la
   stessa versione.
+
+
+## Frontend workspace
+
+La UI principale è un workspace FastAPI + JavaScript, senza dashboard Dash
+parallele:
+
+```powershell
+uv sync --extra frontend
+uv run python frontend/server.py --results-dir results/experiments --config-dir configs --port 8070
+```
+
+Aprire http://127.0.0.1:8070. Il workspace raccoglie analisi Dataset, selezione
+delle configurazioni sperimentali, avanzamento live e risultati. I dettagli
+tecnici (lineage, explorer e artefatti) restano accessibili dalle viste interne.
+
+Per il protocollo scientifico, incluso il pannello fixed chunker × Dense/BM25/Hybrid,
+gli snapshot Validation immutabili e il blocco di conferma/Test, consultare
+[docs/experimental_protocol.md](docs/experimental_protocol.md).
 
 
 ## Audit e studio RAG-Bench

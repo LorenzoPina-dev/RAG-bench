@@ -10,7 +10,7 @@ from .analyze import cmd_chunking_study, cmd_study
 from .evaluate import cmd_audit, cmd_datasets
 from .report import cmd_compare, cmd_final_report, cmd_list_runs, cmd_report
 from .run import cmd_run
-from .pipeline import cmd_dashboard, cmd_dashboard_pipeline, cmd_phase_report, cmd_run_pipeline
+from .pipeline import cmd_phase_report, cmd_run_pipeline
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -190,8 +190,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_pipeline.add_argument("--samples", type=int, default=0,
                             help="0 = tutti i task del sotto-dataset.")
     p_pipeline.add_argument("--select", action="append", default=[],
-                            metavar="FASE=top|best_k:N|all",
+                            metavar="FASE=top|best_k:N|per_strategy|all",
                             help="Politica per la fase upstream; ripetibile.")
+    p_pipeline.add_argument("--selection-experiment-id", default=None,
+                            help="Esperimento validation completato con selection congelata (run confirmation).")
     p_pipeline.add_argument("--experiment-id", default=None)
     p_pipeline.add_argument("--output-root", default=None)
     p_pipeline.add_argument("--config-dir", default=None)
@@ -199,31 +201,43 @@ def build_parser() -> argparse.ArgumentParser:
     p_pipeline.add_argument("--no-ragas", action="store_true")
     p_pipeline.set_defaults(func=cmd_run_pipeline)
 
-    p_dashboard = sub.add_parser(
-        "dashboard", help="Apre la dashboard interattiva di un esperimento staged."
+    p_validate_confirm = sub.add_parser(
+        "run-validation-confirmation",
+        help="Esegue grid search per strategia su validation, congela i vincitori e conferma su test.",
     )
-    p_dashboard.add_argument("--experiment-id", required=True)
-    p_dashboard.add_argument("--results-dir", default="results/experiments")
-    p_dashboard.add_argument("--port", type=int, default=8050)
-    p_dashboard.set_defaults(func=cmd_dashboard)
+    p_validate_confirm.add_argument("--dataset", default="techqa")
+    p_validate_confirm.add_argument("--phases", default="all",
+                                    help="Fasi separate da virgola; default configurate.")
+    p_validate_confirm.add_argument("--samples", type=int, default=0,
+                                    help="0 = tutti i task del sotto-dataset.")
+    p_validate_confirm.add_argument("--select", action="append", default=[],
+                                    metavar="FASE=top|best_k:N|per_strategy|all",
+                                    help="Override della politica; default workflow per_strategy.")
+    p_validate_confirm.add_argument("--experiment-id", default=None,
+                                    help="ID dell'esperimento validation (comparison).")
+    p_validate_confirm.add_argument("--confirmation-experiment-id", default=None)
+    p_validate_confirm.add_argument("--output-root", default=None)
+    p_validate_confirm.add_argument("--config-dir", default=None)
+    p_validate_confirm.add_argument("--primary-metric", default=None)
+    p_validate_confirm.add_argument("--resume", action="store_true")
+    p_validate_confirm.add_argument("--no-ragas", action="store_true")
+    from .pipeline import cmd_run_validation_confirmation
+    p_validate_confirm.set_defaults(func=cmd_run_validation_confirmation)
 
-    p_studio = sub.add_parser(
-        "experiment-studio",
-        help="Configura, avvia e monitora esperimenti staged in tempo reale.",
+    p_study_pipe = sub.add_parser(
+        "study-pipeline",
+        help="Esegue la pipeline completa a 4 fasi: baseline -> 26 esperimenti isolati -> ablation -> test finale.",
     )
-    p_studio.add_argument("--results-dir", default="results/experiments")
-    p_studio.add_argument("--config-dir", default=None)
-    p_studio.add_argument("--port", type=int, default=8050)
-    from .pipeline import cmd_experiment_studio
-    p_studio.set_defaults(func=cmd_experiment_studio)
-
-    p_dash_pipe = sub.add_parser(
-        "dashboard-pipeline",
-        help="Ispeziona i log JSON della pipeline (chunking/embedding/retrieval/rerank/generation).",
-    )
-    p_dash_pipe.add_argument("--results-dir", default="results")
-    p_dash_pipe.add_argument("--port", type=int, default=8051)
-    p_dash_pipe.set_defaults(func=cmd_dashboard_pipeline)
+    p_study_pipe.add_argument("--dataset", default="techqa", choices=["techqa", "cuad"])
+    p_study_pipe.add_argument("--samples", type=int, default=0)
+    p_study_pipe.add_argument("--experiment-id", default=None)
+    p_study_pipe.add_argument("--output-root", default=None)
+    p_study_pipe.add_argument("--config-dir", default=None)
+    p_study_pipe.add_argument("--resume", action="store_true", default=True)
+    p_study_pipe.add_argument("--no-ragas", action="store_true")
+    p_study_pipe.add_argument("--dry-run", action="store_true")
+    from .pipeline import cmd_study_pipeline
+    p_study_pipe.set_defaults(func=cmd_study_pipeline)
 
     p_phase_report = sub.add_parser(
         "phase-report", help="Genera il report scientifico di una fase staged."

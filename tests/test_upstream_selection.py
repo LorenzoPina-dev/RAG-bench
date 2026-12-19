@@ -48,6 +48,34 @@ def test_prompting_selection_uses_generation_f1():
     assert select_upstream_configurations(records, "prompting")[0]["configuration_id"] == "p2"
 
 
+def test_prompting_selection_keeps_all_families_without_verified_reference():
+    records = [
+        {
+            "configuration_id": "p-zero",
+            "example_id": "task-1",
+            "status": "completed",
+            "strategy": "zero_shot",
+            "metrics": {"generation": {"token_f1": None}},
+        },
+        {
+            "configuration_id": "p-few",
+            "example_id": "task-1",
+            "status": "completed",
+            "strategy": "few_shot",
+            "metrics": {"generation": {"token_f1": None}},
+        },
+    ]
+    selected = select_upstream_configurations(
+        records, "prompting", SelectionPolicy(mode="per_strategy")
+    )
+    assert {row["configuration_id"] for row in selected} == {"p-zero", "p-few"}
+    assert all(
+        row["selection_reason"]
+        == "all_configurations_when_primary_metric_unavailable"
+        for row in selected
+    )
+
+
 @pytest.mark.parametrize("mode,k", [("unknown", 1), ("best_k", 0), ("top", 0)])
 def test_invalid_selection_policy_is_rejected(mode, k):
     with pytest.raises(ValueError):
@@ -133,6 +161,80 @@ def test_query_processing_selection_keeps_all_configurations_for_downstream_eval
     selected = select_upstream_configurations(records, "query_processing", SelectionPolicy("top"))
     assert {row["configuration_id"] for row in selected} == {"intermittent", "reliable"}
     assert all(row["selection_reason"] == "all_configurations_required_for_downstream_evaluation" for row in selected)
+
+
+def test_query_processing_downstream_ranking_uses_retrieval_not_transform_success():
+    records = [
+        {
+            "configuration_id": "transform-only-winner",
+            "strategy": "rewriting",
+            "example_id": "task-1",
+            "metrics": {
+                "query_processing": {"transform_success": 1.0},
+                "retrieval": {"sentence_strict": {"metrics": {"ndcg": 0.2}}},
+            },
+        },
+        {
+            "configuration_id": "retrieval-winner",
+            "strategy": "rewriting",
+            "example_id": "task-1",
+            "metrics": {
+                "query_processing": {"transform_success": 0.5},
+                "retrieval": {"sentence_strict": {"metrics": {"ndcg": 0.9}}},
+            },
+        },
+    ]
+    ranked = rank_upstream_configurations(records, "query_processing")
+    assert [row["configuration_id"] for row in ranked] == [
+        "retrieval-winner",
+        "transform-only-winner",
+    ]
+    assert all(row["primary_metric"] == "s_ndcg" for row in ranked)
+    assert all(row["strategy"] == "rewriting" for row in ranked)
+
+
+def test_per_strategy_selection_picks_best_per_family():
+    records = [
+        {**_record("dense-a", 0.9), "strategy": "dense"},
+        {**_record("dense-b", 0.8), "strategy": "dense"},
+        {**_record("sparse-a", 0.7), "strategy": "sparse"},
+        {**_record("hybrid-a", 0.6), "strategy": "hybrid"},
+        {**_record("hybrid-b", 0.5), "strategy": "hybrid"},
+    ]
+    selected = select_upstream_configurations(
+        records, "retrieval", SelectionPolicy(mode="per_strategy")
+    )
+    assert [row["configuration_id"] for row in selected] == [
+        "dense-a",
+        "sparse-a",
+        "hybrid-a",
+    ]
+
+
+def test_chunking_per_strategy_uses_strategy_metadata():
+    def chunk_record(config, strategy, integrity):
+        return {
+            "configuration_id": config,
+            "strategy": strategy,
+            "example_id": "task-1",
+            "metrics": {"chunking": {
+                "gold": {"gold_span_integrity_single_chunk": integrity},
+                "overlap_redundancy": {"word_duplication_rate": 0.0},
+            }},
+        }
+
+    records = [
+        chunk_record("fixed-small", "fixed", 0.4),
+        chunk_record("fixed-large", "fixed", 0.8),
+        chunk_record("recursive", "recursive", 0.6),
+    ]
+    selected = select_upstream_configurations(
+        records, "chunking", SelectionPolicy(mode="per_strategy", pareto=False)
+    )
+    assert [row["configuration_id"] for row in selected] == [
+        "fixed-large",
+        "recursive",
+    ]
 
 
 def test_chunking_selection_policy_accepts_custom_weights_and_pareto_toggle():

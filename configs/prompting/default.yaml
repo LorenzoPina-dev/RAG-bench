@@ -1,11 +1,9 @@
-prompting:
+﻿prompting:
   zero_shot:
-    templates: [basic, context_aware]
+    templates: [basic]
   few_shot:
-    examples_count: [1, 2, 3, 5]
+    examples_count: [2]
   structured:
-    templates:
-      - role_based
-      - context_question_instructions
-      - citation_required
-      - json_output
+    templates: [json_grounding]
+  query_decomposition:
+    max_subqueries: [3]

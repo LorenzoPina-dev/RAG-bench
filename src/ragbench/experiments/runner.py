@@ -90,11 +90,11 @@ def _stage_config(
 
     if phase == "chunking":
         cfg["chunker"] = strategy
-        if strategy in {"fixed", "recursive"}:
+        if strategy in {"fixed", "recursive", "sentence"} and "chunk_size" in values:
             cfg["chunker_kwargs"] = {
                 key: value
                 for key, value in values.items()
-                if key in {"chunk_size", "chunk_overlap", "separators"}
+                if key in {"chunk_size", "chunk_overlap", "separators", "overlap_sentences"}
             }
         elif strategy == "sentence":
             cfg["chunker_kwargs"] = {
@@ -106,6 +106,8 @@ def _stage_config(
                 "similarity_threshold": values["similarity_threshold"],
                 "buffer_size": values["buffer_size"],
             }
+            if "max_chunk_size" in values:
+                cfg["chunker_kwargs"]["max_chunk_size"] = values["max_chunk_size"]
         elif strategy == "sentence_window":
             cfg["chunker_kwargs"] = {"window_size": values["window_size"]}
         elif strategy == "hierarchical":
@@ -129,6 +131,8 @@ def _stage_config(
         cfg["top_k"] = values["final_k"]
         cfg["rerank_top_n"] = values["final_k"]
         cfg["reranker"] = strategy
+        if "candidate_k" in values:
+            cfg["candidate_k"] = int(values["candidate_k"])
         cfg["reranker_model"] = (
             values["models"] if strategy == "cross_encoder" else None
         )
@@ -136,19 +140,25 @@ def _stage_config(
             "scoring_methods", "relevance_score"
         )
     elif phase == "query_processing":
+        query_values = dict(values)
+        if "methods" in query_values and "method" not in query_values:
+            query_values["method"] = query_values.pop("methods")
         cfg["query_transform"] = "hyde" if strategy == "hyde" else strategy
-        cfg["query_processing_kwargs"] = dict(values)
+        cfg["query_processing_kwargs"] = query_values
     elif phase == "prompting":
         cfg["prompting"] = strategy
         cfg["prompting_kwargs"] = {
             key: value
             for key, value in values.items()
-            if key in {"templates", "examples_count"}
+            if key == "examples_count"
         }
         if "templates" in values:
             cfg["prompting_kwargs"]["template"] = values["templates"]
-        if "examples_count" in values:
-            cfg["prompting_kwargs"]["examples_count"] = values["examples_count"]
+        if strategy == "query_decomposition":
+            cfg["query_transform"] = "decomposition"
+            cfg["query_processing_kwargs"] = {
+                "max_subqueries": int(values.get("max_subqueries", 3))
+            }
     else:
         raise ValueError(f"Unknown phase {phase!r}.")
 
@@ -1519,6 +1529,7 @@ def run_benchmark(
     esegui_ragas: bool | None = None,
     chunking_configuration_id: str | None = None,
     upstream_configuration_ids: Mapping[str, str] | None = None,
+    selection_experiment_id: str | None = None,
 ) -> dict[str, Any]:
     """Load one RAGBench subset, run requested phases, and store resumable outputs."""
     benchmark = load_benchmark_config(config_dir)
@@ -1543,6 +1554,56 @@ def run_benchmark(
         and "embedding" not in requested
     ):
         requested = ordered_phases(tuple((*requested, "embedding")), benchmark.default_phases)
+    if subset not in benchmark.settings.subsets:
+        raise ValueError(f"Unsupported subset {subset!r}.")
+
+    selection_snapshot = None
+    if split_role == "confirmation":
+        if not selection_experiment_id:
+            raise ValueError(
+                "Confirmation/test requires selection_experiment_id pointing to the completed validation experiment."
+            )
+        from .protocol import assert_split_role_allowed, load_validation_selection
+
+        selection_snapshot = load_validation_selection(
+            output_root or benchmark.settings.output_dir,
+            selection_experiment_id,
+        )
+        requested_selection = {
+            phase: list(ids)
+            for phase, ids in (configuration_ids or {}).items()
+            if ids
+        }
+        if set(requested) != set(requested_selection):
+            raise ValueError(
+                "Confirmation/test requires explicit frozen configuration IDs for every requested phase."
+            )
+        assert_split_role_allowed(
+            split_role=split_role,
+            split_roles=benchmark.settings.split_roles,
+            selection_snapshot=selection_snapshot,
+            selected_configuration_ids=requested_selection,
+            dataset_id=benchmark.settings.dataset_id,
+            dataset_revision=benchmark.settings.revision,
+            dataset_subset=subset,
+            seed=benchmark.settings.seed,
+        )
+        from .protocol import assert_frozen_configuration_ids_available
+
+        available_configurations = {
+            phase: [
+                str(row["configuration_id"])
+                for row in generate_phase_configs(benchmark, phase)
+                if row.get("runnable", True)
+            ]
+            for phase in requested_selection
+        }
+        assert_frozen_configuration_ids_available(
+            requested_selection,
+            available_configurations,
+        )
+    elif selection_experiment_id:
+        raise ValueError("selection_experiment_id is only valid for confirmation/test runs.")
     if subset not in benchmark.settings.subsets:
         raise ValueError(f"Unsupported subset {subset!r}.")
     upstream_consumers = {
@@ -1587,6 +1648,14 @@ def run_benchmark(
             "embedding_model": benchmark.settings.embedding_model,
             "llm": benchmark.settings.llm,
             "mode": benchmark.settings.mode,
+            **(
+                {
+                    "validation_experiment_id": selection_experiment_id,
+                    "validation_selection_id": selection_snapshot["selection_id"],
+                    "validation_selection_primary_metric": selection_snapshot["primary_metric"],
+                }
+                if selection_snapshot else {}
+            ),
         },
     )
     from ragbench.api import load_samples

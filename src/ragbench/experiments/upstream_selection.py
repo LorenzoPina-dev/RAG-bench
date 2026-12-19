@@ -43,8 +43,10 @@ class SelectionPolicy:
     pareto: bool = True
 
     def __post_init__(self) -> None:
-        if self.mode not in {"top", "best_k", "all"}:
-            raise ValueError("Selection mode must be 'top', 'best_k' or 'all'.")
+        if self.mode not in {"top", "best_k", "per_strategy", "all"}:
+            raise ValueError(
+                "Selection mode must be 'top', 'best_k', 'per_strategy' or 'all'."
+            )
         if self.k < 1:
             raise ValueError("Selection k must be >= 1.")
         weights = dict(self.metric_weights)
@@ -81,6 +83,16 @@ def _finite(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _record_strategies(records: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    strategies: dict[str, str] = {}
+    for record in records:
+        config_id = str(record.get("configuration_id") or "")
+        strategy = record.get("strategy")
+        if config_id and strategy and config_id not in strategies:
+            strategies[config_id] = str(strategy)
+    return strategies
+
+
 def _chunking_metric_value(record: Mapping[str, Any], metric: str) -> float | None:
     metrics = record.get("metrics") or {}
     chunking = metrics.get("chunking") or metrics.get("chunking_metrics") or {}
@@ -108,8 +120,10 @@ def _rank_chunking(
     *,
     metric_weights: Mapping[str, float] | None = None,
     pareto: bool = True,
+    strategies: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     weights = dict(metric_weights or DEFAULT_CHUNKING_WEIGHTS)
+    strategies = dict(strategies or _record_strategies(records))
     values: dict[str, dict[str, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
     for record in records:
         if record.get("status", "completed") != "completed":
@@ -194,6 +208,7 @@ def _rank_chunking(
     for config_id in values:
         ranked.append({
             "configuration_id": config_id,
+            "strategy": strategies.get(config_id),
             "primary_metric": "chunking.multi_metric_composite",
             "metric_path": "metrics.chunking",
             "direction": "max",
@@ -222,41 +237,17 @@ def _rank_chunking(
     return ranked
 
 
-def rank_upstream_configurations(
+def _rank_by_primary_metric(
     records: Sequence[Mapping[str, Any]],
-    phase: str,
+    metric_phase: str,
     *,
-    metric_weights: Mapping[str, float] | None = None,
-    pareto: bool = True,
+    strategies: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Rank eligible configurations on identical task populations."""
-    if phase == "query_processing":
-        config_ids = sorted({
-            str(record.get("configuration_id") or "")
-            for record in records
-            if record.get("configuration_id") and record.get("status", "completed") == "completed"
-        })
-        return [
-            {
-                "configuration_id": config_id,
-                "primary_metric": None,
-                "metric_path": None,
-                "direction": "none",
-                "mean": None,
-                "selection_reason": "all_configurations_required_for_downstream_evaluation",
-                "rank": index,
-                "n": None,
-                "common_task_ids": [],
-            }
-            for index, config_id in enumerate(config_ids, start=1)
-        ]
-    if phase == "chunking":
-        return _rank_chunking(records, metric_weights=metric_weights, pareto=pareto)
-
+    strategies = dict(strategies or _record_strategies(records))
     from ragbench.reporting.phase_report import CATALOG
 
-    path = _primary_metric_path(phase)
-    metric_key = primary_metric_key(phase)
+    path = _primary_metric_path(metric_phase)
+    metric_key = primary_metric_key(metric_phase)
     direction = str((CATALOG.get(metric_key) or {}).get("dir") or "max")
     values: dict[str, dict[str, float]] = defaultdict(dict)
     for record in records:
@@ -266,23 +257,28 @@ def rank_upstream_configurations(
         task_id = str(record.get("example_id") or record.get("task_id") or "")
         if not config_id or not task_id:
             continue
-        raw = extract_metric(record, phase)
+        raw = extract_metric(record, metric_phase)
         if raw is None:
             raw = _nested_value(record.get("metrics") or {}, path)
         number = _finite(raw)
         if number is None:
             continue
         if task_id in values[config_id]:
-            raise ValueError(f"Duplicate primary-metric record for {phase}/{config_id}/{task_id}.")
+            raise ValueError(
+                f"Duplicate primary-metric record for {metric_phase}/{config_id}/{task_id}."
+            )
         values[config_id][task_id] = number
     if not values:
         return []
     common_tasks = set.intersection(*(set(task_values) for task_values in values.values()))
     if not common_tasks:
-        raise ValueError(f"No common evaluable task cohort is shared by the {phase} configurations.")
+        raise ValueError(
+            f"No common evaluable task cohort is shared by the {metric_phase} configurations."
+        )
     ranked = [
         {
             "configuration_id": config_id,
+            "strategy": strategies.get(config_id),
             "primary_metric": metric_key,
             "metric_path": ".".join(path),
             "direction": direction,
@@ -299,6 +295,57 @@ def rank_upstream_configurations(
     for rank, row in enumerate(ranked, start=1):
         row["rank"] = rank
     return ranked
+
+
+def rank_upstream_configurations(
+    records: Sequence[Mapping[str, Any]],
+    phase: str,
+    *,
+    metric_weights: Mapping[str, float] | None = None,
+    pareto: bool = True,
+) -> list[dict[str, Any]]:
+    """Rank eligible configurations on identical task populations."""
+    strategies = _record_strategies(records)
+    if phase == "query_processing":
+        downstream_records = [
+            record
+            for record in records
+            if record.get("configuration_id")
+            and record.get("status", "completed") == "completed"
+            and _finite(extract_metric(record, "retrieval")) is not None
+        ]
+        if downstream_records:
+            return _rank_by_primary_metric(
+                downstream_records, "retrieval", strategies=strategies
+            )
+        config_ids = sorted({
+            str(record.get("configuration_id") or "")
+            for record in records
+            if record.get("configuration_id") and record.get("status", "completed") == "completed"
+        })
+        return [
+            {
+                "configuration_id": config_id,
+                "strategy": strategies.get(config_id),
+                "primary_metric": None,
+                "metric_path": None,
+                "direction": "none",
+                "mean": None,
+                "selection_reason": "all_configurations_required_for_downstream_evaluation",
+                "rank": index,
+                "n": None,
+                "common_task_ids": [],
+            }
+            for index, config_id in enumerate(config_ids, start=1)
+        ]
+    if phase == "chunking":
+        return _rank_chunking(
+            records,
+            metric_weights=metric_weights,
+            pareto=pareto,
+            strategies=strategies,
+        )
+    return _rank_by_primary_metric(records, phase, strategies=strategies)
 
 
 def select_upstream_configurations(
@@ -321,10 +368,56 @@ def select_upstream_configurations(
     ranked = rank_upstream_configurations(
         records, phase, metric_weights=resolved.metric_weights, pareto=resolved.pareto
     )
+    if not ranked and phase == "prompting":
+        # Datasets without verified reference answers cannot produce token_f1;
+        # keep every completed prompting family available instead of dropping
+        # the phase or inventing a ranking from generated response text.
+        strategies = _record_strategies(records)
+        config_ids = sorted({
+            str(record.get("configuration_id") or "")
+            for record in records
+            if record.get("configuration_id")
+            and record.get("status", "completed") == "completed"
+        })
+        ranked = [
+            {
+                "configuration_id": config_id,
+                "strategy": strategies.get(config_id),
+                "primary_metric": None,
+                "metric_path": None,
+                "direction": "none",
+                "mean": None,
+                "selection_reason": "all_configurations_when_primary_metric_unavailable",
+                "rank": index,
+                "n": None,
+                "common_task_ids": [],
+            }
+            for index, config_id in enumerate(config_ids, start=1)
+        ]
     if not ranked:
         raise ValueError(f"No eligible {phase} configuration has sufficient finite evaluation metrics.")
-    if phase == "query_processing" or resolved.mode == "all":
+    if phase == "query_processing" and all(
+        row.get("selection_reason") == "all_configurations_required_for_downstream_evaluation"
+        for row in ranked
+    ):
         return ranked
+    if phase == "prompting" and all(
+        row.get("selection_reason") == "all_configurations_when_primary_metric_unavailable"
+        for row in ranked
+    ):
+        return ranked
+    if resolved.mode == "all":
+        return ranked
+    if resolved.mode == "per_strategy":
+        selected: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for row in ranked:
+            key = str(row.get("strategy") or row["configuration_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            selected.append(row)
+        return selected
     if resolved.mode == "top":
         return ranked[:1]
     return ranked[: resolved.k]

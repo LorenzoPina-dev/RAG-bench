@@ -1,0 +1,8 @@
+﻿evaluation:
+  retrieval:
+    metrics: [recall_at_k, precision_at_k, f1_at_k, mrr_at_k, ndcg_at_k, map_at_k, hit_rate_at_k, evidence_recall, evidence_precision, evidence_hit_rate, token_iou, retrieval_latency, context_tokens]
+    k_values: [1, 3, 5, 10, 20]
+  generation:
+    metrics: [exact_match, answer_f1, answer_correctness, answer_relevancy, faithfulness, groundedness, citation_correctness, token_consumption, latency, cost]
+  end_to_end:
+    report: [answer_quality, retrieval_quality, evidence_quality, faithfulness, latency_end_to_end, tokens_per_phase, cost_per_phase, total_cost, errors]

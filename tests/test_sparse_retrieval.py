@@ -38,8 +38,8 @@ def test_sparse_retrieval_uses_question_scoped_bm25_without_vector_index(
     shared_indice = SimpleNamespace(index=None, nodes=[question_a, question_b])
     calls = []
 
-    def fake_bm25(nodes, top_k):
-        calls.append((list(nodes), top_k))
+    def fake_bm25(nodes, top_k, *, persist_dir=None):
+        calls.append((list(nodes), top_k, persist_dir))
         return {"scoped_chunk_ids": [node.metadata["chunk_id"] for node in nodes]}
 
     monkeypatch.setattr(retrieval_runtime, "build_bm25_retriever", fake_bm25)
@@ -61,4 +61,6 @@ def test_sparse_retrieval_uses_question_scoped_bm25_without_vector_index(
     assert len(calls) == 1
     assert calls[0][1] == 5
     assert [node.metadata["task_id"] for node in calls[0][0]] == ["task-a"]
+    assert calls[0][2] is not None
+    assert calls[0][2].parts[-2] == ".bm25-cache"
     assert runtime._temp_indices == {}

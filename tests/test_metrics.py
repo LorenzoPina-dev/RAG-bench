@@ -24,6 +24,7 @@ def test_precision_recall_mrr_ndcg_map_hit():
     assert r.evaluable
     assert r.metrics["precision"] == pytest.approx(2 / 3)
     assert r.metrics["recall"] == pytest.approx(1.0)
+    assert r.metrics["f1"] == pytest.approx(0.8)
     assert r.metrics["mrr"] == pytest.approx(1.0)
     idcg = 1 + 1 / math.log2(3)
     assert r.metrics["ndcg"] == pytest.approx((1 + 1 / math.log2(4)) / idcg)
@@ -35,12 +36,31 @@ def test_ranking_with_irrelevant_first():
     r = calcola_metriche_livello(["x", "a", "c"], ["a", "c"], 3, "chunk")
     assert r.metrics["precision"] == pytest.approx(2 / 3)
     assert r.metrics["recall"] == pytest.approx(1.0)
+    assert r.metrics["f1"] == pytest.approx(0.8)
     assert r.metrics["mrr"] == pytest.approx(0.5)
     idcg = 1 + 1 / math.log2(3)
     assert r.metrics["ndcg"] == pytest.approx(
         (1 / math.log2(3) + 1 / math.log2(4)) / idcg
     )
     assert r.metrics["map"] == pytest.approx((1 / 2 + 2 / 3) / 2)
+
+
+def test_f1_at_k_edge_cases_and_aggregation():
+    from ragbench.evaluation.metrics.retrieval import f1_at_k
+
+    zero = calcola_metriche_livello(["x"], ["a"], 3, "chunk")
+    assert zero.metrics["f1"] == 0.0
+    not_evaluable = calcola_metriche_livello(["a"], [], 3, "chunk")
+    assert not_evaluable.metrics["f1"] is None
+    tied = calcola_metriche_ranking_con_pareggi(
+        [["relevant", "irrelevant"]], ["relevant"], 1, level="sentence"
+    )
+    assert tied.metrics["f1"] == pytest.approx(0.5)
+    assert f1_at_k(["a", "x"], ["a"], 2) == pytest.approx(2 * 0.5 * 1.0 / 1.5)
+    agg = aggrega_metriche(
+        [{"chunk": {"evaluable": True, "metrics": {"f1": 0.8}}}], "chunk"
+    )
+    assert agg["metriche"]["f1"]["mean"] == pytest.approx(0.8)
 
 
 def test_duplicates_do_not_count_twice():

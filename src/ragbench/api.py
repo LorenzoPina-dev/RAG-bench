@@ -289,21 +289,21 @@ __all__ = [
 
 def load_benchmark_config(config_dir=None):
     """Load the phase YAML files and the validated experiment settings."""
-    from ragbench.benchmark_config import load_benchmark_config as load
+    from ragbench.core.configuration import load_benchmark_config as load
 
     return load(config_dir)
 
 
 def generate_phase_configs(config, phase):
     """Expand a phase grid into stable, validated configuration records."""
-    from ragbench.benchmark_config import generate_phase_configs as generate
+    from ragbench.core.configuration import generate_phase_configs as generate
 
     return generate(config, phase)
 
 
 def benchmark_preflight(config):
     """Return config counts and invalid combinations without loading models."""
-    from ragbench.benchmark_config import preflight
+    from ragbench.core.configuration import preflight
 
     return preflight(config)
 

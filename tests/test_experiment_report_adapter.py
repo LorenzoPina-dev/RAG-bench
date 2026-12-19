@@ -19,6 +19,7 @@ def test_flatten_result_record_preserves_phase_metric_paths():
     flat = flatten_result_record(record)
     assert flat["task_id"] == "task-1"
     assert flat["configuration"] == "retrieval-abc"
+    assert flat["configuration_label"] == "dense · top_k=10"
     assert flat["top_k"] == 10
     assert flat["retrieval.sentence_strict.metrics.ndcg"] == 0.75
     assert flat["generation_metrics.token_f1"] == 0.6

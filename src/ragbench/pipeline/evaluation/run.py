@@ -78,7 +78,7 @@ def _stampa_riepilogo(risultato: Dict[str, Any]) -> None:
             f"non_valutabili={blocco.get('n_non_valutabili', 0)}"
         )
         metriche = blocco.get("metriche") or {}
-        for nome in ("precision", "recall", "mrr", "ndcg", "map", "hit_rate"):
+        for nome in ("precision", "recall", "f1", "mrr", "ndcg", "map", "hit_rate"):
             media = (metriche.get(nome) or {}).get("mean")
             if media is not None:
                 print(f"    {nome}: {media:.4f}")
@@ -91,7 +91,7 @@ def _stampa_riepilogo(risultato: Dict[str, Any]) -> None:
                 f"    {livello}: valutabili={blocco.get('n_valutabili', 0)} "
                 f"non_valutabili={blocco.get('n_non_valutabili', 0)}"
             )
-            for nome in ("precision", "recall", "mrr", "ndcg", "map", "hit_rate"):
+            for nome in ("precision", "recall", "f1", "mrr", "ndcg", "map", "hit_rate"):
                 media = (metriche.get(nome) or {}).get("mean")
                 if media is not None:
                     print(f"      {nome}: {media:.4f}")

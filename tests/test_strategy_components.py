@@ -25,6 +25,20 @@ def test_fixed_and_recursive_chunkers_respect_content_token_budget():
         assert all(conta_token(node.get_content()) <= 16 for node in nodes)
 
 
+def test_recursive_chunker_honors_configured_separators():
+    text = "alpha beta gamma delta||epsilon zeta eta theta"
+    splitter = crea_splitter(
+        "recursive", chunk_size=6, chunk_overlap=0, separators=["||"]
+    )
+    nodes = splitter.get_nodes_from_documents([Document(text=text)])
+    assert [node.get_content() for node in nodes] == [
+        "alpha beta gamma delta",
+        "||epsilon zeta eta",
+        "theta",
+    ]
+    assert all(conta_token(node.get_content()) <= 6 for node in nodes)
+
+
 def test_chunk_ids_are_stable_within_each_question():
     nodes = [
         TextNode(text="first", metadata={"question_id": 1, "task_id": "task-a"}),
@@ -86,6 +100,17 @@ def test_sentence_chunker_uses_sentence_overlap():
     ]
 
 
+def test_sentence_chunker_with_token_budget_splits_only_sentences():
+    splitter = crea_splitter("sentence", chunk_size=6, chunk_overlap=2)
+    nodes = splitter.get_nodes_from_documents(
+        [Document(text="Alpha beta. Gamma delta. Epsilon zeta.")]
+    )
+
+    assert nodes
+    assert all(conta_token(node.get_content()) <= 6 for node in nodes)
+    assert all(node.get_content().strip().endswith(".") for node in nodes)
+
+
 def test_weighted_hybrid_falls_back_to_rank_when_scores_are_missing():
     class Retriever:
         def __init__(self, nodes):
@@ -134,3 +159,13 @@ def test_prompt_and_query_transform_respect_grid_parameters():
     )
     result = transform.run(QueryBundle(query_str="original question"))
     assert result.custom_embedding_strs == ["first query", "second query"]
+
+    legacy_transform = costruisci_query_transform(
+        "expansion", lambda: FakeLLM(), num_expansions=1, methods="related_terms"
+    )
+    assert legacy_transform.method == "related_terms"
+
+    list_transform = costruisci_query_transform(
+        "expansion", lambda: FakeLLM(), num_expansions=1, methods=["synonyms", "related_terms"]
+    )
+    assert list_transform.method == "synonyms"

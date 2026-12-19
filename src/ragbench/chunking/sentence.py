@@ -8,7 +8,7 @@ from llama_index.core.schema import BaseNode, TextNode
 
 from ragbench.offsets import collapse_ws, locate_span, normalize_with_map, source_offsets
 
-from .tokenizer import split_sentences
+from .tokenizer import count_tokens, split_sentences
 
 _SOURCE_SENTENCES_KEY = "source_sentences"
 
@@ -75,28 +75,47 @@ class SentenceChunker:
         sentences_per_chunk: int = 1,
         overlap_sentences: int = 0,
         sentence_splitter: Callable[[str], list[str]] | None = None,
+        target_chunk_size: int | None = None,
     ):
-        if sentences_per_chunk < 1:
-            raise ValueError("sentences_per_chunk must be positive.")
-        if not 0 <= overlap_sentences < sentences_per_chunk:
-            raise ValueError("overlap_sentences must be less than sentences_per_chunk.")
+        if target_chunk_size is not None:
+            if int(target_chunk_size) < 1:
+                raise ValueError("target_chunk_size must be positive.")
+            if overlap_sentences < 0:
+                raise ValueError("overlap_sentences cannot be negative.")
+        else:
+            if sentences_per_chunk < 1:
+                raise ValueError("sentences_per_chunk must be positive.")
+            if not 0 <= overlap_sentences < sentences_per_chunk:
+                raise ValueError("overlap_sentences must be less than sentences_per_chunk.")
         self.sentences_per_chunk = sentences_per_chunk
         self.overlap_sentences = overlap_sentences
         self.sentence_splitter = sentence_splitter or split_sentences
+        self.target_chunk_size = int(target_chunk_size) if target_chunk_size is not None else None
 
     def get_nodes_from_documents(
         self, documents, show_progress: bool = False, **kwargs
     ):
         nodes = []
-        step = self.sentences_per_chunk - self.overlap_sentences
+        step = max(1, self.sentences_per_chunk - self.overlap_sentences)
         for document in documents:
             sentences, source = _document_sentences(document, self.sentence_splitter)
             offsets = _sentence_offsets(document.get_content(), sentences)
-            for start in range(0, len(sentences), step):
-                end = min(len(sentences), start + self.sentences_per_chunk)
+            start = 0
+            while start < len(sentences):
+                if self.target_chunk_size is not None:
+                    end = start + 1
+                    while end < len(sentences):
+                        candidate = " ".join(sentences[start : end + 1])
+                        if count_tokens(candidate) > self.target_chunk_size:
+                            break
+                        end += 1
+                    next_start = end if end >= len(sentences) else max(start + 1, end - self.overlap_sentences)
+                else:
+                    end = min(len(sentences), start + self.sentences_per_chunk)
+                    next_start = start + step
                 group = sentences[start:end]
                 if not group:
-                    continue
+                    break
                 metadata = _node_metadata(document)
                 metadata.update(
                     sentence_index=start,
@@ -115,6 +134,7 @@ class SentenceChunker:
                 )
                 if end >= len(sentences):
                     break
+                start = next_start
         return nodes
 
 

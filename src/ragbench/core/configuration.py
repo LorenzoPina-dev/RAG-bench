@@ -60,6 +60,31 @@ class BenchmarkConfig:
     default_phases: tuple[str, ...]
 
 
+def format_configuration_label(
+    strategy: Any,
+    configuration: Mapping[str, Any] | None = None,
+    *,
+    fallback: str = "configurazione",
+) -> str:
+    """Human-readable configuration label: strategy · key=value · ..."""
+    strategy_text = str(strategy or "").strip()
+    values = configuration if isinstance(configuration, Mapping) else {}
+    if not values:
+        return strategy_text or str(fallback)
+    settings = " · ".join(
+        f"{key}="
+        + (
+            str(value)
+            if isinstance(value, str)
+            else "[" + ",".join(str(item) for item in value) + "]"
+            if isinstance(value, (list, tuple))
+            else json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+        )
+        for key, value in values.items()
+    )
+    return f"{strategy_text} · {settings}" if strategy_text else settings
+
+
 def _default_config_dir() -> Path:
     checkout = Path(__file__).resolve().parents[3] / "configs"
     if checkout.is_dir():
@@ -150,6 +175,17 @@ def _config_id(phase: str, values: Mapping[str, Any]) -> str:
 
 
 def _products(params: Mapping[str, Any]):
+    """Expand a compact grid without forcing a Cartesian product."""
+    if "cases" in params:
+        cases = params["cases"]
+        if not isinstance(cases, list) or not cases:
+            raise ValueError("'cases' must be a non-empty list of mappings.")
+        for case in cases:
+            if not isinstance(case, Mapping):
+                raise ValueError("Every explicit configuration case must be a mapping.")
+            yield dict(case)
+        return
+
     keys = [
         key
         for key, value in params.items()
@@ -177,6 +213,9 @@ def generate_phase_configs(
     for strategy, params in grid.items():
         if not isinstance(params, dict):
             raise ValueError(f"{phase}.{strategy} must be a mapping.")
+        if phase == "query_processing" and "methods" in params and "method" not in params:
+            params = {**params, "method": params["methods"]}
+            params.pop("methods", None)
         if phase == "embedding":
             values = {
                 "model": config.settings.embedding_model,
@@ -194,14 +233,68 @@ def generate_phase_configs(
             )
             rows.append(row)
             continue
+        if "variants" in params:
+            variants = params["variants"]
+            if not isinstance(variants, list) or not variants:
+                raise ValueError(f"{phase}.{strategy}.variants must be a non-empty list.")
+            for raw_variant in variants:
+                if not isinstance(raw_variant, dict):
+                    raise ValueError(f"{phase}.{strategy}.variants entries must be mappings.")
+                values = dict(raw_variant)
+                if phase == "chunking" and "overlap_ratio" in values and "chunk_size" in values:
+                    size = int(values["chunk_size"])
+                    ratio = float(values.pop("overlap_ratio"))
+                    if not 0.0 <= ratio < 1.0:
+                        raise ValueError("overlap_ratio must be in [0, 1).")
+                    values["chunk_size"] = size
+                    values["chunk_overlap"] = int(round(size * ratio))
+                if phase == "chunking" and strategy == "recursive" and "separators" in params:
+                    values.setdefault("separators", list(params["separators"]))
+                row = {
+                    "phase": phase,
+                    "strategy": strategy,
+                    "configuration": values,
+                    "runnable": True,
+                    "reason": None,
+                }
+                row["configuration_id"] = _config_id(
+                    phase, {"strategy": strategy, **values}
+                )
+                rows.append(row)
+            continue
+        if (
+            phase == "chunking"
+            and strategy in {"fixed", "recursive", "sentence"}
+            and "chunk_sizes" in params
+            and "overlap_ratio" in params
+        ):
+            sizes = params["chunk_sizes"]
+            if not isinstance(sizes, list) or not sizes:
+                raise ValueError("chunk_sizes must be a non-empty list.")
+            ratio = float(params["overlap_ratio"])
+            if not 0.0 <= ratio < 1.0:
+                raise ValueError("overlap_ratio must be in [0, 1).")
+            for raw_size in sizes:
+                size = int(raw_size)
+                if size < 1:
+                    raise ValueError("chunk_sizes must be positive integers.")
+                overlap = int(round(size * ratio))
+                values = {"chunk_size": size, "chunk_overlap": overlap}
+                if strategy == "recursive" and "separators" in params:
+                    values["separators"] = list(params["separators"])
+                row = {
+                    "phase": phase,
+                    "strategy": strategy,
+                    "configuration": values,
+                    "runnable": True,
+                    "reason": None,
+                }
+                row["configuration_id"] = _config_id(
+                    phase, {"strategy": strategy, **values}
+                )
+                rows.append(row)
+            continue
         products = list(_products(params))
-        if phase == "retrieval" and strategy == "hybrid":
-            products = [
-                values
-                for values in products
-                if values.get("fusion") != "RRF"
-                or values.get("dense_weight") == 0.3
-            ]
         if phase == "reranking" and strategy != "llm":
             products = [
                 {key: value for key, value in values.items() if key != "scoring_methods"}
@@ -242,8 +335,16 @@ def generate_phase_configs(
                     threshold = float(values["similarity_thresholds"])
                     row["configuration"] = {
                         "similarity_threshold": threshold,
-                        "buffer_size": values["buffer_sizes"],
+                        "buffer_size": int(values["buffer_sizes"]),
                     }
+                    if "max_chunk_sizes" in values:
+                        row["configuration"]["max_chunk_size"] = int(
+                            values["max_chunk_sizes"]
+                        )
+                    elif "max_chunk_size" in values:
+                        row["configuration"]["max_chunk_size"] = int(
+                            values["max_chunk_size"]
+                        )
                     if not -1.0 <= threshold <= 1.0:
                         row["runnable"] = False
                         row["reason"] = "cosine_threshold_out_of_range"

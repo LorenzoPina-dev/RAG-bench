@@ -58,6 +58,7 @@ def _ev(*names: str) -> List[str]:
 CATALOG: Dict[str, Dict[str, Any]] = {
     "s_ndcg": {"cols": [_ret("sentence_strict", "ndcg")], "label": "Sentence nDCG@K (strict)", "dir": "max"},
     "s_recall": {"cols": [_ret("sentence_strict", "recall")], "label": "Sentence Recall@K (strict)", "dir": "max"},
+    "s_f1": {"cols": [_ret("sentence_strict", "f1")], "label": "Sentence F1@K (strict)", "dir": "max"},
     "s_precision": {"cols": [_ret("sentence_strict", "precision")], "label": "Sentence Precision@K (strict)", "dir": "max"},
     "s_mrr": {"cols": [_ret("sentence_strict", "mrr")], "label": "Sentence MRR@K (strict)", "dir": "max"},
     "s_map": {"cols": [_ret("sentence_strict", "map")], "label": "Sentence MAP@K (strict)", "dir": "max"},
@@ -100,7 +101,7 @@ CATALOG: Dict[str, Dict[str, Any]] = {
     "e_throughput": {"cols": ["embedding_metrics.embedding_throughput_unique_texts_s"], "label": "Embedding Throughput (texts/s)", "dir": "max"},
 }
 
-RETRIEVAL_SECONDARY = ["s_recall", "s_precision", "s_mrr", "s_map", "s_hit", "si_recall",
+RETRIEVAL_SECONDARY = ["s_recall", "s_f1", "s_precision", "s_mrr", "s_map", "s_hit", "si_recall",
                        "ev_cov", "ev_complete", "ev_mrr", "ev_dup", "tok_cov", "chunk_cov",
                        "requested_k", "ret_count", "ret_tokens"]
 
@@ -334,8 +335,12 @@ class _Ctx:
         self.warnings: List[str] = []
         self.figures: List[Dict[str, str]] = []
         self.table_files: List[str] = []
+        self.labels: Dict[str, str] = {}
         cohort = str(self.manifest.get("cohort_hash") or "")
         self.cohort_label = f"{n_tasks} task" + (f", hash {cohort[:12]}" if cohort else "")
+
+    def label(self, configuration: Any) -> str:
+        return self.labels.get(str(configuration), str(configuration))
 
     def caption(self, n_obs: int, n_configs: int, aggregation: str, ci: str = "IC95% bootstrap") -> str:
         return (f"Dataset: {self.dataset} | Split: {self.split} | Coorte: {self.cohort_label} | "
@@ -431,6 +436,79 @@ def _group_col(comparison: pd.DataFrame, factor: Optional[str]) -> Optional[str]
     return None
 
 
+_PHASE_STRATEGY_COLUMNS = {
+    "retrieval": "retrieval",
+    "reranking": "reranker",
+    "query_processing": "query_transform",
+    "prompting": "prompting",
+    "chunking": "chunker",
+}
+
+
+def _configuration_labels(task_frame: pd.DataFrame, comparison: pd.DataFrame, order: Sequence[str]) -> Dict[str, str]:
+    """Mappa configuration_id -> etichetta leggibile, con fallback all'ID."""
+    labels: Dict[str, str] = {}
+    for frame in (comparison, task_frame):
+        if "configuration_label" not in frame.columns or "configuration" not in frame.columns:
+            continue
+        for cfg, label in zip(frame["configuration"], frame["configuration_label"]):
+            if pd.isna(cfg) or pd.isna(label):
+                continue
+            text = str(label).strip()
+            if text and str(cfg) not in labels:
+                labels[str(cfg)] = text
+    return {str(c): labels.get(str(c), str(c)) for c in order}
+
+
+def _strategy_map(fase: str, task_frame: pd.DataFrame, comparison: pd.DataFrame, order: Sequence[str]) -> Dict[str, str]:
+    strategies: Dict[str, str] = {}
+    candidates = ["strategy"]
+    phase_column = _PHASE_STRATEGY_COLUMNS.get(fase)
+    if phase_column:
+        candidates.append(phase_column)
+    for column in candidates:
+        for frame in (task_frame, comparison):
+            if column not in frame.columns or "configuration" not in frame.columns:
+                continue
+            for cfg, strategy in zip(frame["configuration"], frame[column]):
+                if pd.isna(cfg) or pd.isna(strategy):
+                    continue
+                text = str(strategy).strip()
+                if text and str(cfg) not in strategies:
+                    strategies[str(cfg)] = text
+    return {str(c): strategies.get(str(c), "n/d") for c in order}
+
+
+def _best_per_strategy(
+    *, fase: str, configs: Sequence[str], strategies: Dict[str, str],
+    estimates: Dict[str, Dict[str, Any]], direction: str, labels: Dict[str, str],
+) -> List[Dict[str, Any]]:
+    """Per ogni strategia sceglie la configurazione con il valore migliore (max/min), non la media."""
+    grouped: Dict[str, List[str]] = {}
+    for c in configs:
+        if estimates.get(c, {}).get("estimate") is None:
+            continue
+        grouped.setdefault(strategies.get(str(c), "n/d"), []).append(str(c))
+    sign = 1 if direction == "min" else -1
+    rows: List[Dict[str, Any]] = []
+    for strategy in sorted(grouped):
+        members = grouped[strategy]
+        winner = min(members, key=lambda c: (sign * estimates[c]["estimate"], c))
+        est = estimates[winner]
+        rows.append({
+            "fase": fase,
+            "strategia": strategy,
+            "configuration": winner,
+            "configuration_label": labels.get(winner, winner),
+            "stima": est["estimate"],
+            "ic95_basso": est["ci_low"],
+            "ic95_alto": est["ci_high"],
+            "n": est["n"],
+            "n_configurazioni": len(members),
+        })
+    return rows
+
+
 # --------------------------------------------------------------------------
 # Grafici
 # --------------------------------------------------------------------------
@@ -442,7 +520,7 @@ def _fig_ranking(ctx: _Ctx, rank: pd.DataFrame, label: str, direction: str, n_ob
     err = None
     if data["ci_low"].notna().all():
         err = [data["estimate"] - data["ci_low"], data["ci_high"] - data["estimate"]]
-    ax.barh(data["configuration"].astype(str), data["estimate"], xerr=err, color=colors, ecolor="#222222", capsize=3)
+    ax.barh([ctx.label(c) for c in data["configuration"]], data["estimate"], xerr=err, color=colors, ecolor="#222222", capsize=3)
     ax.set_xlabel(label)
     better = "piu' alto" if direction == "max" else "piu' basso"
     ax.set_title(f"Ranking sulla metrica primaria ({better} = migliore)")
@@ -461,7 +539,7 @@ def _fig_profile(ctx: _Ctx, profile: pd.DataFrame, n_obs: int) -> None:
     normalized[constant.index[constant]] = 0.5  # riga costante: nessuna differenza da evidenziare
     fig, ax = plt.subplots(figsize=(max(7, 0.9 * values.shape[0] + 3), max(3.5, 0.42 * values.shape[1] + 1.5)))
     image = ax.imshow(normalized.T.values, aspect="auto", cmap="Blues", vmin=0, vmax=1.15)
-    ax.set_xticks(range(values.shape[0]), [str(i) for i in values.index], rotation=35, ha="right", fontsize=8)
+    ax.set_xticks(range(values.shape[0]), [ctx.label(c) for c in values.index], rotation=35, ha="right", fontsize=8)
     ax.set_yticks(range(values.shape[1]), list(values.columns), fontsize=8)
     for i in range(values.shape[0]):
         for j in range(values.shape[1]):
@@ -482,7 +560,7 @@ def _fig_boxplot(ctx: _Ctx, matrix: pd.DataFrame, label: str, order: List[str], 
         return
     fig, ax = plt.subplots(figsize=(max(7, 0.9 * len(keep) + 2), 5))
     ax.boxplot([d for d, _ in keep], showmeans=True)
-    ax.set_xticks(range(1, len(keep) + 1), [n for _, n in keep], rotation=35, ha="right", fontsize=8)
+    ax.set_xticks(range(1, len(keep) + 1), [ctx.label(n) for _, n in keep], rotation=35, ha="right", fontsize=8)
     ax.set_ylabel(label)
     ax.set_title("Distribuzione per task della metrica primaria (triangolo = media)")
     ax.grid(axis="y", alpha=0.25)
@@ -499,8 +577,8 @@ def _fig_forest(ctx: _Ctx, paired: pd.DataFrame, label: str, baseline: str, n_ob
     ax.errorbar(data["delta"], range(len(data)), xerr=[data["delta"] - data["ci_low"], data["ci_high"] - data["delta"]], fmt="none", ecolor="#555555", capsize=3)
     ax.scatter(data["delta"], range(len(data)), c=colors, zorder=3)
     ax.axvline(0, color="#222222", linewidth=0.8)
-    ax.set_yticks(range(len(data)), data["configuration"].astype(str), fontsize=8)
-    ax.set_xlabel(f"Delta appaiato su {label} (configurazione - {baseline})")
+    ax.set_yticks(range(len(data)), [ctx.label(c) for c in data["configuration"]], fontsize=8)
+    ax.set_xlabel(f"Delta appaiato su {label} (configurazione - {ctx.label(baseline)})")
     ax.set_title("Confronti appaiati vs baseline (blu = significativo dopo Bonferroni)")
     ax.grid(axis="x", alpha=0.25)
     ctx.save_fig(fig, "fig_paired_deltas.png", "Delta appaiati vs baseline", ctx.caption(n_obs, len(data) + 1, "delta appaiato su task_id"))
@@ -514,7 +592,7 @@ def _fig_pareto(ctx: _Ctx, quality: Dict[str, float], cost: Dict[str, float], fr
     for n in names:
         on_front = n in front
         ax.scatter(cost[n], quality[n], c="#2a7ab0" if on_front else "#aaaaaa", s=45 if on_front else 30, zorder=3)
-        ax.annotate(n, (cost[n], quality[n]), fontsize=7, alpha=0.85, xytext=(3, 3), textcoords="offset points")
+        ax.annotate(ctx.label(n), (cost[n], quality[n]), fontsize=7, alpha=0.85, xytext=(3, 3), textcoords="offset points")
     pts = sorted((cost[n], quality[n]) for n in front)
     if len(pts) > 1:
         ax.plot([p[0] for p in pts], [p[1] for p in pts], color="#2a7ab0", linewidth=0.9, linestyle="--")
@@ -578,7 +656,7 @@ def _fig_saturation(ctx: _Ctx, matrices: Dict[str, pd.DataFrame], comparison: pd
                 names.append(n)
         ax.scatter(xs, ys, label=g)
         for x, y, n in zip(xs, ys, names):
-            ax.annotate(n, (x, y), fontsize=6.5, alpha=0.8, xytext=(3, 3), textcoords="offset points")
+            ax.annotate(ctx.label(n), (x, y), fontsize=6.5, alpha=0.8, xytext=(3, 3), textcoords="offset points")
     ax.set_xlabel("Token Coverage@K del corpus (saturazione)")
     ax.set_ylabel("Sentence nDCG@K (strict)")
     ax.set_title("Qualita' del ranking vs saturazione del corpus")
@@ -620,7 +698,7 @@ def _grouped_bars(ctx: _Ctx, name: str, title: str, series: Dict[str, pd.Series]
     width = 0.8 / len(series)
     for i, (label, values) in enumerate(series.items()):
         ax.bar([j + (i - (len(series) - 1) / 2) * width for j in range(len(order))], [values.get(c, math.nan) for c in order], width=width, label=label)
-    ax.set_xticks(range(len(order)), order, rotation=35, ha="right", fontsize=8)
+    ax.set_xticks(range(len(order)), [ctx.label(c) for c in order], rotation=35, ha="right", fontsize=8)
     ax.set_ylabel(ylabel)
     ax.set_title(title)
     ax.legend(fontsize=7)
@@ -635,7 +713,7 @@ def _fig_heatmap_questions(ctx: _Ctx, matrix: pd.DataFrame, label: str, order: L
     shown = sub.assign(_m=sub.mean(axis=1)).sort_values("_m").drop(columns="_m").head(cap)
     fig, ax = plt.subplots(figsize=(max(6, 0.9 * shown.shape[1] + 3), max(4, 0.2 * shown.shape[0] + 2)))
     image = ax.imshow(shown.values.astype(float), aspect="auto", cmap="viridis", vmin=0, vmax=1)
-    ax.set_xticks(range(shown.shape[1]), [str(c) for c in shown.columns], rotation=35, ha="right", fontsize=8)
+    ax.set_xticks(range(shown.shape[1]), [ctx.label(c) for c in shown.columns], rotation=35, ha="right", fontsize=8)
     ax.set_yticks(range(shown.shape[0]), [str(t)[:10] for t in shown.index], fontsize=5)
     ax.set_title(f"{label} per singola domanda (le {shown.shape[0]} piu' difficili su {sub.shape[0]})")
     fig.colorbar(image, ax=ax, fraction=0.03)
@@ -650,7 +728,7 @@ def _fig_template_bars(ctx: _Ctx, per_template: pd.DataFrame, best: str, baselin
     fig, ax = plt.subplots(figsize=(8, max(4, 0.22 * len(data) + 2)))
     height = 0.8 / len(cols)
     for i, c in enumerate(cols):
-        ax.barh([j + (i - (len(cols) - 1) / 2) * height for j in range(len(data))], data[c], height=height, label=c)
+        ax.barh([j + (i - (len(cols) - 1) / 2) * height for j in range(len(data))], data[c], height=height, label=ctx.label(c))
     ax.set_yticks(range(len(data)), [str(t)[:14] for t in data.index], fontsize=6)
     ax.set_xlabel(label)
     ax.set_title("Metrica primaria per template di domanda (CuAD)")
@@ -668,8 +746,8 @@ def _fig_contract_scatter(ctx: _Ctx, per_contract: pd.DataFrame, best: str, base
     ax.scatter(data[baseline], data[best], s=18)
     low, high = float(min(data.min())), float(max(data.max()))
     ax.plot([low, high], [low, high], color="#222222", linewidth=0.8, linestyle="--")
-    ax.set_xlabel(f"{baseline}: {label}")
-    ax.set_ylabel(f"{best}: {label}")
+    ax.set_xlabel(f"{ctx.label(baseline)}: {label}")
+    ax.set_ylabel(f"{ctx.label(best)}: {label}")
     ax.set_title("Risultato per contratto: migliore vs baseline (sopra la diagonale = migliora)")
     ctx.save_fig(fig, "fig_by_contract.png", "Risultati per contratto", ctx.caption(int(len(data)), 2, "macro per contratto", "senza IC"))
 
@@ -690,7 +768,7 @@ def _fig_latency_box(ctx: _Ctx, task_frame: pd.DataFrame, order: List[str]) -> O
         return None
     fig, ax = plt.subplots(figsize=(max(7, 0.9 * len(groups) + 2), 5))
     ax.boxplot([v for _, v in groups], showmeans=True)
-    ax.set_xticks(range(1, len(groups) + 1), [c for c, _ in groups], rotation=35, ha="right", fontsize=8)
+    ax.set_xticks(range(1, len(groups) + 1), [ctx.label(c) for c, _ in groups], rotation=35, ha="right", fontsize=8)
     ax.set_ylabel("secondi per query")
     ax.set_title(f"Latenza per query (scope: {scope})")
     ax.grid(axis="y", alpha=0.25)
@@ -705,7 +783,7 @@ def _fig_resources(ctx: _Ctx, comparison: pd.DataFrame) -> None:
     if not cols:
         return
     fig, axes = plt.subplots(1, len(cols), figsize=(4.6 * len(cols), 4), squeeze=False)
-    names = comparison["configuration"].astype(str).tolist()
+    names = [ctx.label(c) for c in comparison["configuration"].astype(str).tolist()]
     for ax, (c, l) in zip(axes[0], cols):
         ax.bar(range(len(names)), _num(comparison, c).fillna(0))
         ax.set_xticks(range(len(names)), names, rotation=45, ha="right", fontsize=7)
@@ -736,6 +814,7 @@ def genera_relazione_fase(
     task_frame["configuration"] = task_frame["configuration"].astype(str)
     n_tasks = int(task_frame["task_id"].nunique())
     ctx = _Ctx(fase, dataset, split, report_dir, manifest, n_tasks, n_boot, seed)
+    ctx.labels = _configuration_labels(task_frame, comparison, order)
 
     is_cuad = str(dataset).lower() == "cuad"
     contract_map = _cluster_map(task_frame, "contract_id") if is_cuad else None
@@ -779,7 +858,8 @@ def genera_relazione_fase(
         for c in configs:
             est = _estimate(matrix[c], clusters, n_boot=(n_boot if headline else max(200, n_boot // 5)), seed=seed)
             estimates[key][c] = est
-            metric_rows.append({"metrica": CATALOG[key]["label"], "chiave": key, "configuration": c, "n": est["n"],
+            metric_rows.append({"metrica": CATALOG[key]["label"], "chiave": key, "configuration": c,
+                                "configuration_label": ctx.label(c), "n": est["n"],
                                 "stima": est["estimate"], "stimando": est["estimand"], "media_task": est["mean_task"],
                                 "mediana": est["median"], "std": est["std"], "p25": est["p25"], "p75": est["p75"],
                                 "ic95_basso": est["ci_low"], "ic95_alto": est["ci_high"]})
@@ -796,7 +876,7 @@ def genera_relazione_fase(
     alpha_adj = ALPHA / max(1, len(configs) - 1)
     rank_rows = []
     for position, c in enumerate(ranked, start=1):
-        row = {"rank": position, "configuration": c, "estimate": est_p[c]["estimate"], "ci_low": est_p[c]["ci_low"],
+        row = {"rank": position, "configuration": c, "configuration_label": ctx.label(c), "estimate": est_p[c]["estimate"], "ci_low": est_p[c]["ci_low"],
                "ci_high": est_p[c]["ci_high"], "estimand": est_p[c]["estimand"], "n": est_p[c]["n"],
                "median": est_p[c]["median"], "std": est_p[c]["std"], "p25": est_p[c]["p25"], "p75": est_p[c]["p75"]}
         if c == best:
@@ -809,6 +889,15 @@ def genera_relazione_fase(
     rank = pd.DataFrame(rank_rows)
     ties = rank[rank["indistinguibile_dal_migliore"]]["configuration"].tolist()
     ctx.guard("tabella ranking", lambda: ctx.save_table(rank, "ranking_primary"))
+
+    best_strategy_rows = _best_per_strategy(
+        fase=fase, configs=configs,
+        strategies=_strategy_map(fase, task_frame, comparison, configs),
+        estimates=est_p, direction=direction, labels=ctx.labels,
+    )
+    best_strategy_df = pd.DataFrame(best_strategy_rows)
+    if not best_strategy_df.empty:
+        ctx.guard("tabella migliore per strategia", lambda: ctx.save_table(best_strategy_df, "best_config_per_strategy"))
 
     # ---- rango medio descrittivo su tutte le metriche con direzione -----
     rank_metrics = [k for k in matrices if CATALOG[k]["dir"] in ("max", "min") and (k == primary_key or k in spec["secondary"])]
@@ -832,7 +921,9 @@ def genera_relazione_fase(
             good = None
             if p["available"] and CATALOG[key]["dir"]:
                 good = (p["delta"] > 0) == (CATALOG[key]["dir"] == "max") if p["delta"] != 0 else None
-            paired_rows.append({"metrica": CATALOG[key]["label"], "chiave": key, "baseline": baseline, "configuration": c,
+            paired_rows.append({"metrica": CATALOG[key]["label"], "chiave": key, "baseline": baseline,
+                                "baseline_label": ctx.label(baseline), "configuration": c,
+                                "configuration_label": ctx.label(c),
                                 "available": p["available"], "n_paired": p.get("n_paired"), "n_dropped_unpaired": p.get("n_dropped_unpaired"),
                                 "delta": p.get("delta"), "ci_low": p.get("ci_low"), "ci_high": p.get("ci_high"),
                                 "dz": p.get("dz"), "unita_bootstrap": p.get("unit"),
@@ -846,7 +937,7 @@ def genera_relazione_fase(
     # ---- viste di aggregazione ------------------------------------------
     agg_rows = []
     for c in configs:
-        row = {"configuration": c, "macro_task": float(primary[c].mean()) if primary[c].notna().any() else None}
+        row = {"configuration": c, "configuration_label": ctx.label(c), "macro_task": float(primary[c].mean()) if primary[c].notna().any() else None}
         if is_cuad and contract_map:
             tf = primary[c].dropna().to_frame("v")
             tf["contratto"] = [contract_map.get(str(t)) for t in tf.index]
@@ -870,7 +961,7 @@ def genera_relazione_fase(
 
     # ---- esclusioni / non valutabili -----------------------------------
     total_by_config = task_frame.groupby("configuration")["task_id"].nunique()
-    excl = pd.DataFrame([{"configuration": c, "task_totali": int(total_by_config.get(c, 0)), "task_valutabili": est_p[c]["n"],
+    excl = pd.DataFrame([{"configuration": c, "configuration_label": ctx.label(c), "task_totali": int(total_by_config.get(c, 0)), "task_valutabili": est_p[c]["n"],
                           "task_non_valutabili": int(total_by_config.get(c, 0)) - est_p[c]["n"]} for c in configs])
     ctx.guard("tabella esclusioni", lambda: ctx.save_table(excl, "evaluability"))
 
@@ -913,7 +1004,7 @@ def genera_relazione_fase(
     factor = _factor(comparison)
     group = _group_col(comparison, factor)
     if factor in ("top_k", "chunk_size", "context_budget_tokens") and factor:
-        ctx.guard("fig curve", lambda: _fig_curves(ctx, "fig_k_curves.png", f"Metriche di ranking in funzione di {factor}", ["s_recall", "s_ndcg", "s_mrr", "s_precision"], matrices, comparison, factor, group, n_obs))
+        ctx.guard("fig curve", lambda: _fig_curves(ctx, "fig_k_curves.png", f"Metriche di ranking in funzione di {factor}", ["s_recall", "s_f1", "s_ndcg", "s_mrr", "s_precision"], matrices, comparison, factor, group, n_obs))
         ctx.guard("fig coverage", lambda: _fig_curves(ctx, "fig_coverage_curves.png", f"Copertura in funzione di {factor}", ["chunk_cov", "tok_cov", "ev_cov"], matrices, comparison, factor, group, n_obs))
         ctx.guard("fig saturazione", lambda: _fig_saturation(ctx, matrices, comparison, group, n_obs))
     if fase == "retrieval" and group == "retrieval" and "top_k" in comparison.columns:
@@ -957,13 +1048,18 @@ def genera_relazione_fase(
         ctx, spec, primary_key, label, direction, primary_note, configs, baseline, best, ranked, rank, ties, alpha_adj,
         paired_df, agg_df, micro_note, excl, mean_rank, rank_metrics, quality, cost, front, latency_label, latency_scope,
         before_after, factor, group, comparison, estimates, matrices, hard_zero, all_perfect, n_obs, is_cuad,
-        per_contract, per_template, profile, task_frame))
+        per_contract, per_template, profile, task_frame, best_strategy_df))
     summary.update({
         "primary_metric": label, "primary_metric_direction": direction, "primary_metric_declared_a_priori": primary_note is None,
-        "best_configuration": best, "best_estimate": est_p[best]["estimate"],
+        "best_configuration": best, "best_configuration_label": ctx.label(best),
+        "best_estimate": est_p[best]["estimate"],
         "best_ci": [est_p[best]["ci_low"], est_p[best]["ci_high"]],
+        "configuration_labels": dict(ctx.labels),
+        "best_per_strategy": best_strategy_rows,
         "statistically_indistinguishable_from_best": ties, "baseline": baseline,
-        "ranking": [{"rank": int(r["rank"]), "configuration": r["configuration"], "estimate": r["estimate"]} for r in rank_rows],
+        "ranking": [{"rank": int(r["rank"]), "configuration": r["configuration"],
+                     "configuration_label": r["configuration_label"],
+                     "estimate": r["estimate"]} for r in rank_rows],
         "pareto_front": front, "n_tasks": n_tasks, "n_evaluable_primary": n_obs,
         "relazione": relazione, "figures": ctx.figures, "tables": ctx.table_files, "warnings": ctx.warnings,
     })
@@ -981,11 +1077,13 @@ def _ci_txt(est: Dict[str, Any]) -> str:
 def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, configs, baseline, best, ranked, rank, ties, alpha_adj,
                       paired_df, agg_df, micro_note, excl, mean_rank, rank_metrics, quality, cost, front, latency_label, latency_scope,
                       before_after, factor, group, comparison, estimates, matrices, hard_zero, all_perfect, n_obs, is_cuad,
-                      per_contract, per_template, profile, task_frame) -> str:
+                      per_contract, per_template, profile, task_frame, best_strategy_df) -> str:
     est = estimates[primary_key]
     m = ctx.manifest
     L: List[str] = []
     add = L.append
+    def cfg(name: Any) -> str:
+        return ctx.label(name)
     verb = "piu' alto" if direction == "max" else "piu' basso"
     add(f"# Relazione di fase — {spec['title']}")
     add("")
@@ -1019,7 +1117,9 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
     add(f"La fase e' stata eseguita su {ctx.n_tasks} task distinti. La tabella riporta, per configurazione, i task con metrica primaria valutabile; "
         "i task non valutabili sono esclusi dalla media (mai contati come zero).")
     add("")
-    add(_md_table(excl))
+    add(_md_table(excl.drop(columns=["configuration", "configuration_label"]).assign(
+        Configurazione=excl["configuration_label"].astype(str).values
+    )[["Configurazione", "task_totali", "task_valutabili", "task_non_valutabili"]]))
     add("")
     add("## 4. Metodo statistico")
     add("")
@@ -1034,7 +1134,7 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
     add("")
     add(f"### 5.1 Ranking sulla metrica primaria — {label}")
     add("")
-    view = rank[["rank", "configuration", "estimate", "ci_low", "ci_high", "median", "std", "delta_vs_best", "ci_delta_low", "ci_delta_high", "indistinguibile_dal_migliore"]].copy()
+    view = rank[["rank", "configuration_label", "estimate", "ci_low", "ci_high", "median", "std", "delta_vs_best", "ci_delta_low", "ci_delta_high", "indistinguibile_dal_migliore"]].copy()
     view.columns = ["Rank", "Configurazione", "Stima", "IC95 basso", "IC95 alto", "Mediana", "Dev.std", "Delta vs migliore", "IC delta basso (Bonf.)", "IC delta alto (Bonf.)", "Indistinguibile dal migliore"]
     add(_md_table(view))
     add("")
@@ -1042,16 +1142,16 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
     add("")
     best_row = rank.iloc[0]
     second = rank.iloc[1] if len(rank) > 1 else None
-    para = (f"La configurazione **{best}** ottiene {label} = {_fmt(best_row['estimate'])} (IC95% {_ci_txt(est[best])}, {estimand})")
+    para = (f"La configurazione **{cfg(best)}** ottiene {label} = {_fmt(best_row['estimate'])} (IC95% {_ci_txt(est[best])}, {estimand})")
     if second is not None:
-        para += (f"; la seconda, **{second['configuration']}**, ottiene {_fmt(second['estimate'])}. "
+        para += (f"; la seconda, **{cfg(second['configuration'])}**, ottiene {_fmt(second['estimate'])}. "
                  f"La differenza appaiata e' {_fmt(second['delta_vs_best'])} con IC Bonferroni [{_fmt(second['ci_delta_low'])}, {_fmt(second['ci_delta_high'])}]: ")
         para += ("il primo posto e' **statisticamente distinguibile** dal secondo." if not second["indistinguibile_dal_migliore"]
                  else "il primo posto **non e' statisticamente distinguibile** dal secondo con questi dati.")
     add(para)
     add("")
     if len(ties) > 1:
-        add(f"Il gruppo di configurazioni non distinguibili dal migliore e' composto da: {', '.join(f'`{t}`' for t in ties)}. "
+        add(f"Il gruppo di configurazioni non distinguibili dal migliore e' composto da: {', '.join(f'`{cfg(t)}`' for t in ties)}. "
             "Entro questo gruppo la scelta va fatta su costo e vincoli operativi, non sul punteggio.")
     else:
         add("Nessuna altra configurazione e' indistinguibile dal migliore dopo la correzione di Bonferroni.")
@@ -1060,27 +1160,29 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
     add("")
     add("Valori medi (stima della sezione 4) di tutte le metriche disponibili; il colore del grafico e' normalizzato per riga, i numeri sono reali.")
     add("")
-    add(_md_table(profile.reset_index().rename(columns={"index": "Configurazione"})))
+    profile_view = profile.copy()
+    profile_view.index = [cfg(c) for c in profile_view.index]
+    add(_md_table(profile_view.reset_index().rename(columns={"index": "Configurazione"})))
     add("")
     add("![Profilo](fig_metric_profile.png)")
     add("")
     add("![Distribuzione per task](fig_boxplot_primary.png)")
     add("")
     if len(mean_rank):
-        top3 = ", ".join(f"{n} ({_fmt(v, 2)})" for n, v in mean_rank.head(3).items())
+        top3 = ", ".join(f"{cfg(n)} ({_fmt(v, 2)})" for n, v in mean_rank.head(3).items())
         add(f"Rango medio descrittivo su {len(rank_metrics)} metriche (1 = migliore): {top3}. Tabella completa in `tables/mean_rank_descriptive.csv`. "
             "Non sostituisce il ranking della sezione 5.1.")
         add("")
     add("### 5.3 Confronti appaiati con la baseline")
     add("")
     named = str(baseline).lower().startswith("baseline")
-    add(f"Riferimento: `{baseline}`"
+    add(f"Riferimento: `{cfg(baseline)}`"
         + ("." if named else " (nessuna configurazione e' denominata baseline: e' stata usata la prima della fase come riferimento, non come scelta di merito)."))
     add("")
     add("Delta = configurazione − riferimento; per le metriche da minimizzare un delta negativo e' un miglioramento.")
     add("")
     if not paired_df.empty:
-        pv = paired_df[paired_df["chiave"] == primary_key][["configuration", "n_paired", "delta", "ci_low", "ci_high", "ic_bonferroni_basso", "ic_bonferroni_alto", "dz", "significativo_bonferroni", "migliora_baseline"]].copy()
+        pv = paired_df[paired_df["chiave"] == primary_key][["configuration_label", "n_paired", "delta", "ci_low", "ci_high", "ic_bonferroni_basso", "ic_bonferroni_alto", "dz", "significativo_bonferroni", "migliora_baseline"]].copy()
         pv.columns = ["Configurazione", "N appaiati", "Delta", "IC95 basso", "IC95 alto", "IC Bonf. basso", "IC Bonf. alto", "d_z", "Significativo (Bonf.)", "Migliora la baseline"]
         add(_md_table(pv))
         add("")
@@ -1089,9 +1191,9 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
         worse = paired_df[(paired_df["chiave"] == primary_key) & (paired_df["significativo_bonferroni"] == True) & (paired_df["migliora_baseline"] == False)]  # noqa: E712
         add("")
         add(f"Sulla metrica primaria, {len(sig)} configurazioni migliorano la baseline in modo significativo dopo Bonferroni"
-            + (f" ({', '.join(f'`{c}`' for c in sig['configuration'])})" if len(sig) else "")
+            + (f" ({', '.join(f'`{cfg(c)}`' for c in sig['configuration'])})" if len(sig) else "")
             + f"; {len(worse)} la peggiorano in modo significativo"
-            + (f" ({', '.join(f'`{c}`' for c in worse['configuration'])})" if len(worse) else "") + ".")
+            + (f" ({', '.join(f'`{cfg(c)}`' for c in worse['configuration'])})" if len(worse) else "") + ".")
     else:
         add("Confronti appaiati non disponibili (una sola configurazione o dati insufficienti).")
     add("")
@@ -1132,7 +1234,7 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
         for metric, d in before_after.items():
             for c in configs:
                 b, a = d["prima"].get(c), d["dopo"].get(c)
-                rows.append({"metrica": metric, "configuration": c, "prima": b, "dopo": a, "delta": (a - b) if pd.notna(a) and pd.notna(b) else None})
+                rows.append({"metrica": metric, "configuration": c, "configuration_label": cfg(c), "prima": b, "dopo": a, "delta": (a - b) if pd.notna(a) and pd.notna(b) else None})
         add(_md_table(pd.DataFrame(rows)))
         add("")
         add("![Prima/dopo](fig_before_after.png)")
@@ -1145,9 +1247,9 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
     if cost and front:
         lat_best = cost.get(best)
         lat_base = cost.get(baseline)
-        sentence = f"Scope della latenza: {latency_label}. Configurazioni sulla frontiera di Pareto qualita'/latenza: {', '.join(f'`{c}`' for c in front)}."
+        sentence = f"Scope della latenza: {latency_label}. Configurazioni sulla frontiera di Pareto qualita'/latenza: {', '.join(f'`{cfg(c)}`' for c in front)}."
         if lat_best and lat_base and lat_base > 0:
-            sentence += f" Il migliore ({best}) ha latenza media {lat_best:.3f} s contro {lat_base:.3f} s della baseline ({lat_best / lat_base:.2f}x)."
+            sentence += f" Il migliore ({cfg(best)}) ha latenza media {lat_best:.3f} s contro {lat_base:.3f} s della baseline ({lat_best / lat_base:.2f}x)."
         add(sentence)
         add("")
         add("![Pareto](fig_pareto_quality_cost.png)")
@@ -1161,7 +1263,9 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
             add("")
     add("### 5.6 Viste di aggregazione")
     add("")
-    add(_md_table(agg_df))
+    add(_md_table(agg_df.drop(columns=["configuration", "configuration_label"]).assign(
+        Configurazione=agg_df["configuration_label"].astype(str).values
+    )[["Configurazione"] + [c for c in agg_df.columns if c not in ("configuration", "configuration_label")]]))
     add("")
     add(micro_note)
     add("")
@@ -1171,7 +1275,7 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
         if per_contract is not None:
             deltas = (per_contract[best] - per_contract[baseline]).dropna() if best != baseline and baseline in per_contract.columns else pd.Series(dtype=float)
             if len(deltas):
-                add(f"Su {len(per_contract)} contratti, `{best}` supera la baseline in {int((deltas > 0).sum())}, pareggia in {int((deltas == 0).sum())} e perde in {int((deltas < 0).sum())}.")
+                add(f"Su {len(per_contract)} contratti, `{cfg(best)}` supera la baseline in {int((deltas > 0).sum())}, pareggia in {int((deltas == 0).sum())} e perde in {int((deltas < 0).sum())}.")
             add("")
             add("![Per contratto](fig_by_contract.png)")
         if per_template is not None:
@@ -1187,22 +1291,39 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
     add("")
     add("![Per domanda](fig_per_question.png)")
     add("")
+    add("### 5.9 Migliore configurazione per strategia (massimo, non media tra configurazioni)")
+    add("")
+    if not best_strategy_df.empty:
+        best_view = best_strategy_df.drop(columns=["fase"]).rename(columns={
+            "strategia": "Strategia", "configuration_label": "Configurazione",
+            "stima": "Stima", "ic95_basso": "IC95 basso", "ic95_alto": "IC95 alto",
+            "n": "N task", "n_configurazioni": "Configurazioni nella strategia",
+        }).drop(columns=["configuration"])
+        add("Per ogni strategia si riporta la configurazione con il valore migliore della metrica primaria "
+            "(massimo; minimo per le metriche da minimizzare), scelta tra le configurazioni della strategia senza mediarle tra loro.")
+        add("")
+        add(_md_table(best_view))
+        add("")
+        add("Tabella completa con gli ID di provenienza in `tables/best_config_per_strategy.csv`.")
+    else:
+        add("Nessuna strategia con configurazioni valutabili per la metrica primaria.")
+    add("")
     add("## 6. Discussione")
     add("")
-    add(f"1. **Tecnica migliore.** Secondo la metrica primaria dichiarata a priori, la configurazione migliore e' `{best}`. "
+    add(f"1. **Tecnica migliore.** Secondo la metrica primaria dichiarata a priori, la configurazione migliore e' `{cfg(best)}`. "
         + ("Il margine sul secondo posto e' statisticamente solido." if second is not None and not second["indistinguibile_dal_migliore"]
            else "Il margine sul secondo posto non e' statisticamente solido: il ranking va letto come gruppo di pari merito."))
     if len(rank) > 1:
-        add(f"2. **Ordine completo.** {' > '.join(f'`{c}`' for c in ranked)}.")
+        add(f"2. **Ordine completo.** {' > '.join(f'`{cfg(c)}`' for c in ranked)}.")
     if not paired_df.empty:
         prim = paired_df[(paired_df["chiave"] == primary_key) & (paired_df["available"] == True)]  # noqa: E712
         if len(prim):
             top = prim.loc[prim["delta"].abs().idxmax()]
-            add(f"3. **Effetto piu' ampio rispetto alla baseline.** `{top['configuration']}` con delta {_fmt(top['delta'])} (IC95% [{_fmt(top['ci_low'])}, {_fmt(top['ci_high'])}], d_z = {_fmt(top['dz'])}).")
+            add(f"3. **Effetto piu' ampio rispetto alla baseline.** `{cfg(top['configuration'])}` con delta {_fmt(top['delta'])} (IC95% [{_fmt(top['ci_low'])}, {_fmt(top['ci_high'])}], d_z = {_fmt(top['dz'])}).")
     if len(mean_rank) and mean_rank.index[0] != best:
-        add(f"4. **Divergenza tra criteri.** Il rango medio descrittivo sulle altre metriche premia `{mean_rank.index[0]}`, non `{best}`: la scelta dipende dall'obiettivo (ranking vs copertura/ridondanza).")
+        add(f"4. **Divergenza tra criteri.** Il rango medio descrittivo sulle altre metriche premia `{cfg(mean_rank.index[0])}`, non `{cfg(best)}`: la scelta dipende dall'obiettivo (ranking vs copertura/ridondanza).")
     if cost and front and best not in front:
-        add(f"5. **Costo.** `{best}` non e' sulla frontiera di Pareto qualita'/latenza: esistono configurazioni con qualita' simile e costo inferiore ({', '.join(f'`{c}`' for c in front)}).")
+        add(f"5. **Costo.** `{cfg(best)}` non e' sulla frontiera di Pareto qualita'/latenza: esistono configurazioni con qualita' simile e costo inferiore ({', '.join(f'`{cfg(c)}`' for c in front)}).")
     add("")
     add("## 7. Minacce alla validita' e limiti")
     add("")
@@ -1218,9 +1339,9 @@ def _scrivi_relazione(ctx, spec, primary_key, label, direction, primary_note, co
     add("")
     add("## 8. Conclusioni")
     add("")
-    add(f"Nella fase *{spec['title']}* su {ctx.dataset}/{ctx.split}, `{best}` e' la configurazione con {label} {verb} "
+    add(f"Nella fase *{spec['title']}* su {ctx.dataset}/{ctx.split}, `{cfg(best)}` e' la configurazione con {label} {verb} "
         f"({_fmt(est[best]['estimate'])}, IC95% {_ci_txt(est[best])}). "
-        + (f"Le configurazioni {', '.join(f'`{t}`' for t in ties if t != best)} non sono distinguibili da essa con i dati disponibili. " if len(ties) > 1 else "")
+        + (f"Le configurazioni {', '.join(f'`{cfg(t)}`' for t in ties if t != best)} non sono distinguibili da essa con i dati disponibili. " if len(ties) > 1 else "")
         + "La raccomandazione operativa va confermata nella fase di composizione, dove le scelte vincenti delle singole fasi sono combinate e rivalutate insieme.")
     add("")
     add("## Appendice A — Figure")
@@ -1275,11 +1396,17 @@ def genera_report_finale(*, dataset: str, split: str, output_root: Path | str) -
             if payload.get("split") != split or not info.get("best_configuration"):  # mai mescolare split
                 continue
             ci = info.get("best_ci") or [None, None]
+            labels = info.get("configuration_labels") or {}
+            ties = info.get("statistically_indistinguishable_from_best", [])
+            best_id = info.get("best_configuration")
             rows.append({
                 "fase": payload.get("phase", phase_dir.name), "metrica_primaria": info.get("primary_metric"),
-                "migliore": info.get("best_configuration"), "stima": info.get("best_estimate"),
+                "migliore": info.get("best_configuration_label") or best_id,
+                "migliore_id": best_id, "stima": info.get("best_estimate"),
                 "ic95_basso": ci[0], "ic95_alto": ci[1],
-                "indistinguibili_dal_migliore": ", ".join(t for t in info.get("statistically_indistinguishable_from_best", []) if t != info.get("best_configuration")),
+                "indistinguibili_dal_migliore": ", ".join(
+                    str(labels.get(t, t)) for t in ties if t != best_id
+                ),
                 "n_configurazioni": payload.get("n_configurations"), "n_task": info.get("n_tasks"),
                 "relazione": str((stamp_dir / "relazione.md").relative_to(root)) if (stamp_dir / "relazione.md").exists() else "",
             })

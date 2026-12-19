@@ -145,6 +145,23 @@ class PipelineRAG:
             chunker_kwargs=self.cfg.chunker_kwargs,
             embed_model=config.EMBED_MODEL,
         )
+        query_processing = chiave(
+            "query_processing",
+            {
+                "dataset": config.RAGBENCH_DATASET_ID,
+                "revision": config.RAGBENCH_REVISION,
+                "subset": self.dataset_config,
+                "split": config.RAGBENCH_SPLIT,
+                "samples": [self._artifact_ids[idx] for idx in sorted(self._artifact_ids)],
+                "query_transform": self.cfg.query_transform,
+                "query_processing_kwargs": self.cfg.query_processing_kwargs,
+                "llm": (
+                    config.LLM_MODEL
+                    if self.cfg.query_transform not in (None, "none", "baseline")
+                    else None
+                ),
+            },
+        )
         retrieval = chiave(
             "retrieval",
             {
@@ -186,6 +203,7 @@ class PipelineRAG:
             },
         )
         result = {
+            "query_processing": query_processing,
             "retrieval": retrieval,
             "reranking": reranking,
             "generazione": generazione,
@@ -463,15 +481,40 @@ class PipelineRAG:
                 retrieval_bundle = QueryBundle(query_str=str(stage_query))
                 timings["query_processing_s"] = None
             else:
-                retrieval_bundle = original_bundle
-                t0 = time.perf_counter()
-                if self.query_transform is not None:
-                    retrieval_bundle = self.query_transform.run(original_bundle)
-                    subquestions = getattr(
-                        self.query_transform, "last_subquestions", None
+                riga_qp = self._riga("query_processing", sid)
+                if riga_qp is not None:
+                    retrieval_bundle = QueryBundle(
+                        query_str=str(riga_qp.get("query_str") or question)
                     )
-                timings["query_processing_s"] = time.perf_counter() - t0
+                    subquestions = riga_qp.get("subquestions")
+                    timings["query_processing_s"] = 0.0
+                else:
+                    retrieval_bundle = original_bundle
+                    t0 = time.perf_counter()
+                    if self.query_transform is not None:
+                        retrieval_bundle = self.query_transform.run(original_bundle)
+                        subquestions = getattr(
+                            self.query_transform, "last_subquestions", None
+                        )
+                    timings["query_processing_s"] = time.perf_counter() - t0
+                    if isinstance(subquestions, str):
+                        subquestions = [subquestions]
+                    elif subquestions is not None:
+                        subquestions = list(subquestions)
+                    self._registra(
+                        "query_processing",
+                        sid,
+                        qid,
+                        {
+                            "query_str": retrieval_bundle.query_str,
+                            "subquestions": subquestions,
+                        },
+                    )
             transformed_query = retrieval_bundle.query_str
+            if isinstance(subquestions, str):
+                subquestions = [subquestions]
+            elif subquestions is not None:
+                subquestions = list(subquestions)
 
             retriever = self._retriever(question_id)
             t0 = time.perf_counter()
@@ -484,7 +527,14 @@ class PipelineRAG:
                         return_diagnostics=True,
                     )
                 else:
-                    candidati = retriever.retrieve(retrieval_bundle)
+                    search_bundle = retrieval_bundle
+                    if (
+                        subquestions
+                        and len(subquestions) == 1
+                        and str(subquestions[0]).strip()
+                    ):
+                        search_bundle = QueryBundle(query_str=str(subquestions[0]))
+                    candidati = retriever.retrieve(search_bundle)
             finally:
                 if self.cfg.retrieval_mode == "per_question":
                     self._chiudi_indice_temporaneo(question_id)
@@ -595,7 +645,7 @@ class PipelineRAG:
             for owner in (
                 self.synthesizer,
                 getattr(self.synthesizer, "_llm", None),
-                Settings.llm,
+                getattr(Settings, "_llm", None),
             ):
                 manager = getattr(owner, "callback_manager", None)
                 if manager is not None and callable(getattr(manager, "add_handler", None)):
