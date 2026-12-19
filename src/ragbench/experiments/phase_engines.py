@@ -2164,10 +2164,10 @@ def run_query_processing_phase(
                                 f"Expected {expected_count} generated item(s), "
                                 f"received {len(subquestions)}."
                             )
-                        if len(embedding_inputs) < len(subquestions):
+                        if embedding_inputs != subquestions:
                             raise ValueError(
-                                "The QueryBundle embedding inputs do not contain all "
-                                "generated query/document strings."
+                                "QueryBundle embedding inputs differ from the generated "
+                                "query/document strings recorded for downstream retrieval."
                             )
                         success = True
                     except Exception as exc:
