@@ -1400,11 +1400,14 @@ def prepare_stage_inputs(
                 or {}
             )
             attempted = bool(query_metrics.get("transform_attempted"))
-            succeeded = query_metrics.get("transform_success")
+            try:
+                succeeded = float(query_metrics.get("transform_success")) == 1.0
+            except (TypeError, ValueError):
+                succeeded = False
             if (
                 metric_row.get("status") == "failed"
                 or query_metrics.get("transform_status") == "failed"
-                or (attempted and succeeded is not True)
+                or (attempted and not succeeded)
             ):
                 failed_rows.append({
                     "task_id": metric_row.get("example_id"),
