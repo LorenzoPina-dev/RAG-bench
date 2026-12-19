@@ -112,3 +112,27 @@ def test_transforms_fail_when_model_returns_no_valid_answer():
 
     with pytest.raises(ValueError, match="no answer text"):
         transform.run(QueryBundle(query_str="Original question?"))
+
+
+
+def test_query_changed_metric_includes_generated_embedding_queries():
+    from ragbench.evaluation.metrics.query_processing import (
+        calcola_metriche_query_processing,
+    )
+
+    expansion_metrics = calcola_metriche_query_processing(
+        "Original question?",
+        "Original question?",
+        ["expanded retrieval formulation", "another retrieval formulation"],
+        [],
+    )
+    baseline_metrics = calcola_metriche_query_processing(
+        "Original question?",
+        "Original question?",
+        [],
+        [],
+    )
+
+    assert expansion_metrics["query_transform_changed"] is True
+    assert expansion_metrics["subquery_expansion_ratio"] > 1.0
+    assert baseline_metrics["query_transform_changed"] is False
