@@ -254,3 +254,30 @@ def test_analysis_artifact_cache_normalizes_json_keys_and_invalidates_by_categor
     assert content_cache.load_analysis_artifact(
         "another_report", {"revision": "pinned", "sizes": [64, 128]}
     ) is None
+
+
+
+def test_query_transform_cache_is_invalidated_when_llm_runtime_changes(
+    monkeypatch, tmp_path
+):
+    from ragbench import config as runtime_config
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(runtime_config, "LLM_TEMPERATURE", 0.0)
+    content_cache.save_query_transform(
+        "Question?", "rewriting", {"num_rewrites": 1}, "qwen3.5:9b",
+        transformed_query="Rewritten question",
+        subquestions=["Rewritten question"],
+        success=True,
+        error=None,
+        elapsed_s=0.5,
+    )
+
+    assert content_cache.load_query_transform(
+        "Question?", "rewriting", {"num_rewrites": 1}, "qwen3.5:9b"
+    ) is not None
+
+    monkeypatch.setattr(runtime_config, "LLM_TEMPERATURE", 0.4)
+    assert content_cache.load_query_transform(
+        "Question?", "rewriting", {"num_rewrites": 1}, "qwen3.5:9b"
+    ) is None
