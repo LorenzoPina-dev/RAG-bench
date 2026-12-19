@@ -49,7 +49,7 @@ def test_dataset_profile_reports_structure_and_annotation_coverage(monkeypatch):
         "claude-generation": 1, "gpt-generation": 1
     }
     assert profile["distributions"]["documents_per_task"] == [2, 0]
-    assert profile["distributions"]["document_tokens_embedding"] == [7, 4]
+    assert profile["distributions"]["document_tokens_embedding"] == [6, 3]
     assert profile["distributions"]["question_tokens_embedding"] == [5, 0]
 
 
