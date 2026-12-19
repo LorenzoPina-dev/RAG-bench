@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from ragbench.core.configuration import BenchmarkConfig, ExperimentSettings
 from ragbench.experiments.phase_engines import run_query_processing_phase
 from ragbench.storage.manager import ExperimentStore
