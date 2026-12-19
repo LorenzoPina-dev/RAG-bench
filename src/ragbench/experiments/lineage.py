@@ -263,6 +263,7 @@ def record_phase_configuration_nodes(
             if str(record.get("configuration_id") or "") == configuration_id
         ]
         skip_reason = None
+        failure_reason = None
         if phase == "chunking" and eligibility_rows and not bool(
             eligibility_rows[0].get("eligible")
         ):
