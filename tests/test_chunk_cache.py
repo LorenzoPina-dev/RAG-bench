@@ -311,9 +311,14 @@ def test_document_chunk_cache_never_persists_task_or_gold_labels(
 
     assert cached is not None
     cached_metadata = cached["metadatas"][0]
+    # Task identity belongs to the restored occurrence, not the shared cache.
+    for key in ("task_id", "question_id", "doc_idx"):
+        assert key not in cached_metadata
+    assert nodes[0].metadata["task_id"] == "task-from-first-occurrence"
+    assert nodes[0].metadata["question_id"] == 0
+    assert nodes[0].metadata["doc_idx"] == 0
     for key in (
-        "task_id", "question_id", "doc_idx", "isGold",
-        "isGoldByVariant", "goldOverlapByVariant",
+        "isGold", "isGoldByVariant", "goldOverlapByVariant",
         "gold_overlap_threshold", "sentence_ids",
     ):
         assert key not in cached_metadata
