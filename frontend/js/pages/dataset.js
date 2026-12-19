@@ -148,6 +148,8 @@
       histogram(dist.document_words, 'Lunghezza dei documenti · parole') +
       histogram(dist.document_tokens_embedding, 'Lunghezza dei documenti · token embedding') +
       histogram(dist.document_tokens_generation, 'Lunghezza dei documenti · token generatore') +
+      histogram(dist.document_tokens_embedding_per_task, 'Token documenti totali per task · embedding') +
+      histogram(dist.document_tokens_generation_per_task, 'Token documenti totali per task · generatore') +
       histogram(dist.question_tokens_embedding, 'Lunghezza delle domande · token embedding') +
       histogram(dist.question_tokens_generation, 'Lunghezza delle domande · token generatore') +
       histogram(dist.documents_per_task, 'Documenti per task') +
