@@ -100,7 +100,7 @@ def summarize_dataset_samples(
             }
 
     emb_cache: dict[str, int] = {}
-    gen_cache: dict[str, int] = []
+    gen_cache: dict[str, int] = {}
     for sample in samples:
         question = str(getattr(sample, "question", "") or "")
         documents = [str(value or "") for value in (getattr(sample, "documents", None) or [])]
