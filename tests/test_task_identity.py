@@ -32,6 +32,10 @@ def test_techqa_duplicate_variants_collapse_but_responses_are_retained():
     assert {x["response"] for x in variants} == {"GPT answer", "Claude answer"}
     assert canonical[0]["_ragbench_task"]["annotation_conflict"] is False
     assert len(canonical[0]["all_relevant_sentence_keys"]) == 1
+    # The same annotator/gold copied onto GPT and Claude response rows is one gold set.
+    assert len(canonical[0]["_ragbench_task"]["annotation_variants"]) == 1
+    assert len(canonical[0]["_ragbench_task"]["annotation_variants"][0]["source_record_ids"]) == 2
+    assert canonical[0]["_ragbench_task"]["response_variants"][0]["annotation_payload"]["all_utilized_sentence_keys"] == ["0a"]
 
 
 def test_techqa_conflicting_gold_is_preserved_and_not_selected():
@@ -99,6 +103,7 @@ def test_metadata_variation_does_not_invalidate_identical_gold():
         "annotating_model_name", "relevance_explanation"
     }
     assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
+    assert len(task["annotation_variants"]) == 2  # different annotators remain separately inspectable
 
 
 
@@ -117,6 +122,7 @@ def test_original_response_utilization_variation_does_not_invalidate_retrieval_g
     assert "all_utilized_sentence_keys" in task["annotation_metadata_variation_fields"]
     assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
     assert canonical[0]["all_utilized_sentence_keys"] == []
+    assert [v["annotation_payload"]["all_utilized_sentence_keys"] for v in task["response_variants"]] == [["0a"], ["0b"]]
 
 
 

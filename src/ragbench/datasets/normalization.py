@@ -200,23 +200,58 @@ def canonicalize_task_records(
                 "source_record_id": row.get("id"),
                 "generation_model_name": row.get("generation_model_name"),
                 "response": row.get("response"),
+                # Keep response-specific traces even when their retrieval gold
+                # is deduplicated into one annotator variant.
+                "annotation_payload": payload,
             }
-            for row in variants
+            for row, payload in zip(variants, payloads)
         ]
         identity = identities[task_id]
+        # A gold annotation is defined by annotator + source sentences + relevant keys.
+        # TechQA repeats each task once per response generator: identical gold on those
+        # rows is one annotation, not two. Preserve genuinely distinct annotators or
+        # different gold sets, while retaining every source row for provenance.
+        unique_annotations: dict[str, dict[str, Any]] = {}
+        for row, signature, gold_signature, payload in zip(
+            variants, signatures, gold_signatures, payloads
+        ):
+            annotator = str(payload.get("annotating_model_name") or "unknown")
+            annotation_key = stable_hash(
+                {"annotator": annotator, "gold_signature": gold_signature},
+                namespace="ragbench.gold-annotator-variant.v1",
+            )
+            if annotation_key not in unique_annotations:
+                unique_annotations[annotation_key] = {
+                    "source_record_id": row.get("id"),
+                    "source_record_ids": [row.get("id")],
+                    "signature": signature,
+                    "gold_signature": gold_signature,
+                    "annotating_model_name": payload.get("annotating_model_name"),
+                    "source_rows": [{
+                        "source_record_id": row.get("id"),
+                        "generation_model_name": row.get("generation_model_name"),
+                    }],
+                    "payload": payload,
+                }
+            else:
+                unique_annotations[annotation_key]["source_record_ids"].append(row.get("id"))
+                unique_annotations[annotation_key]["source_rows"].append({
+                    "source_record_id": row.get("id"),
+                    "generation_model_name": row.get("generation_model_name"),
+                })
+
+        annotation_variants = list(unique_annotations.values())
         task_metadata = {
             **identity,
             "task_id": task_id,
             "source_record_ids": [row.get("id") for row in variants],
             "raw_variant_count": len(variants),
+            "gold_variant_count": len(annotation_variants),
             "response_variants": response_variants,
             "annotation_conflict": conflict,
             "annotation_conflict_fields": conflict_fields,
             "annotation_metadata_variation_fields": metadata_variation_fields,
-            "annotation_variants": [
-                {"source_record_id": row.get("id"), "signature": signature, "payload": payload}
-                for row, signature, payload in zip(variants, signatures, payloads)
-            ],
+            "annotation_variants": annotation_variants,
         }
         base["_ragbench_task"] = task_metadata
         base["task_id"] = task_id
@@ -230,6 +265,15 @@ def canonicalize_task_records(
         # Downstream evaluation aligns each payload independently and compares
         # the same retrieved ranking against every annotator. Top-level fields
         # remain those of the first row only for backwards compatibility.
+        # Do not let legacy top-level fields silently select the first
+        # annotator when gold conflicts, or the first response when its
+        # utilization annotations differ. Independent values remain in the
+        # variant lists above.
+        if conflict:
+            base["all_relevant_sentence_keys"] = []
+        if "all_utilized_sentence_keys" in metadata_variation_fields:
+            base["all_utilized_sentence_keys"] = []
+
         if conflict:
             conflicts.append(
                 {

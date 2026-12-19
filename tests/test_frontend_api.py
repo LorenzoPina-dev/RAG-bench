@@ -30,6 +30,7 @@ def test_static_shell_and_assets(client: TestClient) -> None:
         "css/app.css",
         "js/dom.js",
         "js/api.js",
+        "js/pages/dataset.js",
         "js/charts.js",
         "js/app.js",
         "js/pages/overview.js",
@@ -405,3 +406,69 @@ def test_dataset_analysis_returns_a_capped_task_preview(client: TestClient, monk
     assert profile["tasks_total"] == 205
     assert profile["tasks_truncated"] is True
     assert len(profile["tasks"]) == 200
+
+
+def test_dataset_page_exposes_token_gold_inspection_contract():
+    from frontend.server import FRONTEND_DIR
+
+    api_js = (FRONTEND_DIR / "js" / "api.js").read_text(encoding="utf-8")
+    page_js = (FRONTEND_DIR / "js" / "pages" / "dataset.js").read_text(encoding="utf-8")
+    assert "getDatasetTask:" in api_js
+    assert "/api/dataset-task" in api_js
+    assert "dataset-gold-sentence" in page_js
+    assert "Qwen3-Embedding-0.6B" in page_js
+    assert "Qwen3.5-9B" in page_js
+
+
+def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(client, monkeypatch):
+    from types import SimpleNamespace
+
+    sample = SimpleNamespace(
+        sample_id="source-row",
+        task_id="task-42",
+        question="Which sentence states the governing law?",
+        original_data={
+            "_ragbench_task": {
+                "annotation_conflict": False,
+                "annotation_conflict_fields": [],
+                "response_variants": [
+                    {"source_record_id": "source-row", "generation_model_name": "GPT"}
+                ],
+            }
+        },
+        gold_variants=[
+            {
+                "sample_id": "source-row",
+                "annotating_model_name": "gpt-4-turbo",
+                "generation_model_name": "GPT",
+                "documents_sentences": [[
+                    ["0a", "This agreement is governed by New York law."],
+                    ["0b", "The parties submit to exclusive jurisdiction."],
+                ]],
+                "all_relevant_sentence_keys": ["0b", "0z"],
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        frontend_server,
+        "_cached_dataset_samples",
+        lambda *_args: (sample,),
+    )
+
+    response = client.get(
+        "/api/dataset-task",
+        params={
+            "task_id": "task-42",
+            "subset": "techqa",
+            "role": "comparison",
+            "samples": 200,
+        },
+    )
+    assert response.status_code == 200
+    detail = response.json()
+    assert detail["question"] == "Which sentence states the governing law?"
+    variant = detail["gold_variants"][0]
+    assert variant["matched_gold_keys"] == ["0b"]
+    assert variant["missing_gold_keys"] == ["0z"]
+    assert variant["documents"][0]["sentences"][0]["is_gold"] is False
+    assert variant["documents"][0]["sentences"][1]["is_gold"] is True

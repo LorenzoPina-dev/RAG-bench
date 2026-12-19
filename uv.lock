@@ -4564,14 +4564,12 @@ dependencies = [
     { name = "ragas" },
     { name = "scikit-learn" },
     { name = "sentence-transformers" },
+    { name = "transformers" },
 ]
 
 [package.optional-dependencies]
-dashboard = [
-    { name = "dash" },
-    { name = "plotly" },
-]
 dev = [
+    { name = "plotly" },
     { name = "pytest" },
     { name = "pytest-cov" },
 ]
@@ -4591,7 +4589,6 @@ rerank-flashrank = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dash", marker = "extra == 'dashboard'", specifier = ">=2.18.0" },
     { name = "datasets", specifier = ">=4.0.0" },
     { name = "fastapi", marker = "extra == 'frontend'", specifier = ">=0.110.0" },
     { name = "fastembed", specifier = ">=0.4.0" },
@@ -4604,7 +4601,7 @@ requires-dist = [
     { name = "llama-index-vector-stores-qdrant", specifier = ">=0.8.0" },
     { name = "matplotlib", specifier = ">=3.9.0" },
     { name = "pandas", specifier = ">=2.2.0" },
-    { name = "plotly", marker = "extra == 'dashboard'", specifier = ">=5.20.0" },
+    { name = "plotly", marker = "extra == 'dev'", specifier = ">=5.20.0" },
     { name = "plotly", marker = "extra == 'plotly'", specifier = ">=5.20.0" },
     { name = "psutil", specifier = ">=6.0.0" },
     { name = "pyarrow", specifier = ">=15.0.0" },
@@ -4616,9 +4613,10 @@ requires-dist = [
     { name = "ragas", specifier = ">=0.2.0" },
     { name = "scikit-learn", specifier = ">=1.5.0" },
     { name = "sentence-transformers", specifier = ">=3.0.0" },
+    { name = "transformers", specifier = ">=5.1.0" },
     { name = "uvicorn", marker = "extra == 'frontend'", specifier = ">=0.29.0" },
 ]
-provides-extras = ["dev", "gpu-nvidia", "rerank-flashrank", "plotly", "dashboard", "frontend"]
+provides-extras = ["dev", "gpu-nvidia", "rerank-flashrank", "plotly", "frontend"]
 
 [[package]]
 name = "regex"
