@@ -204,19 +204,43 @@ def canonicalize_task_records(
             for row in variants
         ]
         identity = identities[task_id]
+        # A gold annotation is defined by annotator + source sentences + relevant keys.
+        # TechQA repeats each task once per response generator: identical gold on those
+        # rows is one annotation, not two. Preserve genuinely distinct annotators or
+        # different gold sets, while retaining every source row for provenance.
+        unique_annotations: dict[str, dict[str, Any]] = {}
+        for row, signature, gold_signature, payload in zip(
+            variants, signatures, gold_signatures, payloads
+        ):
+            annotator = str(payload.get("annotating_model_name") or "unknown")
+            annotation_key = stable_hash(
+                {"annotator": annotator, "gold_signature": gold_signature},
+                namespace="ragbench.gold-annotator-variant.v1",
+            )
+            if annotation_key not in unique_annotations:
+                unique_annotations[annotation_key] = {
+                    "source_record_id": row.get("id"),
+                    "source_record_ids": [row.get("id")],
+                    "signature": signature,
+                    "gold_signature": gold_signature,
+                    "annotating_model_name": payload.get("annotating_model_name"),
+                    "payload": payload,
+                }
+            else:
+                unique_annotations[annotation_key]["source_record_ids"].append(row.get("id"))
+
+        annotation_variants = list(unique_annotations.values())
         task_metadata = {
             **identity,
             "task_id": task_id,
             "source_record_ids": [row.get("id") for row in variants],
             "raw_variant_count": len(variants),
+            "gold_variant_count": len(annotation_variants),
             "response_variants": response_variants,
             "annotation_conflict": conflict,
             "annotation_conflict_fields": conflict_fields,
             "annotation_metadata_variation_fields": metadata_variation_fields,
-            "annotation_variants": [
-                {"source_record_id": row.get("id"), "signature": signature, "payload": payload}
-                for row, signature, payload in zip(variants, signatures, payloads)
-            ],
+            "annotation_variants": annotation_variants,
         }
         base["_ragbench_task"] = task_metadata
         base["task_id"] = task_id
