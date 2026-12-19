@@ -7,11 +7,11 @@ from typing import Any
 from llama_index.core import QueryBundle
 from llama_index.core.indices.query.query_transform.base import BaseQueryTransform
 
-from .base import PromptMixinCompat, response_lines
+from .base import PromptMixinCompat, require_response_items
 from .query_validation import validate_query
 
 EXPANSION_PROMPT = (
-    "Produce {num_expansions} search queries using {method}. Preserve the "
+    "Produce {num_expansions} distinct search queries using {method}. Preserve the "
     "question's intent and do not answer it. Return one query per line.\n\n"
     "Question: {query_str}\nExpanded queries:"
 )
@@ -41,14 +41,17 @@ class LLMQueryExpansion(PromptMixinCompat, BaseQueryTransform):
             num_expansions=self.num_expansions,
             method=self.method.replace("_", " "),
         )
-        expansions = response_lines(self._llm.complete(prompt).text)
-        if not expansions:
-            raise ValueError("LLM returned no expanded queries.")
-        self.last_subquestions = expansions[: self.num_expansions]
+        response = self._llm.complete(prompt)
+        expansions = require_response_items(
+            response,
+            expected_count=self.num_expansions,
+            output_name="expanded search quer(y/ies)",
+        )
+        self.last_subquestions = expansions
         if self.num_expansions > 1:
             return QueryBundle(
                 query_str=query,
-                custom_embedding_strs=self.last_subquestions,
+                custom_embedding_strs=expansions,
             )
-        expanded = self.last_subquestions[0]
-        return QueryBundle(query_str=expanded, custom_embedding_strs=[expanded])
+        expanded = expansions[0]
+        return QueryBundle(query_str=expanded, custom_embedding_strs=expansions)
