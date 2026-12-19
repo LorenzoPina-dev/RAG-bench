@@ -205,3 +205,42 @@ def test_query_processing_artifact_identity_tracks_llm_runtime(monkeypatch, tmp_
     changed = _query_processing_input_id([sample], benchmark)
 
     assert initial != changed
+
+
+
+def test_query_processing_phase_accepts_atomic_decomposition(
+    monkeypatch, tmp_path
+):
+    from ragbench.integrations.llamaindex import models
+
+    class AtomicQuestionLLM:
+        def complete(self, prompt):
+            return SimpleNamespace(text="The original question is already atomic.")
+
+    monkeypatch.setattr(models, "get_llm", lambda: AtomicQuestionLLM())
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "cache"))
+
+    benchmark = make_benchmark(
+        tmp_path,
+        {"decomposition": {"max_subquestions": [3]}},
+    )
+    sample = SimpleNamespace(
+        task_id="task-atomic", sample_id="task-atomic",
+        question="The original question is already atomic.",
+    )
+    store = ExperimentStore(tmp_path, "query-decomposition-atomic")
+
+    run_query_processing_phase(
+        [sample], benchmark_config=benchmark, store=store
+    )
+
+    transformed = store.read_parquet("query_processing", "transformed_queries")
+    metrics = store.read_parquet("query_processing", "metrics")
+    summary = store.read_parquet("query_processing", "configuration_summary")
+
+    assert transformed[0]["transform_status"] == "succeeded"
+    assert transformed[0]["subquestions"] == [sample.question]
+    assert transformed[0]["transform_success"] is True
+    assert metrics[0]["status"] == "completed"
+    assert metrics[0]["metrics"]["query_processing"]["generated_query_count"] == 1
+    assert summary[0]["transform_success_rate"] == 1.0
