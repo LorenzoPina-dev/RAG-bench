@@ -86,3 +86,35 @@ def test_task_detail_maps_gold_keys_to_documents_sentences_without_text_guessing
     assert detail["gold_variants"][0]["documents"][0]["sentences"][1]["is_gold"] is True
     assert detail["gold_variants"][1]["matched_gold_keys"] == ["0a"]
     assert detail["gold_variants"][1]["missing_gold_keys"] == ["0z"]
+
+
+def test_gold_coverage_uses_all_variants_even_when_canonical_fields_are_empty(monkeypatch):
+    class FakeTokenizer:
+        def encode(self, text, add_special_tokens=False):
+            return str(text).split()
+
+    monkeypatch.setattr(dataset_profile, "_load_tokenizer", lambda _model: FakeTokenizer())
+    sample = SimpleNamespace(
+        sample_id="source", task_id="canonical",
+        question="Which clauses matter?", documents=["Clause A. Clause B."],
+        metadata={"sentences": []},
+        # Canonical top-level values are intentionally empty for a conflict.
+        relevant_sentence_ids=[], utilized_sentence_ids=[],
+        gold_variants=[
+            {
+                "annotating_model_name": "same-annotator",
+                "all_relevant_sentence_keys": ["0a"],
+                "utilized_sentence_ids": ["0a"],
+            },
+            {
+                "annotating_model_name": "same-annotator",
+                "all_relevant_sentence_keys": ["0b"],
+                "utilized_sentence_ids": [],
+            },
+        ],
+    )
+    profile = summarize_dataset_samples([sample], subset="techqa", split="validation")
+    assert profile["summary"]["tasks_with_relevant_annotations"] == 1
+    assert profile["summary"]["tasks_with_utilized_annotations"] == 1
+    assert profile["tasks"][0]["relevant_annotations"] == 2
+    assert profile["tasks"][0]["utilized_annotations"] == 1
