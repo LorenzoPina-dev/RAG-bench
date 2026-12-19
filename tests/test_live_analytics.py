@@ -253,3 +253,36 @@ def test_phase_metric_summary_exposes_per_task_distribution_and_coverage():
     assert latency["min"] == pytest.approx(0.10)
     assert latency["max"] == pytest.approx(0.30)
     assert latency["std"] > 0
+
+
+
+def test_query_processing_diagnostics_recovers_legacy_transform_failures():
+    from ragbench.experiments.live_analytics import _query_processing_diagnostics
+
+    diagnostics = _query_processing_diagnostics([
+        {
+            "strategy": "rewriting",
+            "example_id": "legacy-failed-task",
+            "status": "completed",
+            "metrics": {
+                "query_processing": {
+                    "transform_success": 0.0,
+                    "transform_error": "ValueError: LLM returned no query rewrites.",
+                }
+            },
+        },
+        {
+            "strategy": "none",
+            "example_id": "legacy-baseline-task",
+            "status": "completed",
+            "metrics": {
+                "query_processing": {"transform_success": 1.0}
+            },
+        },
+    ])
+
+    assert diagnostics["transform_attempts"] == 1
+    assert diagnostics["successful_transforms"] == 0
+    assert diagnostics["failed_transforms"] == 1
+    assert diagnostics["passthrough_tasks"] == 1
+    assert "legacy-failed-task" in diagnostics["error_summary"]
