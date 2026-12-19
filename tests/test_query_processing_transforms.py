@@ -150,7 +150,7 @@ def test_query_changed_metric_includes_generated_embedding_queries():
 
 
 def test_single_item_hyde_preserves_multiline_passage():
-    passage = "A hypothetical evidence passage about the answer.\\nIt continues with a second sentence."
+    passage = "A hypothetical evidence passage about the answer.\nIt continues with a second sentence."
 
     result = require_response_items(
         passage,
