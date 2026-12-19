@@ -297,7 +297,6 @@ def summarize_dataset_samples(
     cache_dir = Path(token_cache_dir).expanduser().resolve() if token_cache_dir else _default_token_cache_dir()
 
     task_records: list[dict[str, Any]] = []
-    all_documents: list[str] = []
     all_questions: list[str] = []
     all_responses: list[dict[str, Any]] = []
     documents_per_task: list[int] = []
@@ -311,7 +310,7 @@ def summarize_dataset_samples(
     generators: Counter[str] = Counter()
     response_chunk_configs = list(_response_chunk_configs())
 
-    sentence_count = corpus_words = question_count = 0
+    sentence_count = question_count = 0
     relevant_tasks = utilized_tasks = verified_answers = tasks_with_documents = 0
     gold_variant_count = response_variant_count = 0
 
@@ -364,7 +363,6 @@ def summarize_dataset_samples(
         sentences_per_task.append(len(sentences))
         question_words.append(len(question.split()))
         sentence_count += len(sentences)
-        corpus_words += sum(document_words_by_hash[digest] for digest in unique_task_doc_hashes)
         question_count += bool(question.strip())
         tasks_with_documents += bool(unique_task_doc_hashes)
         verified_answers += bool(getattr(sample, "verified_reference_answer", None))
@@ -395,7 +393,6 @@ def summarize_dataset_samples(
         task_records.append({
             "task_id": task_id,
             "question": question,
-            "documents": documents,
             "document_hashes": sorted(unique_task_doc_hashes),
             "document_words": sum(document_words_by_hash[digest] for digest in unique_task_doc_hashes),
             "question_words": len(question.split()),
@@ -407,7 +404,6 @@ def summarize_dataset_samples(
                 str(v.get("annotating_model_name") or "unknown") for v in variants
             })) if variants else str(metadata.get("annotating_model_name") or "unknown"),
         })
-        all_documents.extend(documents)
         all_questions.append(question)
 
     unique_document_texts = list(document_text_by_hash.values())
@@ -502,7 +498,6 @@ def summarize_dataset_samples(
         })
 
     response_stats: dict[str, dict[str, Any]] = {}
-    response_counts_by_model: dict[str, dict[str, Any]] = {}
     if response_tokens:
         per_model_tokens: dict[str, list[int]] = defaultdict(list)
         per_model_chunks: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
