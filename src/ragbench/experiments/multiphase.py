@@ -333,6 +333,8 @@ def run_benchmark_candidates(
     artifact store for each branch.
     """
     from ragbench.api import load_samples
+    from ragbench.datasets.content_identity import build_content_catalog
+    from ragbench.storage import content_cache
 
     benchmark = load_benchmark_config(config_dir)
     if benchmark.settings.mode != "staged":
@@ -462,6 +464,21 @@ def run_benchmark_candidates(
     except Exception:
         root.finish("failed")
         raise
+    catalog_namespace = {
+        "dataset_id": benchmark.settings.dataset_id,
+        "dataset_revision": benchmark.settings.revision,
+        "subset": subset,
+        "split": split,
+        "split_role": split_role,
+        "seed": benchmark.settings.seed,
+        "task_ids": [str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")) for sample in samples],
+    }
+    catalog = build_content_catalog(samples)
+    catalog_path = content_cache.save_content_catalog(catalog, namespace=catalog_namespace)
+    root.metadata["content_catalog_path"] = catalog_path
+    root.metadata["content_catalog_summary"] = dict(catalog.get("summary") or {})
+    root.metadata["content_cache_root"] = str(content_cache.cache_root())
+    root._save_metadata()
     source_for_consumer = {
         "embedding": "retrieval",
         "query_processing": "retrieval",

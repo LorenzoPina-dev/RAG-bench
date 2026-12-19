@@ -145,6 +145,7 @@ def build_content_catalog(samples: Sequence[Any]) -> dict[str, Any]:
             document_hashes.append(document_hash)
             document_entry = unique_documents.setdefault(document_hash, {
                 "document_hash": document_hash,
+                "text": document,
                 "character_length": len(document),
                 "utf8_byte_length": len(document.encode("utf-8")),
                 "occurrences": [],

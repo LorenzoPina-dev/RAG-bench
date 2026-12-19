@@ -199,6 +199,27 @@ def save_document_embeddings(
     return path.relative_to(cache_root()).as_posix()
 
 
+def save_content_catalog(catalog: Mapping[str, Any], *, namespace: Mapping[str, Any]) -> str:
+    """Persist the unique-content catalog for this dataset/cohort."""
+    catalog_id = identity_hash({"schema": _CACHE_SCHEMA, **dict(namespace)})
+    path = cache_root() / "catalogs" / catalog_id / "content_catalog.json"
+    write_json(path, {
+        "schema_version": _CACHE_SCHEMA,
+        "catalog_id": catalog_id,
+        "namespace": dict(namespace),
+        "catalog": dict(catalog),
+    })
+    return path.relative_to(cache_root()).as_posix()
+
+
+def load_content_catalog(*, namespace: Mapping[str, Any]) -> dict[str, Any] | None:
+    catalog_id = identity_hash({"schema": _CACHE_SCHEMA, **dict(namespace)})
+    path = cache_root() / "catalogs" / catalog_id / "content_catalog.json"
+    payload = _read(path, {"catalog_id": catalog_id, "namespace": dict(namespace)})
+    catalog = payload.get("catalog") if payload else None
+    return dict(catalog) if isinstance(catalog, dict) else None
+
+
 def _query_transform_configuration(
     strategy: str, params: Mapping[str, Any], llm_model: str
 ) -> dict[str, Any]:
@@ -316,6 +337,8 @@ def save_query_embedding(
 
 __all__ = [
     "cache_root",
+    "save_content_catalog",
+    "load_content_catalog",
     "content_hash",
     "load_document_chunks",
     "save_document_chunks",
