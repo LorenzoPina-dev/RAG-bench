@@ -227,10 +227,18 @@ def canonicalize_task_records(
                     "signature": signature,
                     "gold_signature": gold_signature,
                     "annotating_model_name": payload.get("annotating_model_name"),
+                    "source_rows": [{
+                        "source_record_id": row.get("id"),
+                        "generation_model_name": row.get("generation_model_name"),
+                    }],
                     "payload": payload,
                 }
             else:
                 unique_annotations[annotation_key]["source_record_ids"].append(row.get("id"))
+                unique_annotations[annotation_key]["source_rows"].append({
+                    "source_record_id": row.get("id"),
+                    "generation_model_name": row.get("generation_model_name"),
+                })
 
         annotation_variants = list(unique_annotations.values())
         task_metadata = {
