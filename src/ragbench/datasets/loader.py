@@ -171,6 +171,14 @@ def normalizza_campione(
             "sample_id": str(variant.get("source_record_id") or ""),
             "source_record_id": variant.get("source_record_id"),
             "source_record_ids": list(variant.get("source_record_ids") or []),
+            "source_generators": [
+                {
+                    "source_record_id": str(source_row.get("source_record_id") or ""),
+                    "generation_model_name": str(source_row.get("generation_model_name") or ""),
+                }
+                for source_row in (variant.get("source_rows") or [])
+                if source_row.get("generation_model_name")
+            ],
             "annotating_model_name": (
                 variant.get("annotating_model_name")
                 or payload.get("annotating_model_name")
