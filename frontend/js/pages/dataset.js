@@ -27,6 +27,7 @@
     }
     const min = Math.min.apply(null, data);
     const max = Math.max.apply(null, data);
+    const range = max - min;
     const bins = 12;
     const counts = Array(bins).fill(0);
     const span = max - min || 1;
@@ -40,11 +41,18 @@
         '<div class="dataset-histogram-bar" style="height:' +
         Math.max(2, count / peak * 100) + '%"></div></div>'
     ).join('');
+    const axisPrecision = range >= 4 ? 0 : range >= 0.4 ? 1 : 2;
+    const axis = range === 0
+      ? '<span class="dataset-histogram-tick is-center">' + fmt(min, 0) + '</span>'
+      : [0, 0.25, 0.5, 0.75, 1].map((fraction, index) =>
+          '<span class="dataset-histogram-tick tick-' + index + '">' +
+          fmt(min + range * fraction, axisPrecision) + '</span>'
+        ).join('');
     return '<section class="bench-panel chart-panel"><h3>' + dom.esc(title) +
       '</h3><p class="panel-sub">' + fmt(data.length, 0) + ' osservazioni' +
       (foot ? ' · ' + dom.esc(foot) : '') + '</p><div class="dataset-histogram">' +
-      bars + '</div><div class="dataset-histogram-axis"><span>' + fmt(min, 0) +
-      '</span><span>' + fmt(max, 0) + '</span></div></section>';
+      bars + '</div><div class="dataset-histogram-axis" aria-label="Scala orizzontale: minimo, quartili e massimo">' +
+      axis + '</div></section>';
   }
   function coverageRow(label, count, ratio, total) {
     const pct = Math.max(0, Math.min(100, Number(ratio || 0) * 100));
