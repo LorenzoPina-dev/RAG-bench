@@ -1147,6 +1147,8 @@ def run_embedding_phase(
         return model
 
     cache_hits = 0
+    document_cache_hits = 0
+    query_cache_hits = 0
     missing: list[str] = []
     batch_records: list[dict[str, Any]] = []
     model_diagnostics: dict[str, Any] = {}
@@ -1194,10 +1196,72 @@ def run_embedding_phase(
         if isinstance(batches_stage, Mapping) and batches_stage.get("status") == "completed":
             batch_records = store.read_parquet("embedding", "batches")
     else:
-        model = load_embedding_model()
-        model_diagnostics, token_diagnostics_by_text = _inspect_embedding_model(
-            model, model_name, unique_texts
-        )
+        vectors_by_text: dict[str, list[float]] = {}
+        # Load complete document-specific vector caches first, then fall back
+        # to the cross-document chunk-text/model cache.
+        chunks_by_document: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for chunk in chunks:
+            metadata = dict(chunk.get("metadata") or {})
+            document_hash = str(
+                chunk.get("document_hash") or metadata.get("document_hash") or ""
+            )
+            if document_hash:
+                chunks_by_document[document_hash].append(chunk)
+        for document_hash, document_chunks in chunks_by_document.items():
+            first_metadata = dict(document_chunks[0].get("metadata") or {})
+            document_embeddings = content_cache.load_document_embeddings(
+                document_hash,
+                str(first_metadata.get("chunker") or ""),
+                dict(first_metadata.get("chunker_params") or {}),
+                model_name,
+            )
+            if not document_embeddings:
+                continue
+            cached_entries = {
+                str(entry.get("text") or ""): [float(value) for value in entry.get("vector") or []]
+                for entry in (document_embeddings.get("entries") or [])
+                if entry.get("text") and entry.get("vector")
+            }
+            expected_document_texts = {
+                str(chunk.get("text") or "") for chunk in document_chunks
+                if str(chunk.get("text") or "").strip()
+            }
+            if not expected_document_texts.issubset(cached_entries):
+                continue
+            for text_value in expected_document_texts:
+                vectors_by_text.setdefault(text_value, cached_entries[text_value])
+            document_cache_hits += 1
+
+        for text_value in unique_texts:
+            if text_value in vectors_by_text:
+                cache_hits += 1
+                continue
+            cached = chunk_cache.carica_embedding(text_value, model_name)
+            if cached is None:
+                missing.append(text_value)
+            else:
+                vectors_by_text[text_value] = [float(value) for value in cached]
+                cache_hits += 1
+
+        # Do not load a potentially large embedding model when all chunk vectors
+        # are already cached. Token/truncation diagnostics are then explicitly
+        # marked as not evaluated for this cache-only pass.
+        if missing:
+            model = load_embedding_model()
+            model_diagnostics, token_diagnostics_by_text = _inspect_embedding_model(
+                model, model_name, missing
+            )
+        else:
+            model_diagnostics = {
+                "embedding_model": model_name,
+                "model_identifier": model_name,
+                "model_revision": None,
+                "model_revision_status": "not_loaded_all_chunk_vectors_cached",
+                "device": "not_loaded_all_chunk_vectors_cached",
+                "tokenizer_available": False,
+                "max_input_tokens": None,
+                "truncation_diagnostic_status": "not_evaluated_all_chunk_vectors_cached",
+            }
         embedding_config_hash = stable_hash({
             "model": model_name,
             "revision": model_diagnostics.get("model_revision"),
@@ -1207,43 +1271,6 @@ def run_embedding_phase(
                 "truncation_diagnostic_status"
             ),
         }, 64)
-        vectors_by_text: dict[str, list[float]] = {}
-        # Prefer document-addressed embedding artifacts before the shared legacy
-        # text cache. The model name and chunking parameters are part of the key.
-        chunks_by_document: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for chunk in chunks:
-            metadata = dict(chunk.get("metadata") or {})
-            document_hash = str(
-                chunk.get("document_hash") or metadata.get("document_hash") or ""
-            )
-            if document_hash:
-                chunks_by_document[document_hash].append(chunk)
-        document_cache_hits = 0
-        for document_hash, document_chunks in chunks_by_document.items():
-            document_embeddings = content_cache.load_document_embeddings(
-                document_hash,
-                str((document_chunks[0].get("metadata") or {}).get("chunker") or ""),
-                dict((document_chunks[0].get("metadata") or {}).get("chunker_params") or {}),
-                model_name,
-            )
-            if not document_embeddings:
-                continue
-            for entry in document_embeddings.get("entries") or []:
-                vectors_by_text.setdefault(
-                    str(entry["text"]), [float(value) for value in entry["vector"]]
-                )
-            document_cache_hits += 1
-        for text_value in unique_texts:
-            if text_value in vectors_by_text:
-                cache_hits += 1
-                continue
-
-            cached = chunk_cache.carica_embedding(text_value, model_name)
-            if cached is None:
-                missing.append(text_value)
-            else:
-                vectors_by_text[text_value] = [float(value) for value in cached]
-                cache_hits += 1
 
         embedding_started = time.perf_counter()
         if missing:
@@ -1260,7 +1287,6 @@ def run_embedding_phase(
                     raise ValueError(
                         "Embedding model returned an unexpected number of vectors."
                     )
-                # Persist every completed batch; interruptions resume from this cache.
                 for text_value, vector in zip(batch_texts, batch_vectors):
                     values = [float(value) for value in vector]
                     vectors_by_text[text_value] = values
@@ -1284,9 +1310,8 @@ def run_embedding_phase(
                 })
         embedding_elapsed = time.perf_counter() - embedding_started
 
-        vector_records = []
         # Persist an independent document -> chunk embeddings artifact. The
-        # shared text/model cache remains useful across different chunkers.
+        # shared text/model cache remains useful across different documents.
         for document_hash, document_chunks in chunks_by_document.items():
             entries = []
             for chunk in document_chunks:
@@ -1311,17 +1336,18 @@ def run_embedding_phase(
                 raise ValueError(
                     f"Missing vector for persisted chunk {chunk.get('chunk_id')!r}."
                 )
+            chunk_metadata = dict(chunk.get("metadata") or {})
             vector_records.append({
                 "configuration_id": row["configuration_id"],
                 "chunk_id": str(chunk["chunk_id"]),
                 "task_id": str(chunk["task_id"]),
                 "question_id": chunk.get("question_id"),
-                "document_hash": chunk.get("document_hash") or (chunk.get("metadata") or {}).get("document_hash"),
+                "document_hash": chunk.get("document_hash") or chunk_metadata.get("document_hash"),
                 "chunk_hash": content_hash(text_value),
-                "isGold": bool(chunk.get("isGold", (chunk.get("metadata") or {}).get("isGold", False))),
-                "isGoldByVariant": dict(chunk.get("isGoldByVariant", (chunk.get("metadata") or {}).get("isGoldByVariant") or {})),
-                "goldOverlapByVariant": dict(chunk.get("goldOverlapByVariant", (chunk.get("metadata") or {}).get("goldOverlapByVariant") or {})),
-                "gold_overlap_threshold": (chunk.get("metadata") or {}).get("gold_overlap_threshold", 0.05),
+                "isGold": bool(chunk.get("isGold", chunk_metadata.get("isGold", False))),
+                "isGoldByVariant": dict(chunk.get("isGoldByVariant", chunk_metadata.get("isGoldByVariant") or {})),
+                "goldOverlapByVariant": dict(chunk.get("goldOverlapByVariant", chunk_metadata.get("goldOverlapByVariant") or {})),
+                "gold_overlap_threshold": chunk_metadata.get("gold_overlap_threshold", 0.05),
                 "embedding_model": model_name,
                 "embedding_model_revision": model_diagnostics.get("model_revision"),
                 "embedding_config_hash": embedding_config_hash,
@@ -1348,26 +1374,14 @@ def run_embedding_phase(
         query_embedding_elapsed_s = float(
             saved_summary.get("query_embedding_elapsed_s") or 0.0
         )
+        query_cache_hits = sum(bool(item.get("cache_hit")) for item in query_vector_records)
     else:
-        query_model = load_embedding_model()
-        _, query_token_diagnostics = _inspect_embedding_model(
-            query_model,
-            model_name,
-            [str(getattr(sample, "question", "") or "") for sample in samples],
-        )
-        if not model_diagnostics:
-            model_diagnostics, inspected_tokens = _inspect_embedding_model(
-                query_model, model_name, unique_texts
-            )
-            if not token_diagnostics_by_text:
-                token_diagnostics_by_text = inspected_tokens
         query_vector_records = []
         query_embedding_started = time.perf_counter()
         query_vectors_by_hash: dict[str, tuple[list[float] | None, str | None, str | None]] = {}
-        query_methods = [
-            ("get_query_embedding", getattr(query_model, "get_query_embedding", None)),
-            ("get_text_embedding", getattr(query_model, "get_text_embedding", None)),
-        ]
+        query_token_diagnostics: dict[str, dict[str, Any]] = {}
+        query_model = None
+        query_methods = None
         for sample in samples:
             task = _task_id(sample)
             question = str(getattr(sample, "question", "") or "")
@@ -1389,7 +1403,17 @@ def run_embedding_phase(
                 query_error = cached_error
                 query_cache_hit = True
             elif question.strip():
-                for method_name_candidate, method in query_methods:
+                if query_model is None:
+                    query_model = load_embedding_model()
+                    query_methods = [
+                        ("get_query_embedding", getattr(query_model, "get_query_embedding", None)),
+                        ("get_text_embedding", getattr(query_model, "get_text_embedding", None)),
+                    ]
+                _, query_diagnostics = _inspect_embedding_model(
+                    query_model, model_name, [question]
+                )
+                query_token_diagnostics.update(query_diagnostics)
+                for method_name_candidate, method in (query_methods or []):
                     if not callable(method):
                         continue
                     try:
@@ -1407,11 +1431,9 @@ def run_embedding_phase(
                     query_method,
                     query_error,
                 )
+            query_cache_hits += int(query_cache_hit)
             query_elapsed = time.perf_counter() - query_started
-            query_status = (
-                "completed" if query_vector
-                else "unavailable"
-            )
+            query_status = "completed" if query_vector else "unavailable"
             query_vector_records.append({
                 "configuration_id": row["configuration_id"],
                 "task_id": task,
@@ -1439,6 +1461,7 @@ def run_embedding_phase(
                     if query_vector else None
                 ),
             })
+
         query_embedding_elapsed_s = time.perf_counter() - query_embedding_started
 
     query_vectors_by_task = {
@@ -1729,6 +1752,8 @@ def run_embedding_phase(
         "unique_texts": len(unique_texts),
         "computed_unique_texts": len(missing),
         "cache_hits": cache_hits,
+        "document_embedding_cache_hits": document_cache_hits,
+        "query_embedding_cache_hits": query_cache_hits,
         "embedding_elapsed_s": embedding_elapsed,
         "throughput_unique_texts_s": len(missing) / embedding_elapsed if embedding_elapsed > 0 else None,
         "embedding_dimensions": dimension_values,
@@ -1776,6 +1801,8 @@ def run_embedding_phase(
         {
             "tasks": len(samples), "chunks_embedded": len(vector_records),
             "unique_texts": len(unique_texts), "cache_hits": cache_hits,
+            "document_embedding_cache_hits": document_cache_hits,
+            "query_embedding_cache_hits": query_cache_hits,
             "computed_unique_texts": len(missing),
             "embedding_model": model_name,
             "embedding_model_revision": model_diagnostics.get("model_revision"),
@@ -1877,11 +1904,8 @@ def run_query_processing_phase(
         }
         # Do not initialize (or load) the LLM transform for a configuration
         # whose tasks have all been restored from the checkpoint.
-        transform = (
-            costruisci_query_transform(strategy, get_llm, **params)
-            if len(completed_tasks) < len(samples)
-            else None
-        )
+        transform = None
+        transform_initialized = False
         # One transform inference per exact query string, even when the same
         # question is attached to many CuAD contracts or repeated source rows.
         transformed_by_query_hash: dict[str, dict[str, Any]] = {}
@@ -1919,6 +1943,9 @@ def run_query_processing_phase(
                 cache_hit = True
             else:
                 try:
+                    if not transform_initialized:
+                        transform = costruisci_query_transform(strategy, get_llm, **params)
+                        transform_initialized = True
                     if transform is not None:
                         bundle = transform.run(QueryBundle(query_str=question))
                         transformed = str(bundle.query_str or question)
@@ -2032,6 +2059,13 @@ def run_query_processing_phase(
             "configuration_id": row["configuration_id"],
             "strategy": strategy,
             "tasks": len(samples),
+            "unique_queries": len({
+                content_hash(str(getattr(sample, "question", "") or ""))
+                for sample in samples
+            }),
+            "query_transform_cache_hits": sum(
+                bool(item.get("cache_hit")) for item in config_transformed_rows
+            ),
             "successful_transforms": successful,
             "transform_success_rate": successful / len(samples) if samples else None,
             "mean_transform_latency_s": mean(config_latencies) if config_latencies else None,
