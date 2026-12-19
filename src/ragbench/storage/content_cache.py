@@ -283,11 +283,22 @@ def save_analysis_artifact(
 def _query_transform_configuration(
     strategy: str, params: Mapping[str, Any], llm_model: str
 ) -> dict[str, Any]:
+    # Cache identity must include every configured generation parameter that
+    # can change the output, not merely the Ollama model tag.
+    from ragbench import config as runtime_config
+
     return {
         "strategy": str(strategy),
         "params": dict(params),
         "llm_model": str(llm_model),
-        "implementation": "ragbench-query-transform-v2",
+        "llm_runtime": {
+            "base_url": str(runtime_config.LLM_BASE_URL),
+            "temperature": float(runtime_config.LLM_TEMPERATURE),
+            "context_window": int(runtime_config.LLM_CONTEXT_WINDOW),
+            "thinking": bool(runtime_config.LLM_THINKING),
+            "request_timeout_s": float(runtime_config.LLM_TIMEOUT),
+        },
+        "implementation": "ragbench-query-transform-v3",
     }
 
 
