@@ -220,6 +220,58 @@ def load_content_catalog(*, namespace: Mapping[str, Any]) -> dict[str, Any] | No
     return dict(catalog) if isinstance(catalog, dict) else None
 
 
+def load_analysis_artifact(
+    category: str, key: Mapping[str, Any]
+) -> Any | None:
+    """Load a persisted dataset-analysis/report artifact by deterministic identity.
+
+    This is the shared cache for expensive dataset reports, per-task metrics,
+    audit results and reusable text statistics. Artifacts are isolated by
+    category and the complete semantic input key; changing the input identity
+    naturally invalidates the old value without deleting it.
+    """
+    category = str(category).strip()
+    if not category or Path(category).name != category or category in {".", ".."}:
+        raise ValueError("Analysis cache category must be a simple path component.")
+    cache_id = identity_hash({
+        "schema_version": _CACHE_SCHEMA,
+        "category": category,
+        "key": dict(key),
+    })
+    path = cache_root() / "analysis" / category / f"{cache_id}.json"
+    payload = _read(path, {
+        "category": category,
+        "cache_id": cache_id,
+        "key": dict(key),
+    })
+    return payload.get("artifact") if payload is not None else None
+
+
+def save_analysis_artifact(
+    category: str,
+    key: Mapping[str, Any],
+    artifact: Any,
+) -> str:
+    """Atomically persist any JSON-compatible dataset-analysis/report artifact."""
+    category = str(category).strip()
+    if not category or Path(category).name != category or category in {".", ".."}:
+        raise ValueError("Analysis cache category must be a simple path component.")
+    cache_id = identity_hash({
+        "schema_version": _CACHE_SCHEMA,
+        "category": category,
+        "key": dict(key),
+    })
+    path = cache_root() / "analysis" / category / f"{cache_id}.json"
+    write_json(path, {
+        "schema_version": _CACHE_SCHEMA,
+        "category": category,
+        "cache_id": cache_id,
+        "key": dict(key),
+        "artifact": artifact,
+    })
+    return path.relative_to(cache_root()).as_posix()
+
+
 def _query_transform_configuration(
     strategy: str, params: Mapping[str, Any], llm_model: str
 ) -> dict[str, Any]:
@@ -341,6 +393,8 @@ __all__ = [
     "cache_root",
     "save_content_catalog",
     "load_content_catalog",
+    "load_analysis_artifact",
+    "save_analysis_artifact",
     "content_hash",
     "load_document_chunks",
     "save_document_chunks",
