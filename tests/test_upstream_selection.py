@@ -281,3 +281,91 @@ def test_chunking_composite_uses_one_shared_task_cohort_for_every_metric():
         for row in ranked
         for details in row["metric_scores"].values()
     )
+
+
+
+def test_query_processing_selection_excludes_configurations_with_any_failed_transform():
+    records = [
+        {
+            "configuration_id": "partially-failed",
+            "strategy": "rewriting",
+            "example_id": "task-1",
+            "status": "completed",
+            "metrics": {
+                "query_processing": {
+                    "transform_attempted": 1.0,
+                    "transform_success": 1.0,
+                },
+                "retrieval": {"sentence_strict": {"metrics": {"ndcg": 0.99}}},
+            },
+        },
+        {
+            "configuration_id": "partially-failed",
+            "strategy": "rewriting",
+            "example_id": "task-2",
+            "status": "failed",
+            "metrics": {
+                "query_processing": {
+                    "transform_attempted": 1.0,
+                    "transform_success": 0.0,
+                    "transform_status": "failed",
+                    "transform_error": "LLM returned empty output",
+                },
+                "retrieval": {"sentence_strict": {"metrics": {"ndcg": 0.99}}},
+            },
+        },
+        {
+            "configuration_id": "valid-expansion",
+            "strategy": "expansion",
+            "example_id": "task-1",
+            "status": "completed",
+            "metrics": {
+                "query_processing": {
+                    "transform_attempted": 1.0,
+                    "transform_success": 1.0,
+                },
+                "retrieval": {"sentence_strict": {"metrics": {"ndcg": 0.80}}},
+            },
+        },
+    ]
+
+    ranked = rank_upstream_configurations(records, "query_processing")
+
+    assert [row["configuration_id"] for row in ranked] == ["valid-expansion"]
+
+
+def test_query_processing_selection_keeps_intentional_passthrough_baseline():
+    records = [
+        {
+            "configuration_id": "none-baseline",
+            "strategy": "none",
+            "example_id": "task-1",
+            "status": "completed",
+            "metrics": {
+                "query_processing": {
+                    "transform_attempted": 0.0,
+                    "transform_success": None,
+                    "transform_status": "passthrough",
+                },
+                "retrieval": {"sentence_strict": {"metrics": {"ndcg": 0.65}}},
+            },
+        },
+        {
+            "configuration_id": "broken-hyde",
+            "strategy": "hyde",
+            "example_id": "task-1",
+            "status": "failed",
+            "metrics": {
+                "query_processing": {
+                    "transform_attempted": 1.0,
+                    "transform_success": 0.0,
+                    "transform_status": "failed",
+                },
+                "retrieval": {"sentence_strict": {"metrics": {"ndcg": 0.99}}},
+            },
+        },
+    ]
+
+    ranked = rank_upstream_configurations(records, "query_processing")
+
+    assert [row["configuration_id"] for row in ranked] == ["none-baseline"]
