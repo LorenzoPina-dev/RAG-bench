@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median, pstdev
 from typing import Any, Mapping, Sequence
 
 _STATUS_COLORS = {
@@ -27,6 +27,125 @@ _CHUNK_GOLD_METRICS = (
     "gold_span_integrity",
     "gold_duplicate_rate",
 )
+
+# Curated diagnostic metrics shown by the phase-results dashboard. Paths are
+# taken from the persisted metric contract; metrics with different units are
+# intentionally selected one at a time in the UI.
+_PHASE_DIAGNOSTIC_SPECS = {
+    "embedding": (
+        ("invalid_vector_rate", "Invalid vector rate", "min",
+         (("embedding_metrics", "invalid_vector_rate"), ("embedding", "invalid_vector_rate"))),
+        ("embedding_dimension", "Embedding dimension", None,
+         (("embedding_metrics", "embedding_dimension"), ("embedding", "embedding_dimension"))),
+        ("embedding_latency_s", "Embedding latency (s)", "min",
+         (("embedding_metrics", "embedding_latency_s"), ("embedding", "embedding_latency_s"))),
+        ("embedding_throughput", "Unique-text throughput (texts/s)", "max",
+         (("embedding_metrics", "embedding_throughput_unique_texts_s"), ("embedding", "embedding_throughput_unique_texts_s"))),
+    ),
+    "query_processing": (
+        ("transform_success", "Transform success rate", "max",
+         (("query_processing_metrics", "transform_success"), ("query_processing", "transform_success"))),
+        ("query_expansion_ratio", "Query expansion ratio", None,
+         (("query_processing_metrics", "query_expansion_ratio"), ("query_processing", "query_expansion_ratio"))),
+        ("transform_latency_s", "Transform latency (s)", "min",
+         (("query_processing_metrics", "transform_latency_s"), ("query_processing", "transform_latency_s"))),
+    ),
+    "retrieval": (
+        ("sentence_ndcg", "Sentence nDCG@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "ndcg"), ("retrieval", "sentence_strict", "ndcg"))),
+        ("sentence_recall", "Sentence Recall@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "recall"), ("retrieval", "sentence_strict", "recall"))),
+        ("sentence_precision", "Sentence Precision@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "precision"), ("retrieval", "sentence_strict", "precision"))),
+        ("sentence_f1", "Sentence F1@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "f1"), ("retrieval", "sentence_strict", "f1"))),
+        ("sentence_mrr", "Sentence MRR@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "mrr"), ("retrieval", "sentence_strict", "mrr"))),
+        ("sentence_map", "Sentence MAP@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "map"), ("retrieval", "sentence_strict", "map"))),
+        ("sentence_hit_rate", "Sentence Hit Rate@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "hit_rate"), ("retrieval", "sentence_strict", "hit_rate"))),
+        ("chunk_ndcg", "Chunk nDCG@K (strict)", "max",
+         (("retrieval", "chunk_strict", "metrics", "ndcg"), ("retrieval", "chunk_strict", "ndcg"))),
+        ("chunk_recall", "Chunk Recall@K (strict)", "max",
+         (("retrieval", "chunk_strict", "metrics", "recall"), ("retrieval", "chunk_strict", "recall"))),
+        ("evidence_coverage", "Gold evidence coverage@K", "max",
+         (("evidence_diagnostics", "evidence_coverage_at_k"),)),
+        ("evidence_complete_recall", "Gold evidence complete recall@K", "max",
+         (("evidence_diagnostics", "evidence_complete_recall_at_k"),)),
+        ("duplicate_evidence_rate", "Duplicate evidence rate@K", "min",
+         (("evidence_diagnostics", "duplicate_evidence_rate_at_k"), ("evidence_diagnostics", "duplicate_evidence_rate"))),
+    ),
+    "reranking": (
+        ("sentence_ndcg", "Sentence nDCG@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "ndcg"), ("retrieval", "sentence_strict", "ndcg"))),
+        ("sentence_recall", "Sentence Recall@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "recall"), ("retrieval", "sentence_strict", "recall"))),
+        ("sentence_precision", "Sentence Precision@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "precision"), ("retrieval", "sentence_strict", "precision"))),
+        ("sentence_mrr", "Sentence MRR@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "mrr"), ("retrieval", "sentence_strict", "mrr"))),
+        ("sentence_map", "Sentence MAP@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "map"), ("retrieval", "sentence_strict", "map"))),
+        ("sentence_hit_rate", "Sentence Hit Rate@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "hit_rate"), ("retrieval", "sentence_strict", "hit_rate"))),
+        ("evidence_coverage", "Gold evidence coverage@K", "max",
+         (("evidence_diagnostics", "evidence_coverage_at_k"),)),
+        ("duplicate_evidence_rate", "Duplicate evidence rate@K", "min",
+         (("evidence_diagnostics", "duplicate_evidence_rate_at_k"), ("evidence_diagnostics", "duplicate_evidence_rate"))),
+    ),
+    "prompting": (
+        ("token_f1", "Answer token F1", "max",
+         (("generation_metrics", "token_f1"), ("generation", "token_f1"))),
+        ("exact_match", "Exact match", "max",
+         (("generation_metrics", "exact_match"), ("generation", "exact_match"))),
+        ("faithfulness", "Faithfulness (LLM judge)", "max",
+         (("ragas", "faithfulness"),)),
+        ("answer_relevancy", "Answer relevancy (LLM judge)", "max",
+         (("ragas", "answer_relevancy"),)),
+        ("context_precision", "Context precision (LLM judge)", "max",
+         (("ragas", "context_precision"),)),
+        ("context_recall", "Context recall (LLM judge)", "max",
+         (("ragas", "context_recall"),)),
+    ),
+}
+
+
+def _phase_metric_summary(
+    phase: str,
+    records: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Summarize selected metrics and preserve task-level observations.
+
+    The raw values are retained (bounded to 2,000 observations per metric) so
+    the UI can plot distributions rather than relying only on macro averages.
+    """
+    summary: dict[str, dict[str, Any]] = {}
+    for key, label, direction, paths in _PHASE_DIAGNOSTIC_SPECS.get(phase, ()):
+        observations: list[tuple[str, float]] = []
+        for record in records:
+            metrics = record.get("metrics") or {}
+            value = _first_metric(metrics, paths)
+            if value is None:
+                continue
+            task_id = str(record.get("example_id") or record.get("task_id") or "")
+            observations.append((task_id, value))
+        numbers = [value for _, value in observations]
+        summary[key] = {
+            "label": label,
+            "direction": direction,
+            "mean": _mean(numbers),
+            "median": median(numbers) if numbers else None,
+            "std": pstdev(numbers) if len(numbers) > 1 else (0.0 if numbers else None),
+            "min": min(numbers) if numbers else None,
+            "max": max(numbers) if numbers else None,
+            "count": len(numbers),
+            "total": len(records),
+            "values": [value for _, value in observations[:2000]],
+            "task_ids": [task_id for task_id, _ in observations[:2000]],
+        }
+    return summary
+
 
 
 def _read_stage_records(root: Path, store_path: Path, stage: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -436,6 +555,7 @@ def build_live_analytics(
                     number for record in metric_records
                     if (number := _number(record.get("execution_time"))) is not None
                 ) if metric_records else None,
+                "metrics_summary": _phase_metric_summary(phase, metric_records),
             })
 
     chunking_rows.sort(key=lambda row: (
