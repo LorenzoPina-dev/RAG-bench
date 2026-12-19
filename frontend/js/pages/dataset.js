@@ -50,7 +50,7 @@
       '</td><td>' + fmt(row.question_words, 0) + '</td><td>' + fmt(row.relevant_annotations, 0) +
       '</td><td>' + fmt(row.gold_variants, 0) + '</td></tr>').join('');
     return '<div class="table-wrap"><table class="data-table dataset-task-table"><thead><tr><th>Domanda · clicca per aprire</th>' +
-      '<th>Documenti</th><th>Frasi</th><th>Parole documenti</th><th>Parole domanda</th><th>Frasi gold</th><th>Varianti</th></tr></thead><tbody>' +
+      '<th>Documenti</th><th>Frasi</th><th>Parole documenti</th><th>Parole domanda</th><th>Etichette gold<br>somma varianti</th><th>Varianti</th></tr></thead><tbody>' +
       rows + '</tbody></table></div>';
   }
   function provenanceTable(annotators, generators) {
@@ -142,8 +142,8 @@
       kpi('Documenti', fmt(summary.documents, 0), fmt(summary.mean_documents_per_task, 1) + ' documenti medi per task') +
       kpi('Frasi', fmt(summary.sentences, 0), fmt(summary.mean_sentences_per_task, 1) + ' frasi medie per task') +
       kpi('Varianti gold', fmt(summary.gold_variants, 0), fmt(Object.keys(annotators).length, 0) + ' annotatori distinti') +
-      kpi('Token documenti · embedding', fmt(summary.corpus_tokens_embedding, 0), 'Qwen3-Embedding-0.6B') +
-      kpi('Token documenti · generazione', fmt(summary.corpus_tokens_generation, 0), 'Qwen3.5-9B') +
+      kpi('Token documenti · embedding', fmt(summary.corpus_tokens_embedding, 0), 'Qwen3-Embedding-0.6B · media ' + fmt(summary.mean_document_tokens_embedding, 0) + ' · P90 ' + fmt(summary.p90_document_tokens_embedding, 0)) +
+      kpi('Token documenti · generazione', fmt(summary.corpus_tokens_generation, 0), 'Qwen3.5-9B · media ' + fmt(summary.mean_document_tokens_generation, 0) + ' · P90 ' + fmt(summary.p90_document_tokens_generation, 0)) +
     '</div><div class="dataset-analysis-grid">' +
       histogram(dist.document_words, 'Lunghezza dei documenti · parole') +
       histogram(dist.document_tokens_embedding, 'Lunghezza dei documenti · token embedding') +
