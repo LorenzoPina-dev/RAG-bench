@@ -378,15 +378,33 @@ def summarize_dataset_samples(
             )
             if key not in (None, "")
         ]
-        task_utilized_ids = [
-            str(key)
-            for variant in variants
-            for key in (variant.get("utilized_sentence_ids") or [])
-            if key not in (None, "")
-        ]
+        raw_response_variants = task_metadata.get("response_variants") or []
+        has_response_annotation_payload = any(
+            isinstance(response_variant, Mapping)
+            and isinstance(response_variant.get("annotation_payload"), Mapping)
+            for response_variant in raw_response_variants
+        )
+        if has_response_annotation_payload:
+            task_utilized_ids = [
+                str(key)
+                for response_variant in raw_response_variants
+                for key in (
+                    (response_variant.get("annotation_payload") or {}).get("all_utilized_sentence_keys")
+                    or []
+                )
+                if key not in (None, "")
+            ]
+        else:
+            task_utilized_ids = [
+                str(key)
+                for variant in variants
+                for key in (variant.get("utilized_sentence_ids") or [])
+                if key not in (None, "")
+            ]
         if not variants:
             task_relevant_ids = list(getattr(sample, "relevant_sentence_ids", None) or [])
-            task_utilized_ids = list(getattr(sample, "utilized_sentence_ids", None) or [])
+            if not has_response_annotation_payload:
+                task_utilized_ids = list(getattr(sample, "utilized_sentence_ids", None) or [])
         relevant_tasks += bool(task_relevant_ids)
         utilized_tasks += bool(task_utilized_ids)
 
