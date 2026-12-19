@@ -104,6 +104,16 @@ def require_response_items(
     if expected_count < 1:
         raise ValueError("expected_count must be positive.")
     parsed = response_lines(response)
+    # A single generated rewrite or hypothetical passage may legitimately be
+    # wrapped across multiple lines. Only keep separate items when the model
+    # explicitly emitted a numbered or bulleted list.
+    raw_text = completion_text(response)
+    has_explicit_items = bool(re.search(
+        r"(?m)^\\s*(?:[-*•]\\s+|\\d{1,3}[.)]\\s+)",
+        raw_text,
+    ))
+    if expected_count == 1 and len(parsed) > 1 and not has_explicit_items:
+        parsed = [" ".join(parsed)]
     unique: list[str] = []
     seen: set[str] = set()
     for item in parsed:
