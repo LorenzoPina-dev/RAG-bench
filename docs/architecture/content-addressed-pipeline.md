@@ -60,8 +60,9 @@ Chunks without exact offsets remain unlabeled rather than receiving guessed gold
 
 ## Persisted outputs
 
-The regular v2 Parquet artifacts and configuration DAG are preserved. In addition
-to chunk records and task metrics, chunking now writes `corpus_metrics` per task
+The regular v2 Parquet artifacts and configuration DAG are preserved. Splitter and
+semantic-model construction is lazy: a full chunk-cache hit does not instantiate
+the chunker model. In addition to chunk records and task metrics, chunking now writes `corpus_metrics` per task
 and chunker configuration, including source sizes, chunk counts, unique chunks and
 variant-specific gold chunk counts. Embedding records retain chunk/document hashes
 and gold flags; query-processing and query-embedding artifacts still emit one row

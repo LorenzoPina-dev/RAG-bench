@@ -277,6 +277,10 @@ def _chunk_documents_cached(
         group["occurrences"].append(dict(document.metadata or {}))
 
     nodes: list[Any] = []
+    active_splitter = (
+        splitter if hasattr(splitter, "get_nodes_from_documents") else None
+    )
+    splitter_factory = splitter if active_splitter is None else None
     cache_hits = 0
     unique_documents_chunked = 0
     legacy_cache_hits = 0
@@ -313,8 +317,16 @@ def _chunk_documents_cached(
             chunk_metadata = [dict(value or {}) for value in cached_metadata]
             cache_hits += 1
         else:
+            if active_splitter is None:
+                if not callable(splitter_factory):
+                    raise TypeError(
+                        "splitter must expose get_nodes_from_documents or be a factory."
+                    )
+                active_splitter = splitter_factory()
+                if not hasattr(active_splitter, "get_nodes_from_documents"):
+                    raise TypeError("Splitter factory returned an invalid object.")
             split_nodes = list(
-                splitter.get_nodes_from_documents(
+                active_splitter.get_nodes_from_documents(
                     [group["document"]], show_progress=False
                 )
             )
@@ -634,13 +646,6 @@ def run_chunking_phase(
         raise ValueError("The selected cohort contains no source documents.")
     engine = GroundTruthAlignmentEngine(samples)
     semantic_model = None
-    if any(row["strategy"] == "semantic" for row in rows):
-        model_name = str(benchmark_config.settings.embedding_model)
-        if model_name == runtime.EMBED_MODEL:
-            semantic_model = get_embed_model()
-        else:
-            from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-            semantic_model = HuggingFaceEmbedding(model_name=model_name)
 
     all_chunks: list[dict[str, Any]] = []
     all_metrics: list[dict[str, Any]] = []
@@ -694,15 +699,25 @@ def run_chunking_phase(
         )
         strategy = str(row["strategy"])
         params = dict(row["configuration"])
-        splitter = crea_splitter(
-            strategy,
-            embed_model=semantic_model if strategy == "semantic" else None,
-            **params,
-        )
+        def build_splitter():
+            nonlocal semantic_model
+            if strategy == "semantic" and semantic_model is None:
+                model_name = str(benchmark_config.settings.embedding_model)
+                if model_name == runtime.EMBED_MODEL:
+                    semantic_model = get_embed_model()
+                else:
+                    from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+                    semantic_model = HuggingFaceEmbedding(model_name=model_name)
+            return crea_splitter(
+                strategy,
+                embed_model=semantic_model if strategy == "semantic" else None,
+                **params,
+            )
+
         config_started = time.perf_counter()
         nodes, chunk_cache_stats = _chunk_documents_cached(
             documents,
-            splitter,
+            build_splitter,
             strategy=strategy,
             params=params,
             cache_model_key=str(benchmark_config.settings.embedding_model),
@@ -897,6 +912,13 @@ def run_chunking_phase(
             **chunk_cache_stats,
             **gold_overlap_stats,
             "gold_overlap_threshold": 0.05,
+            "corpora": len(config_corpus_metrics),
+            "total_source_characters": sum(
+                int(item["source_character_count"]) for item in config_corpus_metrics
+            ),
+            "total_corpus_chunks": sum(
+                int(item["chunk_count"]) for item in config_corpus_metrics
+            ),
             "mean_chunks_per_task": (
                 mean(task_chunk_counts) if task_chunk_counts else None
             ),
@@ -1249,7 +1271,7 @@ def run_embedding_phase(
         if missing:
             model = load_embedding_model()
             model_diagnostics, token_diagnostics_by_text = _inspect_embedding_model(
-                model, model_name, missing
+                model, model_name, unique_texts
             )
         else:
             model_diagnostics = {

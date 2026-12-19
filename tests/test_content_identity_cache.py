@@ -184,12 +184,11 @@ def test_phase_chunk_cache_chunks_unique_document_once_and_restores_occurrences(
     assert stats["unique_source_documents"] == 1
     assert stats["unique_source_documents_chunked"] == 1
 
-    class FailIfCalled:
-        def get_nodes_from_documents(self, *_args, **_kwargs):
-            raise AssertionError("document should be served from content cache")
+    def fail_if_factory_called():
+        raise AssertionError("cached documents must not initialize a splitter")
 
     cached_nodes, cached_stats = _chunk_documents_cached(
-        docs, FailIfCalled(), strategy="recursive",
+        docs, fail_if_factory_called, strategy="recursive",
         params={"chunk_size": 128, "chunk_overlap": 26},
         cache_model_key="embedding-model",
     )
