@@ -38,6 +38,7 @@ jobs:
           tests/test_frontend_api.py
           tests/test_dataset_profile.py
           tests/test_gold_variants.py
+          tests/test_task_identity.py
           tests/test_experimental_protocol.py
           tests/test_live_analytics.py
           tests/test_retrieval_interactions.py
