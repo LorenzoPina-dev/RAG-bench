@@ -161,14 +161,6 @@
         'finestre fixed teoriche')
     ).join('');
   }
-  function annotatorDisplayName(modelName) {
-    const original = String(modelName || '').trim();
-    const normalized = original.toLowerCase();
-    if (normalized.includes('gpt')) return 'GPT';
-    if (normalized.includes('claude')) return 'Claude';
-    return original || 'Annotatore non specificato';
-  }
-
   function variantPane(variant, index, total) {
     const documents = variant.documents || [];
     const body = documents.map((document) => {
@@ -191,14 +183,21 @@
         dom.esc(missing.join(', ')) + '</p>'
       : '';
     const sourceCount = (variant.source_record_ids || []).length;
-    const originalAnnotator = String(variant.annotating_model_name || '');
+    const originalAnnotator = String(variant.annotating_model_name || 'Modello annotatore non specificato');
+    const sourceGenerators = [...new Set((variant.source_generators || [])
+      .map((item) => String(item.generation_model_name || '').trim())
+      .filter(Boolean))];
+    const generatorHtml = '<p class="dataset-variant-generators"><strong>Modello/i che ha/hanno generato la risposta associata:</strong> ' +
+      (sourceGenerators.length
+        ? sourceGenerators.map((name) => dom.esc(name)).join(', ')
+        : 'non disponibile nei dati sorgente') + '</p>';
     return '<article class="dataset-variant-pane"><header class="dataset-variant-header">' +
-      '<h4 title="' + dom.attr(originalAnnotator) + '">' + dom.esc(annotatorDisplayName(originalAnnotator)) +
-      (total > 1 ? ' · annotazione ' + (index + 1) + '/' + total : '') +
+      '<h4>' + (total > 1 ? 'Annotazione ' + (index + 1) + '/' + total + ' · ' : '') +
+      dom.esc(originalAnnotator) +
       '</h4><span>' + fmt(matched.length, 0) + ' / ' +
       fmt(variant.gold_sentence_count, 0) + ' frasi gold mappate' +
       (sourceCount > 1 ? ' · ' + fmt(sourceCount, 0) + ' righe sorgente consolidate' : '') +
-      '</span></header>' + missingHtml +
+      '</span></header>' + generatorHtml + missingHtml +
       '<div class="' + (total > 1 ? 'dataset-variant-scroll' : 'dataset-variant-scroll is-single') +
       '"' + (total > 1 ? ' data-sync-scroll="true"' : '') + '>' +
       (body || '<p class="chart-empty">Nessun testo sorgente disponibile.</p>') +
@@ -214,8 +213,14 @@
     }
     const panes = variants.map((variant, index) => variantPane(variant, index, variants.length)).join('');
     const comparisonClass = variants.length > 1 ? ' is-comparison' : ' is-single';
+    const annotatorNames = [...new Set(variants
+      .map((variant) => String(variant.annotating_model_name || '').trim())
+      .filter(Boolean))];
+    const annotatorTitle = annotatorNames.length
+      ? annotatorNames.join(' · ')
+      : 'modello annotatore non specificato';
     return '<section class="bench-panel dataset-task-detail"><div class="panel-head"><div>' +
-      '<h3>Testo e annotazioni gold (modello che ha annotato)</h3><p class="panel-sub">' +
+      '<h3>Testo e annotazioni gold (' + dom.esc(annotatorTitle) + ')</h3><p class="panel-sub">' +
       (variants.length > 1
         ? 'Due annotazioni distinte affiancate. Scorrendo una colonna con la rotellina, anche l’altra segue la stessa posizione.'
         : 'Una sola annotazione gold distinta per questo task: viene mostrata una sola copia del testo.') +
