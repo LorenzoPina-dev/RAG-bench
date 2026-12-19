@@ -117,7 +117,7 @@ def test_query_processing_and_query_embedding_caches_are_separate(monkeypatch, t
     monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path))
     content_cache.save_query_transform(
         "Question?", "rewriting", {"num_rewrites": 1}, "qwen3.5:9b",
-        transformed_query="Rewritten question", subquestions=[], success=True,
+        transformed_query="Rewritten question", subquestions=["Rewritten question"], success=True,
         error=None, elapsed_s=0.5,
     )
     content_cache.save_query_embedding(
