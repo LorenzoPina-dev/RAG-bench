@@ -319,7 +319,7 @@ def record_phase_configuration_nodes(
                 first = failed_transforms[0]
                 first_error = str(first.get("error") or "Errore non specificato")
                 failure_reason = (
-                    f"{len(failed_transforms)}/{len(selected_metrics)} query transforms "
+                    f"{len(failed_transforms)}/{len(selected_metrics)} query transformations "
                     f"failed. First failure on task {first.get('task_id')}: "
                     f"{first_error[:400]}"
                 )
