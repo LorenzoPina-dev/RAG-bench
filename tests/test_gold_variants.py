@@ -96,3 +96,26 @@ def test_gold_present_but_not_mapped_to_any_chunk_is_scored_as_zero_not_excluded
     assert result["chunk_strict"]["metrics"]["recall"] == 0.0
     assert result["sentence_strict"]["evaluable"] is True
     assert result["sentence_strict"]["metrics"]["recall"] == 0.0
+
+
+def test_identical_gold_repeated_for_two_generators_is_one_annotator_variant_even_with_duplicate_ids():
+    first = _record("duplicate-source-id", "gpt-4-turbo-2024-04-09", "0a")
+    second = _record("duplicate-source-id", "gpt-4-turbo-2024-04-09", "0a")
+    first["generation_model_name"] = "gpt-4"
+    second["generation_model_name"] = "claude-3-haiku"
+    first["response"] = "GPT generated answer."
+    second["response"] = "Claude generated answer."
+
+    canonical, _ = canonicalize_task_records(
+        [first, second], dataset="techqa", split="validation"
+    )
+    sample = normalizza_campione(canonical[0], dataset="techqa", split="validation")
+    task = canonical[0]["_ragbench_task"]
+
+    assert len(sample.gold_variants) == 1
+    assert sample.gold_variants[0]["annotating_model_name"] == "gpt-4-turbo-2024-04-09"
+    assert task["gold_variant_count"] == 1
+    assert len(task["response_variants"]) == 2
+    assert {v["generation_model_name"] for v in task["response_variants"]} == {
+        "gpt-4", "claude-3-haiku"
+    }
