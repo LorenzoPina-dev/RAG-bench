@@ -36,7 +36,8 @@ def test_conflicting_annotators_keep_one_task_and_two_independent_gold_sets():
     assert [v["payload"]["all_relevant_sentence_keys"] for v in task["annotation_variants"]] == [
         ["0a"], ["0b"]
     ]
-    assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
+    # Conflicting gold is not represented by an arbitrary canonical first-row label.
+    assert canonical[0]["all_relevant_sentence_keys"] == []
     assert len(canonical[0]["documents_sentences"][0]) == 2
 
     sample = normalizza_campione(canonical[0], dataset="techqa", split="validation")
