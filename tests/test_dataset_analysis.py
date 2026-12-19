@@ -184,3 +184,77 @@ def test_raccomandazione_senza_gold():
     rec = raccomanda(summary, chunk_sizes=[64, 512], top_ks=[5])
     assert rec["quality"] == "no_gold"
     assert "no_gold" in rec["flags"]
+
+
+
+def test_partition_report_and_per_task_metrics_are_reused_independently(
+    monkeypatch, tmp_path
+):
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    rows = [_record()]
+    dataset_loads = []
+    profile_calls = []
+    real_profile = dataset_analysis.profilo_domanda
+
+    def fake_load_dataset(dataset_id, config, *, split, revision=None):
+        dataset_loads.append((dataset_id, config, split, revision))
+        return list(rows)
+
+    def counting_profile(*args, **kwargs):
+        profile_calls.append(kwargs.get("sample_id"))
+        return real_profile(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_analysis, "load_dataset", fake_load_dataset)
+    monkeypatch.setattr(dataset_analysis, "profilo_domanda", counting_profile)
+    cache_dir = tmp_path / "partition_reports"
+
+    first, _ = dataset_analysis.analizza_partizione(
+        config="techqa", split="validation", dataset_id="dataset/repo",
+        max_questions=None, seed=42, strategy="seeded",
+        chunk_sizes=[64, 128], top_ks=[5], overlap_ratio=0.25,
+        token_estimator="approx", reference_chunk_size=64,
+        cache_dir=cache_dir, save_details=False, refresh=False, quiet=True,
+        dataset_revision="pinned-rev",
+    )
+    # A report-level setting changes the aggregate but not the per-task profile.
+    second, _ = dataset_analysis.analizza_partizione(
+        config="techqa", split="validation", dataset_id="dataset/repo",
+        max_questions=None, seed=42, strategy="seeded",
+        chunk_sizes=[64, 128], top_ks=[5], overlap_ratio=0.25,
+        token_estimator="approx", reference_chunk_size=128,
+        cache_dir=cache_dir, save_details=False, refresh=False, quiet=True,
+        dataset_revision="pinned-rev",
+    )
+    assert first["n_questions"] == second["n_questions"] == 1
+    assert len(dataset_loads) == 2  # signature changed, so the source split was checked again
+    assert profile_calls == ["42"]  # its content-derived metrics were reused
+
+    def fail_load(*_args, **_kwargs):
+        raise AssertionError("an exact partition cache hit must not load Hugging Face")
+
+    monkeypatch.setattr(dataset_analysis, "load_dataset", fail_load)
+    third, _ = dataset_analysis.analizza_partizione(
+        config="techqa", split="validation", dataset_id="dataset/repo",
+        max_questions=None, seed=42, strategy="seeded",
+        chunk_sizes=[64, 128], top_ks=[5], overlap_ratio=0.25,
+        token_estimator="approx", reference_chunk_size=128,
+        cache_dir=cache_dir, save_details=False, refresh=False, quiet=True,
+        dataset_revision="pinned-rev",
+    )
+    assert third == second
+
+
+def test_partition_cache_signature_includes_dataset_revision():
+    from ragbench.experiments.dataset_analysis import _cache_signature
+
+    common = dict(
+        dataset_id="dataset/repo", config="techqa", split="validation",
+        max_questions=None, seed=42, strategy="seeded",
+        chunk_sizes=[64, 128], top_ks=[5], overlap_ratio=0.25,
+        token_estimator="approx", reference_chunk_size=128,
+    )
+    first = _cache_signature(**common, dataset_revision="commit-a")
+    second = _cache_signature(**common, dataset_revision="commit-b")
+    assert first != second

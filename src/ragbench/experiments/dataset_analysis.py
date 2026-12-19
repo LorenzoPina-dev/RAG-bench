@@ -786,8 +786,12 @@ def _cache_signature(
     }
 
 
-def _cache_paths(cache_dir: Path, config: str, split: str) -> Tuple[Path, Path]:
-    base = f"{config}__{split}"
+def _cache_paths(
+    cache_dir: Path, config: str, split: str,
+    signature: Mapping[str, Any] | None = None,
+) -> Tuple[Path, Path]:
+    suffix = f"__{identity_hash(dict(signature))[:16]}" if signature else ""
+    base = f"{config}__{split}{suffix}"
     return cache_dir / f"{base}.json", cache_dir / "details" / f"{base}.csv.gz"
 
 
@@ -805,15 +809,8 @@ def _leggi_cache(path: Path, signature: Dict[str, Any]) -> Optional[Dict[str, An
 
 
 def _scrivi_cache(path: Path, signature: Dict[str, Any], summary: Dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
-        json.dump(
-            {"signature": signature, "summary": summary},
-            handle,
-            ensure_ascii=False,
-            indent=2,
-            default=str,
-        )
+    from ragbench.storage.json import write_json
+    write_json(path, {"signature": signature, "summary": summary})
 
 
 def _leggi_dettagli(path: Path) -> Optional[List[Dict[str, Any]]]:
@@ -874,7 +871,7 @@ def analizza_partizione(
         reference_chunk_size,
         dataset_revision,
     )
-    cache_path, details_path = _cache_paths(cache_dir, config, split)
+    cache_path, details_path = _cache_paths(cache_dir, config, split, signature)
     if not refresh:
         cached = _leggi_cache(cache_path, signature)
         if cached is not None and not (save_details and not details_path.exists()):
@@ -991,7 +988,7 @@ def scopri_splits(
         ordine = {"train": 0, "validation": 1, "test": 2}
         return sorted(values, key=lambda nome: (ordine.get(nome, 99), nome))
     try:
-        split = list(get_dataset_split_names(dataset_id, config))
+        split = list(get_dataset_split_names(dataset_id, config, revision=revision))
         ordine = {"train": 0, "validation": 1, "test": 2}
         values = sorted(split, key=lambda nome: (ordine.get(nome, 99), nome))
         content_cache.save_analysis_artifact("dataset_split_names", key, values)

@@ -24,3 +24,29 @@ audit --cross-split compares task IDs, normalized question hashes, exact documen
 
 ## Outputs
 Audit files are written to results/<dataset>/dataset_audit/<UTC timestamp>/ with JSON and Markdown summary, plus a cross-split JSON when requested. No real counts are embedded until the audit is run on the pinned dataset revision.
+
+
+## Persistent metric cache
+
+Dataset analysis artifacts are stored under `results/.content-cache/analysis/`
+(the root can be redirected with `RAGBENCH_CONTENT_CACHE_DIR`). The cache is
+keyed by the pinned Hugging Face revision, subset/configuration, split, sample
+limit, seed, canonicalization policy, analysis schema and relevant tokenizer /
+chunk-estimator settings.
+
+- The frontend profile is cached as a complete report, including distributions
+  and per-task summary rows. It is checked before loading the dataset or
+  tokenizer assets, so a warm request survives a server restart.
+- Task-detail responses are cached by source annotations and also indexed by
+  cohort + task ID for click-through requests.
+- The CLI partition analysis caches the full partition summary and each
+  content-derived task profile. Changing only report aggregation settings
+  reuses per-task profiles; changing the input revision or metric parameters
+  invalidates the appropriate layer.
+- Dataset audits cache the complete canonicalized audit per pinned split and
+  reuse token counts per source text. Token counts from dataset profiling are
+  stored in the shared content cache as well.
+
+Use `--refresh` on the dataset-analysis CLI or `refresh=True` on the audit /
+profile API to force a recalculation. Bump the relevant cache schema/version
+whenever metric semantics change.

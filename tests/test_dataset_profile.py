@@ -288,6 +288,7 @@ def test_load_dataset_profile_persistent_cache_skips_dataset_load_after_restart(
         },
         original_data={},
     )
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
     monkeypatch.setattr(dataset_profile, "_default_token_cache_dir", lambda: tmp_path / "tokens")
     monkeypatch.setattr(dataset_profile, "_load_tokenizer", lambda _model: FakeTokenizer())
     load_calls = []

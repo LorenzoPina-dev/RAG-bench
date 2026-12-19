@@ -141,3 +141,37 @@ def test_annotated_rows_are_distinct_from_source_aligned_gold():
     assert summary["gold_source_aligned_rows"] == 0
     assert summary["gold_source_unaligned_rows"] == 1
     assert summary["gold_non_evaluable_tasks"] == 0
+
+
+
+def test_huggingface_dataset_audit_uses_persistent_revision_cache(
+    monkeypatch, tmp_path
+):
+    import datasets
+    from ragbench.datasets.validation import audit_huggingface_dataset
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    rows = [techqa_pair(1, "GPT"), techqa_pair(2, "Claude")]
+    calls = []
+
+    def fake_load_dataset(dataset_id, dataset, *, split, revision):
+        calls.append((dataset_id, dataset, split, revision))
+        return rows
+
+    monkeypatch.setattr(datasets, "load_dataset", fake_load_dataset)
+    first_audit, first_canonical = audit_huggingface_dataset(
+        dataset_id="dataset/repo", dataset="techqa", split="validation",
+        revision="pinned-rev",
+    )
+    assert len(calls) == 1
+
+    def fail_load(*_args, **_kwargs):
+        raise AssertionError("audit cache hit must not reload the Hugging Face split")
+
+    monkeypatch.setattr(datasets, "load_dataset", fail_load)
+    second_audit, second_canonical = audit_huggingface_dataset(
+        dataset_id="dataset/repo", dataset="techqa", split="validation",
+        revision="pinned-rev",
+    )
+    assert second_audit == first_audit
+    assert second_canonical == first_canonical
