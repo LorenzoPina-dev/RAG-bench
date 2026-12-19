@@ -136,3 +136,19 @@ def test_query_changed_metric_includes_generated_embedding_queries():
     assert expansion_metrics["query_transform_changed"] is True
     assert expansion_metrics["subquery_expansion_ratio"] > 1.0
     assert baseline_metrics["query_transform_changed"] is False
+
+
+
+def test_single_item_hyde_preserves_multiline_passage():
+    passage = "A hypothetical evidence passage about the answer.\\nIt continues with a second sentence."
+
+    result = require_response_items(
+        passage,
+        expected_count=1,
+        output_name="HyDE document",
+    )
+
+    assert result == [
+        "A hypothetical evidence passage about the answer. "
+        "It continues with a second sentence."
+    ]
