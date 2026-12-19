@@ -2157,9 +2157,7 @@ def run_query_processing_phase(
                             "rewriting": int(params.get("num_rewrites", 1)),
                             "expansion": int(params.get("num_expansions", 1)),
                             "hyde": int(params.get("hypothetical_document_count", 1)),
-                            "decomposition": int(params.get(
-                                "max_subquestions", params.get("max_subqueries", 3)
-                            )),
+
                         }.get(strategy)
                         if expected_count is not None and len(subquestions) < expected_count:
                             raise ValueError(
