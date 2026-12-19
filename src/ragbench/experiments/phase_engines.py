@@ -2258,9 +2258,9 @@ def run_query_processing_phase(
                 execution_time=task_elapsed,
                 model_name=benchmark_config.settings.llm,
                 model_version="configured",
-                # The task record exists even when generation failed. The
-                # transform_status field separately records that failure.
-                status="completed",
+                # Failed LLM transforms are failed task executions, even though
+                # their fallback query is retained for post-mortem inspection.
+                status="failed" if success is False else "completed",
             )
             metrics.append(metric_record)
             config_metric_rows.append(metric_record)
