@@ -298,7 +298,7 @@ def _query_transform_configuration(
             "thinking": bool(runtime_config.LLM_THINKING),
             "request_timeout_s": float(runtime_config.LLM_TIMEOUT),
         },
-        "implementation": "ragbench-query-transform-v3",
+        "implementation": "ragbench-query-transform-v4",
     }
 
 
