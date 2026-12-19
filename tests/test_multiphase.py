@@ -284,7 +284,7 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
         BenchmarkConfig,
         ExperimentSettings,
     )
-    from ragbench.experiments.phase_engines import _dataset_input_id
+    from ragbench.experiments.phase_engines import _query_processing_input_id
 
     settings = ExperimentSettings(
         name="integration",
@@ -423,12 +423,8 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
             for sample in phase_samples
         }
         if phase == "query_processing":
-            input_id = _dataset_input_id(
-                phase_samples,
-                dataset_id=benchmark_config.settings.dataset_id,
-                revision=benchmark_config.settings.revision,
-                phase="query_processing",
-                model_name=benchmark_config.settings.llm,
+            input_id = _query_processing_input_id(
+                phase_samples, benchmark_config
             )
             transformed_rows = []
             metrics = []
