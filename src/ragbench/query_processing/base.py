@@ -81,8 +81,8 @@ def response_lines(response: Any) -> list[str]:
         line = re.sub(r"^(?:[-*•]\s+|\d{1,3}[.)]\s*)", "", line).strip()
         line = re.sub(
             r"^(?:rewritten query|rewrite|expanded query|search query|query|"
-            r"hypothetical document|hypothetical passage|passage|sub-question|"
-            r"subquestion|expanded queries|rewrites|hypothetical passages)\s*:\s*",
+            r"hypothetical document|hypothetical passage|passage|sub-questions?|"
+            r"subquestions?|expanded queries|rewrites|query rewrites|hypothetical passages)\s*:\s*",
             "",
             line,
             flags=re.IGNORECASE,
