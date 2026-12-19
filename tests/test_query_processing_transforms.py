@@ -55,8 +55,9 @@ def test_response_lines_never_uses_thinking_as_query_text():
         raw={"thinking": "more reasoning"},
     )
 
-    # Hidden reasoning is stripped and never exposed as a generated query.
-    assert response_lines(response) == []
+    # A completion with no user-facing answer is rejected, never used as a query.
+    with pytest.raises(ValueError, match="no answer text"):
+        response_lines(response)
 
 
 def test_require_response_items_rejects_empty_or_duplicate_generation():
