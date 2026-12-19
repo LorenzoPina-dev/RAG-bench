@@ -52,13 +52,40 @@ def _legacy_token_cache_dir() -> Path:
     return repo_root / "results" / "dataset_analysis" / "token_counts"
 
 
+def _token_cache_meta_file(cache_dir: Path, role: str, model_id: str) -> Path:
+    return _token_cache_file(cache_dir, role, model_id).with_suffix(".meta.json")
+
+
+def _write_token_cache_meta(
+    cache_dir: Path, role: str, model_id: str, revision: str | None
+) -> None:
+    from ragbench.storage.json import write_json
+
+    write_json(_token_cache_meta_file(cache_dir, role, model_id), {
+        "schema_version": 1,
+        "tokenizer": model_id,
+        "tokenizer_revision": revision,
+    })
+
+
 def _known_tokenizer_revision(cache_dir: Path, role: str, model_id: str) -> str | None:
-    """Read the recorded tokenizer revision without loading tokenizer assets."""
-    path = _token_cache_file(cache_dir, role, model_id)
+    """Read only a tiny tokenizer metadata sidecar; migrate older count files once."""
+    meta_path = _token_cache_meta_file(cache_dir, role, model_id)
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return None
+        # Backward compatibility: old versions stored revision beside every
+        # token count. Read that large file at most once and create the sidecar.
+        path = _token_cache_file(cache_dir, role, model_id)
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if payload.get("schema_version") != 1 or payload.get("tokenizer") != model_id:
+            return None
+        revision = payload.get("tokenizer_revision")
+        _write_token_cache_meta(cache_dir, role, model_id, revision)
+        return str(revision) if revision else None
     if payload.get("schema_version") != 1 or payload.get("tokenizer") != model_id:
         return None
     revision = payload.get("tokenizer_revision")
@@ -128,7 +155,8 @@ def _read_token_cache(path: Path, model_id: str, revision: str | None) -> dict[s
 
 
 def _write_token_cache(
-    path: Path, model_id: str, revision: str | None, counts: Mapping[str, int]
+    path: Path, model_id: str, revision: str | None,
+    counts: Mapping[str, int], *, role: str
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -152,6 +180,7 @@ def _write_token_cache(
         except OSError:
             pass
         raise
+    _write_token_cache_meta(path.parent, role, model_id, revision)
 
 
 def _persistent_token_counts(
@@ -181,7 +210,7 @@ def _persistent_token_counts(
                 legacy = _read_token_cache(legacy_path, model_id, revision)
                 if legacy["counts"] and not legacy["reset"]:
                     loaded = legacy
-                    _write_token_cache(path, model_id, revision, loaded["counts"])
+                    _write_token_cache(path, model_id, revision, loaded["counts"], role=role)
             memory = {
                 "revision": revision,
                 "counts": loaded["counts"],
@@ -200,7 +229,7 @@ def _persistent_token_counts(
             counts[digest] = len(tokenizer.encode(text, add_special_tokens=False))
 
         if unique_texts or memory.get("reset"):
-            _write_token_cache(path, model_id, revision, counts)
+            _write_token_cache(path, model_id, revision, counts, role=role)
             memory["reset"] = False
 
         values = [counts[digest] if digest else 0 for digest in hashes]
