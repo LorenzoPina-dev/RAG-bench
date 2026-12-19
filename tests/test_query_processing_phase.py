@@ -75,7 +75,25 @@ def test_query_processing_phase_records_success_and_real_embedding_inputs(
     assert query_metrics["generated_query_count"] == 2
     assert summary[0]["transform_success_rate"] == 1.0
     assert summary[0]["failed_transforms"] == 0
+    assert metrics[0]["status"] == "completed"
     assert next(iter(store.metadata["lineage_nodes"].values()))["status"] == "completed"
+
+    from ragbench.experiments.runner import prepare_stage_inputs
+
+    configuration_id = transformed[0]["configuration_id"]
+    stage_inputs = prepare_stage_inputs(
+        store,
+        "retrieval",
+        [sample],
+        benchmark,
+        "techqa",
+        None,
+        {"query_processing": configuration_id},
+    )
+    assert stage_inputs["records"][0]["subquestions"] == [
+        "first expanded query",
+        "second expanded query",
+    ]
 
 
 def test_query_processing_phase_keeps_fallback_but_marks_transform_failed(
@@ -119,8 +137,23 @@ def test_query_processing_phase_keeps_fallback_but_marks_transform_failed(
     assert summary[0]["failed_transforms"] == 1
     assert summary[0]["transform_success_rate"] == 0.0
     assert summary[0]["status"] == "failed"
+    assert metrics[0]["status"] == "failed"
     assert node["status"] == "failed"
     assert "1/1 query transformations failed" in node["failure_reason"]
+
+    from ragbench.experiments.runner import prepare_stage_inputs
+
+    configuration_id = transformed[0]["configuration_id"]
+    with pytest.raises(ValueError, match="cannot be used for retrieval"):
+        prepare_stage_inputs(
+            store,
+            "retrieval",
+            [sample],
+            benchmark,
+            "techqa",
+            None,
+            {"query_processing": configuration_id},
+        )
 
 
 def test_query_processing_none_is_passthrough_not_success(monkeypatch, tmp_path):
