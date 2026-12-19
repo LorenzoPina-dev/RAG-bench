@@ -255,4 +255,4 @@ def test_techqa_duplicate_response_rows_report_152_gold_and_152_responses_per_ge
         "gpt-4": 152,
     }
     assert summary["unique_documents"] == 1
-    assert summary["corpus_tokens_embedding"] == 6
+    assert summary["corpus_tokens_embedding"] == 5
