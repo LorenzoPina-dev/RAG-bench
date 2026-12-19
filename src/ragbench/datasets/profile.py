@@ -332,9 +332,11 @@ def summarize_dataset_samples(
         responses = _response_variants_for_sample(sample)
 
         for variant in variants:
-            annotators[str(variant.get("annotating_model_name") or "unknown")] += 1
-        if not variants:
-            annotators[str(metadata.get("annotating_model_name") or "unknown")] += 1
+            annotator = variant.get("annotating_model_name")
+            if annotator:
+                annotators[str(annotator)] += 1
+        if not variants and metadata.get("annotating_model_name"):
+            annotators[str(metadata["annotating_model_name"])] += 1
 
         # A response is counted per task/model/output, not by joining it to an
         # annotation row ID (source IDs can be duplicated in the upstream data).
@@ -546,7 +548,7 @@ def summarize_dataset_samples(
         "documents": sum(document_occurrences.values()),
         "unique_documents": len(document_text_by_hash),
         "sentences": sentence_count,
-        "corpus_words": corpus_words,
+        "corpus_words": sum(document_words_by_hash.values()),
         "corpus_tokens_embedding": unique_corpus_token_total,
         "document_occurrence_tokens_embedding": occurrence_token_total,
         "mean_documents_per_task": mean(documents_per_task) if documents_per_task else None,
