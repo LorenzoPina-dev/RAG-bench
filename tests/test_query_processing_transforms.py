@@ -30,6 +30,15 @@ def test_completion_text_reads_ollama_raw_response_when_text_is_empty():
     assert response_lines(response) == ["A useful generated query."]
 
 
+def test_completion_text_uses_raw_answer_when_text_contains_only_thinking():
+    response = SimpleNamespace(
+        text="<think>internal reasoning only</think>",
+        raw={"message": {"content": "The actual generated query."}},
+    )
+
+    assert completion_text(response) == "The actual generated query."
+
+
 def test_response_lines_supports_bullets_numbering_labels_and_json():
     assert response_lines(
         "Here are the rewrites:\n1. Rewritten query: first version\n- second version"
