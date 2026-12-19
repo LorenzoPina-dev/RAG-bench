@@ -109,7 +109,7 @@ def require_response_items(
     # explicitly emitted a numbered or bulleted list.
     raw_text = completion_text(response)
     has_explicit_items = bool(re.search(
-        r"(?m)^\\s*(?:[-*•]\\s+|\\d{1,3}[.)]\\s+)",
+        r"(?m)^\s*(?:[-*•]\s+|\d{1,3}[.)]\s+)",
         raw_text,
     ))
     if expected_count == 1 and len(parsed) > 1 and not has_explicit_items:
