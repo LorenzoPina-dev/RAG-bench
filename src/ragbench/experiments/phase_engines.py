@@ -1887,30 +1887,39 @@ def run_query_processing_phase(
     configuration_ids: Sequence[str] | None = None,
     store: ExperimentStore, resume: bool = False,
 ) -> dict[str, Any]:
-    """Transform questions only; do not build an index or invoke retrieval."""
+    """Transform questions only; record failures explicitly and never fake success."""
     from llama_index.core import QueryBundle
     from ragbench.integrations.llamaindex.models import get_llm
     from ragbench.query_processing.factory import costruisci_query_transform
     import ragbench.storage.content_cache as content_cache
     from ragbench.datasets.content_identity import content_hash
 
+    implementation_version = "ragbench-query-transform-v2"
+    passthrough_strategies = {"none", "baseline", ""}
     samples = list(samples)
     rows = _phase_rows(benchmark_config, "query_processing", configuration_ids)
     store.update_phase_progress(
         "query_processing", status="running", total_configurations=len(rows),
         completed_configuration_ids=[],
     )
-    input_id = _dataset_input_id(
+    source_input_id = _dataset_input_id(
         samples,
         dataset_id=benchmark_config.settings.dataset_id,
         revision=benchmark_config.settings.revision,
         phase="query_processing",
         model_name=benchmark_config.settings.llm,
     )
+    # Invalidate artifacts/checkpoints produced by the old success semantics.
+    input_id = "sha256:" + stable_hash({
+        "source_input_id": source_input_id,
+        "implementation": implementation_version,
+    }, 64)
     config_fingerprint = _artifact_fingerprint(rows)
     artifact_names = ("transformed_queries", "configuration_summary", "metrics")
     if resume:
-        reusable = _reusable(store, "query_processing", artifact_names, config_fingerprint, [input_id])
+        reusable = _reusable(
+            store, "query_processing", artifact_names, config_fingerprint, [input_id]
+        )
         if reusable:
             from .lineage import record_phase_configuration_nodes
             record_phase_configuration_nodes(
@@ -1947,11 +1956,13 @@ def run_query_processing_phase(
             row=row,
             input_artifact_ids=[input_id],
         )
-        strategy = str(row["strategy"])
+        strategy = str(row["strategy"] or "none").strip().lower()
         params = dict(row["configuration"])
-        checkpoint_fingerprint = stable_hash(
-            {"input_artifact_id": input_id, "configuration_id": configuration_id}, 64
-        )
+        checkpoint_fingerprint = stable_hash({
+            "input_artifact_id": input_id,
+            "configuration_id": configuration_id,
+            "implementation": implementation_version,
+        }, 64)
         checkpoint = (
             store.read_checkpoint(
                 "query_processing", configuration_id, checkpoint_fingerprint
@@ -1964,97 +1975,229 @@ def run_query_processing_phase(
             str(item.get("example_id") or "")
             for item in config_transformed_rows
         }
-        # Do not initialize (or load) the LLM transform for a configuration
-        # whose tasks have all been restored from the checkpoint.
+
         transform = None
         transform_initialized = False
-        # One transform inference per exact query string, even when the same
-        # question is attached to many CuAD contracts or repeated source rows.
+        # Identical question strings share one inference within a configuration.
         transformed_by_query_hash: dict[str, dict[str, Any]] = {}
-        # Reconstitute the phase aggregate from the checkpoint before processing
-        # only the tasks not already completed.
         transformed_rows.extend(config_transformed_rows)
         metrics.extend(config_metric_rows)
         config_started = time.perf_counter()
-        successful = sum(bool(item.get("transform_success")) for item in config_transformed_rows)
-        config_latencies = [
-            float((item.get("metrics") or {}).get("query_processing", {}).get("transform_latency_s") or 0.0)
+
+        successful = sum(
+            bool(item.get("transform_success"))
+            for item in config_transformed_rows
+        )
+        failed = sum(
+            str(item.get("transform_status") or "") == "failed"
+            or (
+                item.get("transform_success") is False
+                and strategy not in passthrough_strategies
+            )
+            for item in config_transformed_rows
+        )
+        attempts = 0 if strategy in passthrough_strategies else len(config_transformed_rows)
+        cache_hits = sum(bool(item.get("cache_hit")) for item in config_transformed_rows)
+        task_latencies = [
+            float((item.get("metrics") or {}).get("query_processing", {}).get(
+                "task_processing_latency_s", item.get("execution_time", 0.0)
+            ) or 0.0)
             for item in config_metric_rows
         ]
+        generation_latency_by_hash: dict[str, float] = {}
+        for item in config_transformed_rows:
+            query_hash = str(item.get("query_hash") or "")
+            if query_hash and query_hash not in generation_latency_by_hash:
+                generation_latency_by_hash[query_hash] = float(
+                    (item.get("transform_generation_latency_s") or 0.0)
+                )
+
         pending_since_checkpoint = 0
         for sample in samples:
             task = _task_id(sample)
             if task in completed_tasks:
                 continue
+
             question = str(getattr(sample, "question", "") or "")
             query_hash = content_hash(question)
-            started = time.perf_counter()
-            error = None
+            task_started = time.perf_counter()
+            cache_lookup_elapsed = 0.0
+            error: str | None = None
+            error_type: str | None = None
             subquestions: list[str] = []
             transformed = question
             cache_hit = False
-            cached_transform = content_cache.load_query_transform(
-                question, strategy, params, str(benchmark_config.settings.llm)
-            )
-            shared_result = cached_transform or transformed_by_query_hash.get(query_hash)
-            if shared_result is not None:
-                transformed = str(shared_result.get("transformed_query") or question)
-                subquestions = list(shared_result.get("subquestions") or [])
-                success = bool(shared_result.get("success", True))
-                error = shared_result.get("error")
-                cache_hit = True
+            cache_source = "none"
+            generation_latency = 0.0
+
+            if strategy in passthrough_strategies:
+                # The baseline intentionally does not call an LLM. It is not a
+                # successful transformation and is excluded from success-rate
+                # denominators.
+                success: bool | None = None
+                transform_status = "passthrough"
             else:
-                try:
-                    if not transform_initialized:
-                        transform = costruisci_query_transform(strategy, get_llm, **params)
-                        transform_initialized = True
-                    if transform is not None:
+                cache_started = time.perf_counter()
+                cached_transform = content_cache.load_query_transform(
+                    question, strategy, params, str(benchmark_config.settings.llm)
+                )
+                cache_lookup_elapsed = time.perf_counter() - cache_started
+                shared_result = cached_transform
+                if shared_result is None:
+                    shared_result = transformed_by_query_hash.get(query_hash)
+                    if shared_result is not None:
+                        cache_source = "in_run"
+                else:
+                    cache_source = "persistent"
+
+                if shared_result is not None:
+                    cache_hit = True
+                    transformed = str(shared_result.get("transformed_query") or question)
+                    subquestions = [
+                        str(value).strip()
+                        for value in (shared_result.get("subquestions") or [])
+                        if str(value).strip()
+                    ]
+                    success = bool(shared_result.get("success", False))
+                    error = shared_result.get("error")
+                    generation_latency = float(
+                        shared_result.get(
+                            "generation_latency_s",
+                            shared_result.get("elapsed_s", 0.0),
+                        ) or 0.0
+                    )
+                    if success and (
+                        not transformed.strip()
+                        or not subquestions
+                        or any(not value for value in subquestions)
+                    ):
+                        success = False
+                        error = "Cached transform is missing a non-empty query/output list."
+                        error_type = "InvalidCachedTransform"
+                else:
+                    inference_started = time.perf_counter()
+                    try:
+                        if not transform_initialized:
+                            transform = costruisci_query_transform(strategy, get_llm, **params)
+                            transform_initialized = True
+                        if transform is None:
+                            raise ValueError(
+                                f"Strategy {strategy!r} did not create a query transform."
+                            )
                         bundle = transform.run(QueryBundle(query_str=question))
-                        transformed = str(bundle.query_str or question)
-                        subquestions = list(getattr(transform, "last_subquestions", None) or [])
-                    success = bool(transformed.strip())
-                    if not success:
+                        transformed = str(bundle.query_str or "").strip()
+                        subquestions = [
+                            str(value).strip()
+                            for value in (getattr(transform, "last_subquestions", None) or [])
+                            if str(value).strip()
+                        ]
+                        if not transformed:
+                            raise ValueError("Query transform returned an empty query_str.")
+                        if not subquestions:
+                            raise ValueError(
+                                "Query transform returned no generated query/document strings."
+                            )
+                        embedding_inputs = [
+                            str(value).strip()
+                            for value in (getattr(bundle, "embedding_strs", None) or [])
+                            if str(value).strip()
+                        ]
+                        if not embedding_inputs:
+                            raise ValueError(
+                                "Query transform returned no embedding strings for retrieval."
+                            )
+                        expected_count = {
+                            "rewriting": int(params.get("num_rewrites", 1)),
+                            "expansion": int(params.get("num_expansions", 1)),
+                            "hyde": int(params.get("hypothetical_document_count", 1)),
+                            "decomposition": int(params.get(
+                                "max_subquestions", params.get("max_subqueries", 3)
+                            )),
+                        }.get(strategy)
+                        if expected_count is not None and len(subquestions) < expected_count:
+                            raise ValueError(
+                                f"Expected {expected_count} generated item(s), "
+                                f"received {len(subquestions)}."
+                            )
+                        if len(embedding_inputs) < len(subquestions):
+                            raise ValueError(
+                                "The QueryBundle embedding inputs do not contain all "
+                                "generated query/document strings."
+                            )
+                        success = True
+                    except Exception as exc:
+                        success = False
+                        error_type = type(exc).__name__
+                        error = f"{error_type}: {exc}"
                         transformed = question
-                        error = "empty_transformed_query"
-                except Exception as exc:
-                    success = False
-                    error = f"{type(exc).__name__}: {exc}"
+                        subquestions = []
+                    generation_latency = time.perf_counter() - inference_started
+
+                    shared_result = {
+                        "transformed_query": transformed,
+                        "subquestions": list(subquestions),
+                        "success": bool(success),
+                        "error": error,
+                        "generation_latency_s": generation_latency,
+                    }
+                    transformed_by_query_hash[query_hash] = shared_result
+
+                    # Cache only successful results. Transient errors must be
+                    # retried by a fresh experiment, not made sticky in cache.
+                    if success:
+                        content_cache.save_query_transform(
+                            question,
+                            strategy,
+                            params,
+                            str(benchmark_config.settings.llm),
+                            transformed_query=transformed,
+                            subquestions=subquestions,
+                            success=True,
+                            error=None,
+                            elapsed_s=generation_latency,
+                        )
+
+                if success is None:
+                    transform_status = "passthrough"
+                elif success:
+                    transform_status = "succeeded"
+                else:
+                    transform_status = "failed"
                     transformed = question
                     subquestions = []
-                inference_elapsed = time.perf_counter() - started
-                if success:
-                    content_cache.save_query_transform(
-                        question, strategy, params, str(benchmark_config.settings.llm),
-                        transformed_query=transformed,
-                        subquestions=subquestions,
-                        success=success,
-                        error=error,
-                        elapsed_s=inference_elapsed,
-                    )
-                transformed_by_query_hash[query_hash] = {
-                    "transformed_query": transformed,
-                    "subquestions": list(subquestions),
-                    "success": success,
-                    "error": error,
-                    "elapsed_s": inference_elapsed,
-                }
-            lookup_elapsed = time.perf_counter() - started
-            elapsed = (
-                float(shared_result.get("elapsed_s") or 0.0)
-                if cache_hit and shared_result is not None
-                else lookup_elapsed
-            )
-            config_latencies.append(elapsed)
-            successful += int(success)
+
+            task_elapsed = time.perf_counter() - task_started
+            attempts += int(strategy not in passthrough_strategies)
+            successful += int(success is True)
+            failed += int(success is False)
+            cache_hits += int(cache_hit)
+            task_latencies.append(task_elapsed)
+            if query_hash not in generation_latency_by_hash:
+                generation_latency_by_hash[query_hash] = generation_latency
+
             diagnostic = calcola_metriche_query_processing(
                 question, transformed, subquestions, []
             )
             diagnostic.update({
-                "transform_success": 1.0 if success else 0.0,
-                "transform_latency_s": elapsed,
-                "cache_lookup_latency_s": lookup_elapsed,
-                "transform_cache_hit": 1.0 if cache_hit else 0.0,
+                "transform_success": (
+                    None if success is None else (1.0 if success else 0.0)
+                ),
+                "transform_attempted": (
+                    0.0 if strategy in passthrough_strategies else 1.0
+                ),
+                "transform_status": transform_status,
+                "transform_fallback_used": 1.0 if success is False else 0.0,
                 "transform_error": error,
+                "transform_error_type": error_type or (
+                    error.split(":", 1)[0] if error and ":" in error else None
+                ),
+                "transform_latency_s": generation_latency,
+                "transform_generation_latency_s": generation_latency,
+                "task_processing_latency_s": task_elapsed,
+                "cache_lookup_latency_s": cache_lookup_elapsed,
+                "transform_cache_hit": 1.0 if cache_hit else 0.0,
+                "transform_cache_source": cache_source,
+                "generated_query_count": len(subquestions),
                 "strategy": strategy,
             })
             transformed_record = {
@@ -2063,13 +2206,19 @@ def run_query_processing_phase(
                 "original_query": question,
                 "query_hash": query_hash,
                 "cache_hit": cache_hit,
+                "cache_source": cache_source,
                 "transformed_query": transformed,
                 "subquestions": subquestions,
                 "transform_success": success,
+                "transform_status": transform_status,
+                "transform_fallback_used": success is False,
                 "transform_error": error,
+                "transform_error_type": diagnostic["transform_error_type"],
+                "transform_generation_latency_s": generation_latency,
             }
             transformed_rows.append(transformed_record)
             config_transformed_rows.append(transformed_record)
+
             metric_record = make_result_record(
                 experiment_id=store.experiment_id,
                 example_id=task,
@@ -2079,62 +2228,126 @@ def run_query_processing_phase(
                 configuration=params,
                 input_artifact_id=input_id,
                 output_artifact_id="sha256:" + stable_hash(
-                    {"phase": "query_processing", "config": row["configuration_id"],
-                     "task": task, "transformed_query": transformed,
-                     "subquestions": subquestions}, 64
+                    {
+                        "phase": "query_processing",
+                        "implementation": implementation_version,
+                        "config": configuration_id,
+                        "task": task,
+                        "transformed_query": transformed,
+                        "subquestions": subquestions,
+                        "transform_success": success,
+                        "transform_error": error,
+                    }, 64
                 ),
-                metrics={"query_processing": diagnostic,
-                          "query_processing_metrics": diagnostic},
-                execution_time=elapsed,
+                metrics={
+                    "query_processing": diagnostic,
+                    "query_processing_metrics": diagnostic,
+                },
+                execution_time=task_elapsed,
                 model_name=benchmark_config.settings.llm,
                 model_version="configured",
+                # The task record exists even when generation failed. The
+                # transform_status field separately records that failure.
                 status="completed",
             )
             metrics.append(metric_record)
             config_metric_rows.append(metric_record)
             completed_tasks.add(task)
             pending_since_checkpoint += 1
+
             if pending_since_checkpoint >= 25:
                 store.write_checkpoint(
-                    "query_processing", configuration_id, checkpoint_fingerprint,
+                    "query_processing",
+                    configuration_id,
+                    checkpoint_fingerprint,
                     {
                         "transformed_queries": config_transformed_rows,
                         "metrics": config_metric_rows,
                     },
                 )
                 pending_since_checkpoint = 0
+
         store.write_checkpoint(
-            "query_processing", configuration_id, checkpoint_fingerprint,
+            "query_processing",
+            configuration_id,
+            checkpoint_fingerprint,
             {
                 "transformed_queries": config_transformed_rows,
                 "metrics": config_metric_rows,
             },
         )
-        config_elapsed = sum(config_latencies)
+
+        unique_generation_latencies = list(generation_latency_by_hash.values())
+        configuration_elapsed = time.perf_counter() - config_started
+        failed_records = [
+            item for item in config_transformed_rows
+            if item.get("transform_status") == "failed"
+        ]
+        first_failure = failed_records[0] if failed_records else None
+        failure_reason = None
+        if failed_records:
+            first_error = str(
+                first_failure.get("transform_error") or "Unknown transform error"
+            )
+            failure_reason = (
+                f"{len(failed_records)}/{attempts} query transformations failed. "
+                f"First failure on task {first_failure.get('example_id')}: "
+                f"{first_error[:400]}"
+            )
+
         store.update_phase_progress(
-            "query_processing", status="running", total_configurations=len(rows),
+            "query_processing",
+            status="running",
+            total_configurations=len(rows),
             completed_configuration_ids=[
                 str(item["configuration_id"]) for item in summaries
             ] + [configuration_id],
         )
         config_summary = {
-            "configuration_id": row["configuration_id"],
+            "configuration_id": configuration_id,
             "strategy": strategy,
-            "tasks": len(samples),
-            "unique_queries": len({
-                content_hash(str(getattr(sample, "question", "") or ""))
-                for sample in samples
-            }),
-            "query_transform_cache_hits": sum(
-                bool(item.get("cache_hit")) for item in config_transformed_rows
+            "transform_mode": (
+                "passthrough" if strategy in passthrough_strategies else "llm"
             ),
+            "tasks": len(config_transformed_rows),
+            "unique_queries": len({
+                str(item.get("query_hash") or "")
+                for item in config_transformed_rows
+            }),
+            "transform_attempts": attempts,
             "successful_transforms": successful,
-            "transform_success_rate": successful / len(samples) if samples else None,
-            "mean_transform_latency_s": mean(config_latencies) if config_latencies else None,
-            "total_transform_latency_s": sum(config_latencies),
-            "configuration_elapsed_s": config_elapsed,
+            "failed_transforms": failed,
+            "fallback_tasks": failed,
+            "passthrough_tasks": (
+                len(config_transformed_rows)
+                if strategy in passthrough_strategies else 0
+            ),
+            "query_transform_cache_hits": cache_hits,
+            "transform_success_rate": (
+                successful / attempts if attempts else None
+            ),
+            "task_transform_success_rate": (
+                successful / len(config_transformed_rows)
+                if attempts and config_transformed_rows else None
+            ),
+            "mean_transform_latency_s": (
+                mean(unique_generation_latencies)
+                if unique_generation_latencies and strategy not in passthrough_strategies
+                else None
+            ),
+            "total_transform_latency_s": (
+                sum(unique_generation_latencies)
+                if strategy not in passthrough_strategies else 0.0
+            ),
+            "mean_task_processing_latency_s": (
+                mean(task_latencies) if task_latencies else None
+            ),
+            "configuration_elapsed_s": configuration_elapsed,
+            "status": "failed" if failed else "completed",
+            "failure_reason": failure_reason,
         }
         summaries.append(config_summary)
+
         per_config_artifact_ids = [
             store.write_parquet(
                 "query_processing",
@@ -2167,25 +2380,41 @@ def run_query_processing_phase(
             input_artifact_ids=[input_id],
             output_artifact_ids=per_config_artifact_ids,
             metrics_artifact_id=per_config_artifact_ids[-1],
-            status="completed",
+            status="failed" if failed else "completed",
+            failure_reason=failure_reason,
         )
 
     metrics_id = _write_phase(
-        store, "query_processing", rows, [input_id],
-        {"transformed_queries": transformed_rows, "configuration_summary": summaries},
+        store,
+        "query_processing",
+        rows,
+        [input_id],
+        {
+            "transformed_queries": transformed_rows,
+            "configuration_summary": summaries,
+        },
         metrics,
         {
             "tasks": len(samples),
             "configurations": len(rows),
-            "metrics_scope": "query_transformation_only_no_retrieval_reranking_or_generation",
-            "selection_note": "Transform success and latency are operational metrics; semantic quality is measured downstream in retrieval.",
+            "implementation": implementation_version,
+            "metrics_scope": (
+                "query_transformation_only_no_retrieval_reranking_or_generation"
+            ),
+            "selection_note": (
+                "Transform success and latency are operational metrics; semantic "
+                "quality is measured downstream in retrieval. Baseline passthrough "
+                "is not counted as a successful transform."
+            ),
         },
     )
     return {
-        "experiment_id": store.experiment_id, "phase": "query_processing",
-        "results": [], "artifact_id": metrics_id, "directory": str(store.root),
+        "experiment_id": store.experiment_id,
+        "phase": "query_processing",
+        "results": [],
+        "artifact_id": metrics_id,
+        "directory": str(store.root),
     }
-
 
 def prepare_embedding_input(
     store: ExperimentStore, samples: Sequence[Any],
