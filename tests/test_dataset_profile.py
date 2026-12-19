@@ -113,7 +113,6 @@ def test_profile_uses_embedding_tokens_for_unique_docs_and_generator_tokens_for_
     assert summary["annotators"] == {
         "Claude annotator": 1,
         "GPT annotator": 1,
-        "unknown": 1,
     }
     assert summary["generators"] == {
         "claude-generator": 1,
