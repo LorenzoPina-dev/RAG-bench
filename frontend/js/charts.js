@@ -485,7 +485,6 @@
     const metrics = [
       ['gold_sentence_fragmentation_rate', 'Frammentazione'],
       ['gold_boundary_break_rate', 'Tagli sui confini'],
-      ['gold_duplicate_rate', 'Duplicazione gold'],
     ];
     const traces = [];
     annotators.forEach((annotator) => {
@@ -545,27 +544,50 @@
         marker: { size: 6 },
         hovertemplate: '%{x}<br>Lunghezza media: %{y:.2f} token<extra></extra>',
       },
-      {
-        type: 'bar',
-        name: 'Duplicazione token sorgente',
-        x: rows.map(resultLabel),
-        y: rows.map((row) => row.token_duplication_rate),
-        yaxis: 'y3',
-        marker: { color: '#64748b' },
-        hovertemplate: '%{x}<br>Duplicazione token: %{y:.3f}<extra></extra>',
-      },
-    ], baseLayout(325, {
-      margin: { l: 48, r: 58, t: 18, b: 115 },
+    ], baseLayout(315, {
+      margin: { l: 48, r: 58, t: 18, b: 112 },
       showlegend: true,
-      legend: { orientation: 'h', y: -0.35, font: { size: 9 } },
+      legend: { orientation: 'h', y: -0.32, font: { size: 9 } },
       xaxis: axis({ tickangle: -25, automargin: true }),
-      yaxis: axis({ title: { text: 'Chunk medi', font: { size: 9 } } }),
+      yaxis: axis({ title: { text: 'Chunk medi / task', font: { size: 9 } } }),
       yaxis2: axis({ title: { text: 'Token / chunk', font: { size: 9 } }, overlaying: 'y', side: 'right' }),
-      yaxis3: {
-        title: { text: 'Duplicazione', font: { size: 9 } },
-        overlaying: 'y', side: 'right', anchor: 'free', position: 1,
-        range: [0, 1], showgrid: false,
-      },
+    }));
+  }
+
+  function chunkingRedundancy(el, rows) {
+    const annotators = [...new Set((rows || []).flatMap((row) =>
+      Object.keys(row.annotator_metrics || {})
+    ))].sort();
+    const traces = [{
+      type: 'bar',
+      name: 'Duplicazione token sorgente',
+      x: rows.map(resultLabel),
+      y: rows.map((row) => row.token_duplication_rate),
+      marker: { color: '#64748b' },
+      hovertemplate: '%{x}<br>Duplicazione token sorgente: %{y:.3f}<extra></extra>',
+    }];
+    annotators.forEach((annotator) => {
+      const values = rows.map((row) => {
+        const metrics = (row.annotator_metrics || {})[annotator] || {};
+        return metrics.gold_duplicate_rate == null ? null : Number(metrics.gold_duplicate_rate);
+      });
+      if (values.some((value) => value != null)) {
+        traces.push({
+          type: 'bar',
+          name: 'Duplicazione gold · ' + annotator,
+          x: rows.map(resultLabel),
+          y: values,
+          hovertemplate: '%{x}<br>' + annotator + ' · duplicazione gold: %{y:.3f}<extra></extra>',
+        });
+      }
+    });
+    plot(el, traces, baseLayout(315, {
+      barmode: 'group',
+      margin: { l: 48, r: 18, t: 18, b: 115 },
+      showlegend: true,
+      legend: { orientation: 'h', y: -0.34, font: { size: 9 } },
+      xaxis: axis({ tickangle: -25, automargin: true }),
+      yaxis: axis({ title: { text: 'Tasso di duplicazione', font: { size: 10 } }, range: [0, 1] }),
     }));
   }
 
@@ -617,6 +639,7 @@
     chunkingPreservation,
     chunkingFragmentation,
     chunkingStructure,
+    chunkingRedundancy,
     phaseRuntime,
     rowKey,
     rowLabel,
