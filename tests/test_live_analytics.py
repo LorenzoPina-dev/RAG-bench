@@ -198,3 +198,57 @@ def test_phase_primary_chart_uses_boolean_query_success_as_zero_one():
     ], "query_processing")
     assert len(figure.data) == 1
     assert list(figure.data[0].y) == [1.0]
+
+
+
+def test_phase_metric_summary_exposes_per_task_distribution_and_coverage():
+    from ragbench.experiments.live_analytics import _phase_metric_summary
+
+    records = [
+        {
+            "example_id": "question-1",
+            "metrics": {
+                "query_processing_metrics": {
+                    "transform_success": 1.0,
+                    "query_expansion_ratio": 2.0,
+                    "transform_latency_s": 0.10,
+                }
+            },
+        },
+        {
+            "example_id": "question-2",
+            "metrics": {
+                "query_processing_metrics": {
+                    "transform_success": 0.0,
+                    "query_expansion_ratio": 1.0,
+                    "transform_latency_s": 0.30,
+                }
+            },
+        },
+        {
+            "example_id": "question-3",
+            "metrics": {
+                "query_processing_metrics": {
+                    "transform_success": 1.0,
+                    "query_expansion_ratio": 3.0,
+                    "transform_latency_s": 0.20,
+                }
+            },
+        },
+    ]
+
+    summary = _phase_metric_summary("query_processing", records)
+
+    success = summary["transform_success"]
+    assert success["mean"] == pytest.approx(2 / 3)
+    assert success["count"] == 3
+    assert success["total"] == 3
+    assert success["values"] == [1.0, 0.0, 1.0]
+    assert success["task_ids"] == ["question-1", "question-2", "question-3"]
+
+    latency = summary["transform_latency_s"]
+    assert latency["mean"] == pytest.approx(0.20)
+    assert latency["median"] == pytest.approx(0.20)
+    assert latency["min"] == pytest.approx(0.10)
+    assert latency["max"] == pytest.approx(0.30)
+    assert latency["std"] > 0
