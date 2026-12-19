@@ -634,6 +634,12 @@ def build_dataset_task_detail(sample: Any) -> dict[str, Any]:
     if not variants:
         variants = [{
             "sample_id": getattr(sample, "sample_id", ""),
+            "source_generators": [{
+                "source_record_id": str(getattr(sample, "sample_id", "") or ""),
+                "generation_model_name": str(
+                    (getattr(sample, "metadata", {}) or {}).get("generation_model_name") or ""
+                ),
+            }] if (getattr(sample, "metadata", {}) or {}).get("generation_model_name") else [],
             "annotating_model_name": (getattr(sample, "metadata", {}) or {}).get("annotating_model_name"),
             "documents_sentences": original_data.get("documents_sentences") or [],
             "all_relevant_sentence_keys": getattr(sample, "relevant_sentence_ids", None) or [],
@@ -677,6 +683,7 @@ def build_dataset_task_detail(sample: Any) -> dict[str, Any]:
         detailed_variants.append({
             "variant_index": index,
             "source_record_ids": list(variant.get("source_record_ids") or []),
+            "source_generators": list(variant.get("source_generators") or []),
             "annotating_model_name": variant.get("annotating_model_name"),
             "gold_sentence_count": len(gold_keys),
             "matched_gold_keys": sorted(matched),
