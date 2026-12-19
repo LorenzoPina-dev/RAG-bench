@@ -65,13 +65,25 @@
   }
   function tasksTable(tasks) {
     if (!tasks.length) return '<div class="chart-empty">Nessun task nel campione.</div>';
-    const rows = tasks.map((row) =>
-      '<tr><td><button type="button" class="dataset-task-link" data-task-id="' +
-      dom.attr(row.task_id || '') + '" aria-expanded="false">' +
-      dom.esc(row.task_id || 'ID non disponibile') + '</button></td></tr>'
-    ).join('');
+    const rows = tasks.map((row, index) => {
+      const number = index + 1;
+      return '<tr>' +
+        '<td class="dataset-task-number"><button type="button" class="dataset-task-link" data-task-id="' +
+        dom.attr(row.task_id || '') + '" aria-label="Apri il task numero ' + number +
+        '" title="ID originale: ' + dom.attr(row.task_id || '') + '" aria-expanded="false">' +
+        fmt(number, 0) + '</button></td>' +
+        '<td>' + fmt(row.documents, 0) + '</td>' +
+        '<td>' + fmt(row.sentences, 0) + '</td>' +
+        '<td>' + fmt(row.document_tokens_embedding, 0) + '</td>' +
+        '<td>' + fmt(row.question_tokens_embedding, 0) + '</td>' +
+        '<td>' + fmt(row.gold_variants, 0) + '</td>' +
+        '<td>' + fmt(row.relevant_annotations, 0) + '</td>' +
+        '<td>' + fmt(row.utilized_annotations, 0) + '</td>' +
+        '</tr>';
+    }).join('');
     return '<div class="table-wrap"><table class="data-table dataset-task-table">' +
-      '<thead><tr><th>ID task · seleziona per aprire il testo</th></tr></thead>' +
+      '<thead><tr><th>#</th><th>Doc.</th><th>Frasi</th><th>Token doc.</th>' +
+      '<th>Token domanda</th><th>Gold</th><th>Rilevanti</th><th>Utilizzati</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table></div>';
   }
   function provenanceTable(annotators, generators, responseStats, chunkConfigs) {
@@ -265,7 +277,7 @@
       kpi('Token corpus · documenti unici', fmt(summary.corpus_tokens_embedding, 0), 'Qwen3-Embedding-0.6B') +
       kpi('Token occorrenze documenti', fmt(summary.document_occurrence_tokens_embedding, 0), 'Include le ripetizioni tra task') +
       kpi('Annotazioni gold distinte', fmt(summary.gold_variants, 0), fmt(Object.values(annotators).reduce((a,b)=>a+Number(b||0),0), 0) + ' assegnazioni annotatore-task') +
-      kpi('Risposte generate', fmt(summary.response_variants, 0), 'Qwen3.5-9B usato solo sulle risposte')
+      kpi('Risposte generate', fmt(summary.response_variants, 0), 'Qwen3.5-9B usato solo sulle risposte') +
     '</div><div class="dataset-analysis-grid">' +
       histogram(dist.document_tokens_embedding, 'Token per documento · documenti unici') +
       histogram(dist.question_tokens_embedding, 'Token per domanda · embedding') +
