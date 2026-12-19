@@ -161,6 +161,14 @@
         'finestre fixed teoriche')
     ).join('');
   }
+  function annotatorDisplayName(modelName) {
+    const original = String(modelName || '').trim();
+    const normalized = original.toLowerCase();
+    if (normalized.includes('gpt')) return 'GPT';
+    if (normalized.includes('claude')) return 'Claude';
+    return original || 'Annotatore non specificato';
+  }
+
   function variantPane(variant, index, total) {
     const documents = variant.documents || [];
     const body = documents.map((document) => {
@@ -183,8 +191,9 @@
         dom.esc(missing.join(', ')) + '</p>'
       : '';
     const sourceCount = (variant.source_record_ids || []).length;
+    const originalAnnotator = String(variant.annotating_model_name || '');
     return '<article class="dataset-variant-pane"><header class="dataset-variant-header">' +
-      '<h4>' + dom.esc(variant.annotating_model_name || 'Annotatore non specificato') +
+      '<h4 title="' + dom.attr(originalAnnotator) + '">' + dom.esc(annotatorDisplayName(originalAnnotator)) +
       (total > 1 ? ' · annotazione ' + (index + 1) + '/' + total : '') +
       '</h4><span>' + fmt(matched.length, 0) + ' / ' +
       fmt(variant.gold_sentence_count, 0) + ' frasi gold mappate' +
@@ -206,7 +215,7 @@
     const panes = variants.map((variant, index) => variantPane(variant, index, variants.length)).join('');
     const comparisonClass = variants.length > 1 ? ' is-comparison' : ' is-single';
     return '<section class="bench-panel dataset-task-detail"><div class="panel-head"><div>' +
-      '<h3>Testo e annotazioni gold</h3><p class="panel-sub">' +
+      '<h3>Testo e annotazioni gold (modello che ha annotato)</h3><p class="panel-sub">' +
       (variants.length > 1
         ? 'Due annotazioni distinte affiancate. Scorrendo una colonna con la rotellina, anche l’altra segue la stessa posizione.'
         : 'Una sola annotazione gold distinta per questo task: viene mostrata una sola copia del testo.') +
