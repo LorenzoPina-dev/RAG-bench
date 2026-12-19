@@ -181,5 +181,5 @@ unavailable rather than being replaced with demo values.
   rendering.
 - Artifact previews/downloads, richer run logs/resources and fully interactive
   parameter-analysis views.
-- Live API endpoints for the richer dashboard views; current dashboard reads
-  manifests and Parquet store content directly.
+- More detailed per-phase error analysis and broader paired statistical
+  comparisons beyond the retrieval-focused Validation reports.

@@ -1,4 +1,4 @@
-"""Live analytics and figures for the staged Experiment Studio.
+"""Live phase analytics and figures for the standalone RAGBench frontend.
 
 The module reads immutable per-configuration Parquet artifacts. It never
 recomputes benchmark metrics or merges gold annotation variants.
