@@ -161,24 +161,43 @@ def normalizza_campione(
         or identity["question_template_id"]
     )
     annotation_variants = []
+    response_variants_by_source = {
+        str(variant.get("source_record_id") or ""): variant
+        for variant in (task_metadata.get("response_variants") or [])
+    }
     for variant in task_metadata.get("annotation_variants") or []:
         payload = dict(variant.get("payload") or {})
+        source_record_id = str(variant.get("source_record_id") or "")
+        response_variant = response_variants_by_source.get(source_record_id, {})
+        relevant_keys = [
+            str(key) for key in (payload.get("all_relevant_sentence_keys") or [])
+            if key not in (None, "")
+        ]
         annotation_variants.append({
-            "sample_id": str(variant.get("source_record_id") or ""),
+            "sample_id": source_record_id,
+            "source_record_id": source_record_id,
             "annotating_model_name": payload.get("annotating_model_name"),
+            "generation_model_name": response_variant.get("generation_model_name"),
             "documents_sentences": (
                 payload.get("documents_sentences")
                 if payload.get("documents_sentences") is not None
                 else record.get("documents_sentences") or []
             ),
-            "relevant_sentence_ids": [str(key) for key in (payload.get("all_relevant_sentence_keys") or []) if key not in (None, "")],
-            "utilized_sentence_ids": [str(key) for key in (payload.get("all_utilized_sentence_keys") or []) if key not in (None, "")],
+            "all_relevant_sentence_keys": relevant_keys,
+            "relevant_sentence_ids": relevant_keys,
+            "utilized_sentence_ids": [
+                str(key) for key in (payload.get("all_utilized_sentence_keys") or [])
+                if key not in (None, "")
+            ],
         })
     if not annotation_variants:
         annotation_variants = [{
             "sample_id": sid,
+            "source_record_id": sid,
             "annotating_model_name": _valore(record.get("annotating_model_name")),
+            "generation_model_name": _valore(record.get("generation_model_name")),
             "documents_sentences": _valore(record.get("documents_sentences")) or [],
+            "all_relevant_sentence_keys": list(rilevanti),
             "relevant_sentence_ids": list(rilevanti),
             "utilized_sentence_ids": list(utilizzate),
         }]
