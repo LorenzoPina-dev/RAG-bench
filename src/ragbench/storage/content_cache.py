@@ -13,6 +13,7 @@ recomputed by the phase engine.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -220,6 +221,11 @@ def load_content_catalog(*, namespace: Mapping[str, Any]) -> dict[str, Any] | No
     return dict(catalog) if isinstance(catalog, dict) else None
 
 
+def _normalise_analysis_key(key: Mapping[str, Any]) -> dict[str, Any]:
+    """Round-trip keys through JSON so tuples/Arrow scalars compare consistently."""
+    return json.loads(json.dumps(dict(key), ensure_ascii=False, default=str))
+
+
 def load_analysis_artifact(
     category: str, key: Mapping[str, Any]
 ) -> Any | None:
@@ -233,16 +239,17 @@ def load_analysis_artifact(
     category = str(category).strip()
     if not category or Path(category).name != category or category in {".", ".."}:
         raise ValueError("Analysis cache category must be a simple path component.")
+    normalised_key = _normalise_analysis_key(key)
     cache_id = identity_hash({
         "schema_version": _CACHE_SCHEMA,
         "category": category,
-        "key": dict(key),
+        "key": normalised_key,
     })
     path = cache_root() / "analysis" / category / f"{cache_id}.json"
     payload = _read(path, {
         "category": category,
         "cache_id": cache_id,
-        "key": dict(key),
+        "key": normalised_key,
     })
     return payload.get("artifact") if payload is not None else None
 
@@ -256,17 +263,18 @@ def save_analysis_artifact(
     category = str(category).strip()
     if not category or Path(category).name != category or category in {".", ".."}:
         raise ValueError("Analysis cache category must be a simple path component.")
+    normalised_key = _normalise_analysis_key(key)
     cache_id = identity_hash({
         "schema_version": _CACHE_SCHEMA,
         "category": category,
-        "key": dict(key),
+        "key": normalised_key,
     })
     path = cache_root() / "analysis" / category / f"{cache_id}.json"
     write_json(path, {
         "schema_version": _CACHE_SCHEMA,
         "category": category,
         "cache_id": cache_id,
-        "key": dict(key),
+        "key": normalised_key,
         "artifact": artifact,
     })
     return path.relative_to(cache_root()).as_posix()

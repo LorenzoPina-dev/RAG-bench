@@ -241,10 +241,10 @@ def _cached_dataset_samples(subset: str, split: str, sample_limit: int, seed: in
 def _cached_dataset_profile(subset: str, split: str, sample_limit: int, seed: int,
                             dataset_id: str, revision: str) -> dict[str, Any]:
     """Cache token-aware dataset profiles by immutable dataset and sampling settings."""
-    from ragbench.datasets.profile import summarize_dataset_samples
-    return summarize_dataset_samples(
-        _cached_dataset_samples(subset, split, sample_limit, seed, dataset_id, revision),
-        subset=subset, split=split, dataset_id=dataset_id, revision=revision,
+    from ragbench.datasets.profile import load_dataset_profile
+    return load_dataset_profile(
+        subset, split, sample_limit=sample_limit, seed=seed,
+        dataset_id=dataset_id, revision=revision,
     )
 
 
@@ -380,6 +380,9 @@ def create_app(
         samples: int = Query(default=200, ge=0, le=50000),
     ) -> dict[str, Any]:
         from ragbench.datasets.profile import build_dataset_task_detail
+        from ragbench.storage.content_cache import (
+            load_analysis_artifact, save_analysis_artifact,
+        )
 
         subsets = tuple(getattr(settings, "subsets", ()) or ())
         selected_subset = subset or (subsets[0] if subsets else "")
@@ -390,11 +393,34 @@ def create_app(
             raise HTTPException(status_code=400, detail=f"Split role non valido: {role}")
         split = str(split_roles[role])
         seed = int(getattr(settings, "seed", 42))
+        dataset_id = str(getattr(settings, "dataset_id", ""))
+        dataset_revision = str(getattr(settings, "revision", ""))
+        detail_cache_key = {
+            "dataset_id": dataset_id,
+            "dataset_revision": dataset_revision,
+            "subset": selected_subset,
+            "split": split,
+            "sample_limit": samples,
+            "seed": seed,
+            "sampling": "seeded",
+            "canonical_tasks": True,
+            "task_id": task_id,
+            "task_detail_version": 1,
+        }
         try:
+            cached_detail = load_analysis_artifact(
+                "dataset_task_detail_by_cohort", detail_cache_key
+            )
+            if isinstance(cached_detail, dict):
+                return _jsonable({
+                    **cached_detail,
+                    "subset": selected_subset,
+                    "role": role,
+                    "split": split,
+                })
             dataset_samples = _cached_dataset_samples(
                 selected_subset, split, samples, seed,
-                str(getattr(settings, "dataset_id", "")),
-                str(getattr(settings, "revision", "")),
+                dataset_id, dataset_revision,
             )
         except Exception as exc:
             raise HTTPException(
@@ -408,8 +434,12 @@ def create_app(
         )
         if selected is None:
             raise HTTPException(status_code=404, detail=f"Task non trovato nel campione selezionato: {task_id}")
+        detail = build_dataset_task_detail(selected)
+        save_analysis_artifact(
+            "dataset_task_detail_by_cohort", detail_cache_key, detail
+        )
         return _jsonable({
-            **build_dataset_task_detail(selected),
+            **detail,
             "subset": selected_subset,
             "role": role,
             "split": split,
