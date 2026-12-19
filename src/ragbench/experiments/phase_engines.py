@@ -2087,6 +2087,7 @@ def run_query_processing_phase(
                         error = "Cached transform is missing a non-empty query/output list."
                         error_type = "InvalidCachedTransform"
                 else:
+                    cache_source = "inference"
                     inference_started = time.perf_counter()
                     try:
                         if not transform_initialized:
