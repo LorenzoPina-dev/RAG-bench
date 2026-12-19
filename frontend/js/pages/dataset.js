@@ -173,6 +173,7 @@
     const sourceCount = (variant.source_record_ids || []).length;
     return '<article class="dataset-variant-pane"><header class="dataset-variant-header">' +
       '<h4>' + dom.esc(variant.annotating_model_name || 'Annotatore non specificato') +
+      (total > 1 ? ' · annotazione ' + (index + 1) + '/' + total : '') +
       '</h4><span>' + fmt(matched.length, 0) + ' / ' +
       fmt(variant.gold_sentence_count, 0) + ' frasi gold mappate' +
       (sourceCount > 1 ? ' · ' + fmt(sourceCount, 0) + ' righe sorgente consolidate' : '') +
