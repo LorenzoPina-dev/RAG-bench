@@ -111,7 +111,8 @@ def test_conflicting_gold_is_not_double_counted_as_missing_gold():
     assert summary["evaluable_row_rate"] == 1.0
     assert summary["non_evaluable_row_rate"] == 0.0
     assert audit["task_records"][0]["gold_evaluable_variants"] == 2
-    assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
+    # A conflicting task must not expose one arbitrary annotator as canonical gold.
+    assert canonical[0]["all_relevant_sentence_keys"] == []
     variants = canonical[0]["_ragbench_task"]["annotation_variants"]
     assert [item["payload"]["all_relevant_sentence_keys"] for item in variants] == [["0a"], ["0b"]]
     assert canonical[0]["documents_sentences"][0][1][0] == "0b"
