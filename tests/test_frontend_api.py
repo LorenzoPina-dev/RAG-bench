@@ -30,6 +30,7 @@ def test_static_shell_and_assets(client: TestClient) -> None:
         "css/app.css",
         "js/dom.js",
         "js/api.js",
+        "js/pages/dataset.js",
         "js/charts.js",
         "js/app.js",
         "js/pages/overview.js",
@@ -405,3 +406,15 @@ def test_dataset_analysis_returns_a_capped_task_preview(client: TestClient, monk
     assert profile["tasks_total"] == 205
     assert profile["tasks_truncated"] is True
     assert len(profile["tasks"]) == 200
+
+
+def test_dataset_page_exposes_token_gold_inspection_contract():
+    from frontend.server import FRONTEND_DIR
+
+    api_js = (FRONTEND_DIR / "js" / "api.js").read_text(encoding="utf-8")
+    page_js = (FRONTEND_DIR / "js" / "pages" / "dataset.js").read_text(encoding="utf-8")
+    assert "getDatasetTask:" in api_js
+    assert "/api/dataset-task" in api_js
+    assert "dataset-gold-sentence" in page_js
+    assert "Qwen3-Embedding-0.6B" in page_js
+    assert "Qwen3.5-9B" in page_js
