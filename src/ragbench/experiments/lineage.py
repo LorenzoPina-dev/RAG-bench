@@ -284,15 +284,31 @@ def record_phase_configuration_nodes(
                     or {}
                 )
                 transform_success = query_metrics.get("transform_success")
-                transform_attempted = query_metrics.get("transform_attempted")
+                raw_attempted = query_metrics.get("transform_attempted")
+                strategy = str(
+                    metric_record.get("strategy") or query_metrics.get("strategy") or ""
+                ).lower()
                 try:
                     transform_succeeded = float(transform_success) == 1.0
+                    failed_legacy_transform = float(transform_success) == 0.0
                 except (TypeError, ValueError):
                     transform_succeeded = False
+                    failed_legacy_transform = False
+                transform_attempted = (
+                    bool(raw_attempted)
+                    if raw_attempted is not None
+                    else (
+                        strategy not in {"none", "baseline", ""}
+                        and (
+                            failed_legacy_transform
+                            or bool(query_metrics.get("transform_error"))
+                        )
+                    )
+                )
                 if (
                     query_metrics.get("transform_status") == "failed"
                     or metric_record.get("status") == "failed"
-                    or (bool(transform_attempted) and not transform_succeeded)
+                    or (transform_attempted and not transform_succeeded)
                 ):
                     failed_transforms.append({
                         "task_id": metric_record.get("example_id"),
