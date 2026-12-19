@@ -202,6 +202,7 @@ def test_phase_primary_chart_uses_boolean_query_success_as_zero_one():
 
 
 def test_phase_metric_summary_exposes_per_task_distribution_and_coverage():
+    import pytest
     from ragbench.experiments.live_analytics import _phase_metric_summary
 
     records = [
