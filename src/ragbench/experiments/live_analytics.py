@@ -228,7 +228,7 @@ def _query_processing_diagnostics(
         passthrough += int(is_passthrough)
         fallback += int(
             bool(block.get("transform_fallback_used"))
-            or (is_attempted and not transform_succeeded and bool(block.get("transform_error")))
+            or (is_attempted and not transform_succeeded)
         )
         cache_hits += int(bool(block.get("transform_cache_hit")))
 
