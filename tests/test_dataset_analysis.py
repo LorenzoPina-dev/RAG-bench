@@ -258,3 +258,31 @@ def test_partition_cache_signature_includes_dataset_revision():
     first = _cache_signature(**common, dataset_revision="commit-a")
     second = _cache_signature(**common, dataset_revision="commit-b")
     assert first != second
+
+
+
+def test_tiktoken_text_metric_cache_is_shared_by_dataset_analysis_calls(
+    monkeypatch, tmp_path
+):
+    import ragbench.chunking as chunking
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    dataset_analysis._TEXT_METRIC_MEMORY.clear()
+    calls = []
+
+    def fake_count(text):
+        calls.append(text)
+        return len(str(text).split()) * 3
+
+    monkeypatch.setattr(chunking, "conta_token", fake_count)
+    first = dataset_analysis.conta_token_stimati(
+        "Repeated sentence for the report.", "tiktoken"
+    )
+    dataset_analysis._TEXT_METRIC_MEMORY.clear()
+    second = dataset_analysis.conta_token_stimati(
+        "Repeated sentence for the report.", "tiktoken"
+    )
+
+    assert first == second == 18
+    assert calls == ["Repeated sentence for the report."]

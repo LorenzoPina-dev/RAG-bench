@@ -70,18 +70,19 @@ def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: 
             return token_counts[digest]
         key = {
             "text_hash": digest,
+            "metric": "tiktoken_cl100k_token_count",
+            "metric_version": 1,
             "tokenizer": tokenizer_name,
-            "audit_metric_version": 1,
         }
         cached_count = content_cache.load_analysis_artifact(
-            "dataset_audit_token_count", key
+            "dataset_text_metric", key
         )
         if isinstance(cached_count, int) and cached_count >= 0:
             result = cached_count
         else:
             result = int(raw_token_count(value))
             content_cache.save_analysis_artifact(
-                "dataset_audit_token_count", key, result
+                "dataset_text_metric", key, result
             )
         token_counts[digest] = result
         return result

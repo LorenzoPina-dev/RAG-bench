@@ -60,11 +60,50 @@ _PAROLA_RE = re.compile(r"\w+", re.UNICODE)
 # ============================================================
 
 
-def conta_parole(testo: str) -> int:
-    """Numero di parole (token alfabetici) in un testo."""
-    if not testo:
+_TEXT_METRIC_MEMORY: dict[tuple[str, str], int] = {}
+
+
+def _cached_text_integer_metric(
+    category: str, text: str, compute: Any, *, metric_version: int = 1
+) -> int:
+    value = str(text or "")
+    if not value:
         return 0
-    return len(_PAROLA_RE.findall(str(testo)))
+    from ragbench.datasets.content_identity import content_hash
+
+    digest = content_hash(value)
+    memory_key = (category, digest)
+    if memory_key in _TEXT_METRIC_MEMORY:
+        return _TEXT_METRIC_MEMORY[memory_key]
+    cache_key = {
+        "text_hash": digest,
+        "metric": category,
+        "metric_version": metric_version,
+    }
+    cached = content_cache.load_analysis_artifact("dataset_text_metric", cache_key)
+    if isinstance(cached, int) and cached >= 0:
+        result = cached
+    else:
+        result = int(compute(value))
+        content_cache.save_analysis_artifact("dataset_text_metric", cache_key, result)
+    _TEXT_METRIC_MEMORY[memory_key] = result
+    return result
+
+
+def conta_parole(testo: str) -> int:
+    """Numero di parole regex, con riuso per testo identico."""
+    return _cached_text_integer_metric(
+        "unicode_word_count", str(testo or ""),
+        lambda value: len(_PAROLA_RE.findall(value)),
+    )
+
+
+def conta_frasi_stimate(testo: str) -> int:
+    """Numero di frasi prodotto dallo splitter condiviso, persistente per testo."""
+    return _cached_text_integer_metric(
+        "split_frasi_count", str(testo or ""),
+        lambda value: len(split_frasi(value)),
+    )
 
 
 def conta_token_stimati(testo: str, estimator: str = "approx") -> int:
@@ -81,7 +120,11 @@ def conta_token_stimati(testo: str, estimator: str = "approx") -> int:
     if estimator == "tiktoken":
         from ragbench.chunking import conta_token
 
-        return int(conta_token(str(testo)))
+        return _cached_text_integer_metric(
+            "tiktoken_cl100k_token_count",
+            str(testo),
+            lambda value: conta_token(value),
+        )
     raise ValueError(f"Token estimator sconosciuto: {estimator}")
 
 
@@ -176,7 +219,7 @@ def profilo_domanda(
         if frasi_per_doc.get(doc_idx):
             doc_sentences.append(len(frasi_per_doc[doc_idx]))
         else:
-            doc_sentences.append(len(split_frasi(testo)))
+            doc_sentences.append(conta_frasi_stimate(testo))
 
     # Corpus usato per le statistiche: i documenti. Se mancano ma ci sono
     # frasi annotate, si usa il testo delle frasi per non perdere il campione.
