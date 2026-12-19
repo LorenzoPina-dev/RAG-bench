@@ -55,12 +55,16 @@ whenever metric semantics change.
 ## Real chunk-count cache for the study command
 
 The pre-study cohort calculation uses the real recursive splitter, not a theoretical
-chunk-count approximation. Its result is cached at two levels:
+chunk-count approximation. Its result is cached at three levels:
 
-- cohort + complete chunk-size grid, returning the task-to-count matrix directly;
-- unique source-document hash + recursive chunker parameters, allowing a changed
-  cohort or grid to reuse the document counts already measured.
+- dataset revision + ordered task IDs + complete chunk-size grid, returning the
+  task-to-count matrix before reading or hashing document text;
+- task ID -> ordered document hashes, avoiding repeated text hashing when only
+  the chunk grid or cohort composition changes;
+- unique source-document hash + recursive chunker parameters, allowing changed
+  cohorts and grids to reuse the document counts already measured.
 
-The first cache hit avoids creating the splitter altogether. Shared contracts
-referenced by multiple questions are chunked once per size/overlap. The generated
-cohort manifest records hit/miss counts under `chunk_count_cache`.
+The warm cohort hit does not instantiate the splitter or touch document payloads.
+Shared contracts referenced by multiple questions are chunked once per size /
+overlap. The generated cohort manifest records hit/miss counts under
+`chunk_count_cache`.
