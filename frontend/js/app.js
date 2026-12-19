@@ -266,7 +266,7 @@
     if (!state.context) return;
     const token = ++state.renderToken;
     const { path, sub, params } = dom.parseHash();
-    const known = ROUTE_LABELS[path] ? path : 'overview';
+    const known = ROUTE_LABELS[path] ? path : 'dataset';
     if (known !== path) {
       window.location.hash = '#/dataset';
       return;

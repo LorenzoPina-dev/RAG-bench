@@ -189,22 +189,22 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
     import yaml
     from pathlib import Path
 
-    from ragbench.experiments import dashboard_studio
+    from ragbench.experiments import runtime
 
     results_dir = tmp_path / "results"
     captured = []
 
-    with dashboard_studio._LOCK:
-        dashboard_studio._ACTIVE.clear()
+    with runtime._LOCK:
+        runtime._ACTIVE.clear()
 
     def fake_worker(args):
         # The API must not create the experiment root before ExperimentStore.
         assert not (results_dir / args["experiment_id"]).exists()
         captured.append(args)
-        with dashboard_studio._LOCK:
-            dashboard_studio._ACTIVE[args["experiment_id"]]["finished"] = True
+        with runtime._LOCK:
+            runtime._ACTIVE[args["experiment_id"]]["finished"] = True
 
-    monkeypatch.setattr(dashboard_studio, "_worker", fake_worker)
+    monkeypatch.setattr(runtime, "_worker", fake_worker)
     app = create_app(str(results_dir), str(CONFIG_DIR))
 
     payload = {
@@ -264,8 +264,8 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
     assert worker_args["disable_ragas"] is True
 
     shutil.rmtree(config_workspace, ignore_errors=True)
-    with dashboard_studio._LOCK:
-        dashboard_studio._ACTIVE.pop(result["experiment_id"], None)
+    with runtime._LOCK:
+        runtime._ACTIVE.pop(result["experiment_id"], None)
 
 
 
@@ -273,7 +273,7 @@ def test_worker_persists_custom_config_after_store_initialization(tmp_path, monk
     """The worker snapshots custom YAML only after ExperimentStore owns the root."""
     import yaml
 
-    from ragbench.experiments import dashboard_studio, multiphase
+    from ragbench.experiments import runtime, multiphase
     from ragbench.experiments.upstream_selection import DEFAULT_CHUNKING_WEIGHTS
     from ragbench.storage.manager import ExperimentStore
 
@@ -295,10 +295,10 @@ def test_worker_persists_custom_config_after_store_initialization(tmp_path, monk
         ExperimentStore(kwargs["output_root"], kwargs["experiment_id"])
 
     monkeypatch.setattr(multiphase, "run_benchmark_candidates", fake_run_benchmark_candidates)
-    with dashboard_studio._LOCK:
-        dashboard_studio._ACTIVE[experiment_id] = {"finished": False, "error": None}
+    with runtime._LOCK:
+        runtime._ACTIVE[experiment_id] = {"finished": False, "error": None}
 
-    dashboard_studio._worker({
+    runtime._worker({
         "experiment_id": experiment_id,
         "dataset": "techqa",
         "split_role": "comparison",
@@ -324,8 +324,8 @@ def test_worker_persists_custom_config_after_store_initialization(tmp_path, monk
         "chunking": {"recursive": {"variants": [{"chunk_size": 128}]}}
     }
     assert not workspace.exists()
-    with dashboard_studio._LOCK:
-        state = dashboard_studio._ACTIVE.pop(experiment_id)
+    with runtime._LOCK:
+        state = runtime._ACTIVE.pop(experiment_id)
     assert state["finished"] is True
     assert state["error"] is None
 
@@ -341,19 +341,19 @@ def test_worker_persists_custom_config_after_store_initialization(tmp_path, monk
 def test_run_endpoint_adds_embeddings_only_for_selected_vector_retrievers(
     tmp_path, monkeypatch, retrieval_strategy, retrieval_configuration, expected_phases
 ):
-    from ragbench.experiments import dashboard_studio
+    from ragbench.experiments import runtime
 
     results_dir = tmp_path / "results"
     captured = []
-    with dashboard_studio._LOCK:
-        dashboard_studio._ACTIVE.clear()
+    with runtime._LOCK:
+        runtime._ACTIVE.clear()
 
     def fake_worker(args):
         captured.append(args)
-        with dashboard_studio._LOCK:
-            dashboard_studio._ACTIVE[args["experiment_id"]]["finished"] = True
+        with runtime._LOCK:
+            runtime._ACTIVE[args["experiment_id"]]["finished"] = True
 
-    monkeypatch.setattr(dashboard_studio, "_worker", fake_worker)
+    monkeypatch.setattr(runtime, "_worker", fake_worker)
     app = create_app(str(results_dir), str(CONFIG_DIR))
     payload = {
         "dataset": "techqa",
@@ -376,8 +376,8 @@ def test_run_endpoint_adds_embeddings_only_for_selected_vector_retrievers(
     assert response.status_code == 200, response.text
     assert len(captured) == 1
     assert captured[0]["phases"] == expected_phases
-    with dashboard_studio._LOCK:
-        dashboard_studio._ACTIVE.pop(response.json()["experiment_id"], None)
+    with runtime._LOCK:
+        runtime._ACTIVE.pop(response.json()["experiment_id"], None)
 
 
 def test_dataset_analysis_rejects_unknown_split_role(client: TestClient) -> None:
