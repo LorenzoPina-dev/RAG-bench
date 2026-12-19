@@ -187,3 +187,21 @@ def test_query_processing_none_is_passthrough_not_success(monkeypatch, tmp_path)
     assert summary[0]["transform_attempts"] == 0
     assert summary[0]["transform_success_rate"] is None
     assert summary[0]["passthrough_tasks"] == 1
+
+
+
+def test_query_processing_artifact_identity_tracks_llm_runtime(monkeypatch, tmp_path):
+    from ragbench import config as runtime_config
+    from ragbench.experiments.phase_engines import _query_processing_input_id
+
+    benchmark = make_benchmark(tmp_path, {"none": {}})
+    sample = SimpleNamespace(
+        task_id="task-identity", sample_id="task-identity", question="Question?"
+    )
+
+    monkeypatch.setattr(runtime_config, "LLM_TEMPERATURE", 0.0)
+    initial = _query_processing_input_id([sample], benchmark)
+    monkeypatch.setattr(runtime_config, "LLM_TEMPERATURE", 0.3)
+    changed = _query_processing_input_id([sample], benchmark)
+
+    assert initial != changed
