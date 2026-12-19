@@ -239,3 +239,18 @@ def test_failed_query_transform_is_not_reused_as_a_persistent_result(monkeypatch
     assert content_cache.load_query_transform(
         "Retry me?", "rewriting", {"rewrite": True}, "qwen3.5:9b"
     ) is None
+
+
+
+def test_analysis_artifact_cache_normalizes_json_keys_and_invalidates_by_category(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path))
+    key = {"revision": "pinned", "sizes": (64, 128)}
+    content_cache.save_analysis_artifact("dataset_report", key, {"questions": 10})
+    assert content_cache.load_analysis_artifact(
+        "dataset_report", {"revision": "pinned", "sizes": [64, 128]}
+    ) == {"questions": 10}
+    assert content_cache.load_analysis_artifact(
+        "another_report", {"revision": "pinned", "sizes": [64, 128]}
+    ) is None

@@ -175,3 +175,31 @@ def test_huggingface_dataset_audit_uses_persistent_revision_cache(
     )
     assert second_audit == first_audit
     assert second_canonical == first_canonical
+
+
+
+def test_cross_split_audit_is_cached_from_exact_source_rows(monkeypatch, tmp_path):
+    import ragbench.datasets.validation as validation
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    splits = {
+        "train": [techqa_pair(1, "GPT")],
+        "validation": [techqa_pair(1, "Claude"), techqa_pair(2, "GPT")],
+    }
+    calls = []
+    real_canonicalize = validation.canonicalize_task_records
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs.get("split"))
+        return real_canonicalize(*args, **kwargs)
+
+    monkeypatch.setattr(validation, "canonicalize_task_records", counted)
+    first = validation.audit_cross_split_overlap(splits, dataset="techqa")
+    assert len(calls) == 2
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("cached cross-split report must not recanonicalize records")
+
+    monkeypatch.setattr(validation, "canonicalize_task_records", fail)
+    second = validation.audit_cross_split_overlap(splits, dataset="techqa")
+    assert second == first
