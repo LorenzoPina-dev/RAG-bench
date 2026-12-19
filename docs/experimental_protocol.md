@@ -44,7 +44,7 @@ branch-based experiments, the snapshot keeps the provenance of every selected
 phase/configuration artifact, including multiple branch artifacts that share
 a retrieval configuration ID.
 
-The dashboard exposes a Freeze action in Validation Lab and a source
+The workspace exposes a Freeze action in the Validation results view and a source
 validation experiment ID in Experiment Studio. Confirmation runs use the
 `all` upstream-selection policy over the frozen candidate set: test metrics
 must not be used to select the next configuration. Changing a method after
@@ -113,7 +113,7 @@ The intended research procedure is:
 
 The current panel preparation, macro scoring and freeze action cover steps 2,
 3 and 5 for the retrieval ranking metrics (the Validation Lab UI exposes
-Recall@K/nDCG@K). The dashboard calculates deterministic 95%
+Recall@K/nDCG@K). The workspace calculates deterministic 95%
 percentile bootstrap intervals (1,000 resamples) for each retrieval baseline
 and the per-query Dense/BM25/Hybrid macro score on the shared cohort. Family
 winners use a hierarchical bootstrap that samples datasets with equal weight

@@ -1158,7 +1158,7 @@ def chunking_panel_scores(
                 "macro_query_metrics": macro_query_metrics,
                 "panel_missing_combinations": ", ".join(sorted(set(incomplete_combinations))),
                 "duplicate_query_combinations": ", ".join(sorted(set(duplicate_query_groups))),
-                # Backwards-compatible labels used by the dashboard table.
+                # Stable labels used by the frontend results table.
                 "missing_retrievers": ", ".join(sorted(set(incomplete_combinations))),
                 "duplicate_retrievers": ", ".join(sorted(set(duplicate_query_groups))),
                 "changed_baselines": ", ".join(sorted(set(incomplete_combinations))),

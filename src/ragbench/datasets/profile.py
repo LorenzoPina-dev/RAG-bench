@@ -1,4 +1,4 @@
-"""Lightweight, reproducible dataset profiling for the dashboard.
+"""Lightweight, reproducible dataset profiling for the standalone frontend.
 
 The profile is descriptive only: it never uses test labels to select RAG
 configurations and it does not load embedding or generation models.

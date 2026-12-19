@@ -5,7 +5,7 @@ metriche Parquet, artefatti) tramite API JSON e serve la SPA in ``frontend/``.
 
 Uso::
 
-    uv sync --extra frontend --extra dashboard
+    uv sync --extra frontend
     uv run python frontend/server.py \
         --results-dir results/experiments --config-dir configs --port 8070
 """
