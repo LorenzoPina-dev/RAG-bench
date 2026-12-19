@@ -252,7 +252,7 @@ def _chunk_documents_cached(
     strategy: str,
     params: Mapping[str, Any],
     cache_model_key: str,
-) -> tuple[list[Any], dict[str, int]]:
+) -> tuple[list[Any], dict[str, Any]]:
     """Chunk each unique document once and restore each task/document occurrence."""
     import ragbench.storage.chunk_cache as legacy_cache
     import ragbench.storage.content_cache as content_cache
@@ -371,6 +371,17 @@ def _chunk_documents_cached(
         "unique_source_documents_cache_hits": cache_hits,
         "legacy_document_cache_hits_migrated": legacy_cache_hits,
         "content_cache_entries": len(cache_paths),
+        # The splitter is lazily instantiated, so all-cache-hit invocations
+        # legitimately report zero internal semantic embedding work.
+        "semantic_internal_embedding_s": float(
+            getattr(active_splitter, "embedding_inference_time_s", 0.0) or 0.0
+        ),
+        "semantic_internal_embedding_batch_calls": int(
+            getattr(active_splitter, "embedding_batch_calls", 0) or 0
+        ),
+        "semantic_internal_embeddings_created": int(
+            getattr(active_splitter, "embeddings_created", 0) or 0
+        ),
     }
 
 
@@ -936,15 +947,15 @@ def run_chunking_phase(
                        for value in gold_sections) else None
             ),
             "chunking_elapsed_s": configuration_elapsed,
-            "semantic_internal_embedding_s": float(
-                getattr(splitter, "embedding_inference_time_s", 0.0)
-            ),
-            "semantic_internal_embedding_batch_calls": int(
-                getattr(splitter, "embedding_batch_calls", 0)
-            ),
-            "semantic_internal_embeddings_created": int(
-                getattr(splitter, "embeddings_created", 0)
-            ),
+            "semantic_internal_embedding_s": chunk_cache_stats[
+                "semantic_internal_embedding_s"
+            ],
+            "semantic_internal_embedding_batch_calls": chunk_cache_stats[
+                "semantic_internal_embedding_batch_calls"
+            ],
+            "semantic_internal_embeddings_created": chunk_cache_stats[
+                "semantic_internal_embeddings_created"
+            ],
         }
         # Persist every configuration independently before phase aggregation.
         # A resumed run can skip finished chunkers without recomputing them.

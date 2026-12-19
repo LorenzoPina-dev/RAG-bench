@@ -183,3 +183,77 @@ def test_identical_chunk_text_reuses_embedding_across_chunkers(
     assert fixed_nodes[0].embedding == recursive_nodes[0].embedding
     assert fixed_nodes[0].metadata["chunker"] == "fixed"
     assert recursive_nodes[0].metadata["chunker"] == "recursive"
+
+
+def test_content_addressed_chunk_cache_reports_splitter_work_and_warm_hits(
+    monkeypatch, tmp_path
+):
+    """Lazy splitter stats come from the helper; a warm hit must not build it."""
+    from llama_index.core import Document
+    from llama_index.core.schema import TextNode
+
+    from ragbench.experiments.phase_engines import _chunk_documents_cached
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content-cache"))
+    monkeypatch.setenv("RAGBENCH_CHUNK_CACHE_DIR", str(tmp_path / "legacy-cache"))
+
+    source_text = "A stable document whose chunks can be cached."
+    document = Document(
+        text=source_text,
+        metadata={"task_id": "task-1", "question_id": 0, "doc_idx": 0},
+    )
+    factory_calls = []
+
+    class CountingSplitter:
+        embedding_inference_time_s = 1.25
+        embedding_batch_calls = 2
+        embeddings_created = 3
+
+        def get_nodes_from_documents(self, documents, show_progress=False):
+            text = documents[0].get_content()
+            return [
+                TextNode(
+                    text=text,
+                    metadata={},
+                    start_char_idx=0,
+                    end_char_idx=len(text),
+                )
+            ]
+
+    def build_splitter():
+        factory_calls.append(True)
+        return CountingSplitter()
+
+    first_nodes, first_stats = _chunk_documents_cached(
+        [document],
+        build_splitter,
+        strategy="semantic",
+        params={"similarity_threshold": 0.5},
+        cache_model_key="test-embedding-model",
+    )
+    assert first_nodes
+    assert factory_calls == [True]
+    assert first_stats["unique_source_documents_chunked"] == 1
+    assert first_stats["semantic_internal_embedding_s"] == 1.25
+    assert first_stats["semantic_internal_embedding_batch_calls"] == 2
+    assert first_stats["semantic_internal_embeddings_created"] == 3
+
+    def unexpected_factory_call():
+        raise AssertionError("A warm content-cache hit must not instantiate a splitter.")
+
+    cached_nodes, cached_stats = _chunk_documents_cached(
+        [document],
+        unexpected_factory_call,
+        strategy="semantic",
+        params={"similarity_threshold": 0.5},
+        cache_model_key="test-embedding-model",
+    )
+    assert [node.get_content() for node in cached_nodes] == [
+        node.get_content() for node in first_nodes
+    ]
+    assert cached_stats["unique_source_documents_chunked"] == 0
+    assert cached_stats["unique_source_documents_cache_hits"] == 1
+    assert cached_stats["semantic_internal_embedding_s"] == 0.0
+    assert cached_stats["semantic_internal_embedding_batch_calls"] == 0
+    assert cached_stats["semantic_internal_embeddings_created"] == 0
+
