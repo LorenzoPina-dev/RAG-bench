@@ -205,3 +205,54 @@ def test_task_detail_maps_gold_keys_to_documents_sentences_without_text_guessing
     assert detail["gold_variants"][0]["documents"][0]["sentences"][1]["is_gold"] is True
     assert detail["gold_variants"][1]["matched_gold_keys"] == ["0a"]
     assert detail["gold_variants"][1]["missing_gold_keys"] == ["0z"]
+
+
+def test_techqa_duplicate_response_rows_report_152_gold_and_152_responses_per_generator(
+    monkeypatch, tmp_path
+):
+    fake = FakeTokenizer()
+    monkeypatch.setattr(dataset_profile, "_load_tokenizer", lambda _model: fake)
+    samples = []
+    for index in range(152):
+        samples.append(SimpleNamespace(
+            sample_id=f"source-{index}",
+            task_id=f"task-{index}",
+            question="Which sentence is evidence?",
+            documents=["A single repeated source document."],
+            metadata={"sentences": []},
+            relevant_sentence_ids=["0a"],
+            utilized_sentence_ids=[],
+            verified_reference_answer=None,
+            gold_variants=[{
+                "annotating_model_name": "gpt-4-turbo-2024-04-09",
+                "all_relevant_sentence_keys": ["0a"],
+                "relevant_sentence_ids": ["0a"],
+                "utilized_sentence_ids": [],
+            }],
+            original_data={"_ragbench_task": {"response_variants": [
+                {
+                    "source_record_id": f"row-gpt-{index}",
+                    "generation_model_name": "gpt-4",
+                    "response": "A generated answer from GPT.",
+                },
+                {
+                    "source_record_id": f"row-claude-{index}",
+                    "generation_model_name": "claude-3-haiku-20240307",
+                    "response": "A generated answer from Claude.",
+                },
+            ]}},
+        ))
+
+    profile = summarize_dataset_samples(
+        samples, subset="techqa", split="validation", token_cache_dir=tmp_path
+    )
+    summary = profile["summary"]
+    assert summary["gold_variants"] == 152
+    assert summary["annotators"] == {"gpt-4-turbo-2024-04-09": 152}
+    assert summary["response_variants"] == 304
+    assert summary["generators"] == {
+        "claude-3-haiku-20240307": 152,
+        "gpt-4": 152,
+    }
+    assert summary["unique_documents"] == 1
+    assert summary["corpus_tokens_embedding"] == 6
