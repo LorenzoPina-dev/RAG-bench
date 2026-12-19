@@ -1919,15 +1919,33 @@ def run_query_processing_phase(
     passthrough_strategies = {"none", "baseline", ""}
     samples = list(samples)
     rows = _phase_rows(benchmark_config, "query_processing", configuration_ids)
-    store.update_phase_progress(
-        "query_processing", status="running", total_configurations=len(rows),
-        completed_configuration_ids=[],
-    )
     # Versioned identity invalidates artifacts/checkpoints created with the old
     # transform-success semantics and is shared by the downstream runner.
     input_id = _query_processing_input_id(samples, benchmark_config)
     config_fingerprint = _artifact_fingerprint(rows)
     artifact_names = ("transformed_queries", "configuration_summary", "metrics")
+    existing_metrics_stage = store.metadata.get("stages", {}).get(
+        "query_processing/metrics"
+    )
+    if existing_metrics_stage:
+        existing_inputs = list(existing_metrics_stage.get("input_artifact_ids") or [])
+        if existing_inputs != [input_id]:
+            raise ValueError(
+                "This experiment already contains query-processing artifacts from "
+                "an older transform implementation/protocol. Those immutable results "
+                "cannot be overwritten or resumed with the new semantics; start a new "
+                "experiment to rerun query processing."
+            )
+        if not resume:
+            raise ValueError(
+                "This experiment already contains query-processing results. Use "
+                "resume=True to reuse the matching immutable artifacts, or start a "
+                "new experiment for a fresh execution."
+            )
+    store.update_phase_progress(
+        "query_processing", status="running", total_configurations=len(rows),
+        completed_configuration_ids=[],
+    )
     if resume:
         reusable = _reusable(
             store, "query_processing", artifact_names, config_fingerprint, [input_id]
