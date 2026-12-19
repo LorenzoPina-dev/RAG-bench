@@ -162,3 +162,19 @@ def test_single_item_hyde_preserves_multiline_passage():
         "A hypothetical evidence passage about the answer. "
         "It continues with a second sentence."
     ]
+
+
+
+def test_decomposition_accepts_one_atomic_question_below_maximum():
+    from llama_index.core import QueryBundle
+
+    from ragbench.query_processing.decomposition import LLMQueryDecomposition
+
+    llm = FakeLLM(SimpleNamespace(text="The original question is already atomic."))
+    transform = LLMQueryDecomposition(llm, max_subquestions=3)
+
+    result = transform.run(QueryBundle(query_str="The original question is already atomic."))
+
+    assert result.query_str == "The original question is already atomic."
+    assert result.embedding_strs == ["The original question is already atomic."]
+    assert transform.last_subquestions == ["The original question is already atomic."]
