@@ -273,8 +273,39 @@ def record_phase_configuration_nodes(
             required = eligibility.get("required_minimum")
             if observed is not None and required is not None:
                 skip_reason += f": minimum observed={observed}, required={required}"
+        elif phase == "query_processing":
+            failed_transforms = []
+            for metric_record in selected_metrics:
+                metric_blocks = metric_record.get("metrics") or {}
+                query_metrics = (
+                    metric_blocks.get("query_processing")
+                    or metric_blocks.get("query_processing_metrics")
+                    or {}
+                )
+                transform_success = query_metrics.get("transform_success")
+                transform_attempted = query_metrics.get("transform_attempted")
+                if transform_success is False or (
+                    bool(transform_attempted) and transform_success is not True
+                ):
+                    failed_transforms.append({
+                        "task_id": metric_record.get("example_id"),
+                        "error": query_metrics.get("transform_error"),
+                    })
+            if failed_transforms:
+                node_status = "failed"
+                first = failed_transforms[0]
+                first_error = str(first.get("error") or "Errore non specificato")
+                failure_reason = (
+                    f"{len(failed_transforms)}/{len(selected_metrics)} query transforms "
+                    f"failed. First failure on task {first.get('task_id')}: "
+                    f"{first_error[:400]}"
+                )
+            else:
+                node_status = "skipped" if metrics_statuses == {"skipped"} else "completed"
+                failure_reason = None
         else:
             node_status = "skipped" if metrics_statuses == {"skipped"} else "completed"
+            failure_reason = None
         recorded.append(record_configuration_node(
             store,
             phase=phase,
@@ -284,6 +315,7 @@ def record_phase_configuration_nodes(
             output_artifact_ids=output_ids,
             metrics_artifact_id=metrics_id,
             status=node_status,
+            failure_reason=failure_reason if node_status == "failed" else None,
             skip_reason=skip_reason,
         ))
     return recorded
