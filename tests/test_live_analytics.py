@@ -284,5 +284,6 @@ def test_query_processing_diagnostics_recovers_legacy_transform_failures():
     assert diagnostics["transform_attempts"] == 1
     assert diagnostics["successful_transforms"] == 0
     assert diagnostics["failed_transforms"] == 1
+    assert diagnostics["fallback_tasks"] == 1
     assert diagnostics["passthrough_tasks"] == 1
     assert "legacy-failed-task" in diagnostics["error_summary"]
