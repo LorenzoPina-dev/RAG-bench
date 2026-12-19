@@ -482,10 +482,12 @@ def create_app(
         total_nodes = len(nodes) or 1
         completed_nodes = counts["completed"]
 
+        analytics_error = None
         try:
             analytics = build_live_analytics(root, experiment_id, stores)
-        except Exception:
+        except Exception as exc:
             analytics = {"phases": [], "chunking": []}
+            analytics_error = f"{type(exc).__name__}: {exc}"
 
         phase_rows = analytics.get("phases") or []
         chunking_rows = analytics.get("chunking") or []
@@ -621,6 +623,12 @@ def create_app(
             "pipeline_cards": cards,
             "recent_activity": recent,
             "diagnostics": diagnostics,
+            "live_results": {
+                "chunking": chunking_rows,
+                "phases": phase_rows,
+                "analytics_error": analytics_error,
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+            },
         })
 
     # ------------------------------- studio ------------------------------
