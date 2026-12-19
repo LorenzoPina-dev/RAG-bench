@@ -4569,6 +4569,7 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "plotly" },
     { name = "pytest" },
     { name = "pytest-cov" },
 ]
@@ -4600,6 +4601,7 @@ requires-dist = [
     { name = "llama-index-vector-stores-qdrant", specifier = ">=0.8.0" },
     { name = "matplotlib", specifier = ">=3.9.0" },
     { name = "pandas", specifier = ">=2.2.0" },
+    { name = "plotly", marker = "extra == 'dev'", specifier = ">=5.20.0" },
     { name = "plotly", marker = "extra == 'plotly'", specifier = ">=5.20.0" },
     { name = "psutil", specifier = ">=6.0.0" },
     { name = "pyarrow", specifier = ">=15.0.0" },
