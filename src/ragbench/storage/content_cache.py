@@ -287,7 +287,7 @@ def _query_transform_configuration(
         "strategy": str(strategy),
         "params": dict(params),
         "llm_model": str(llm_model),
-        "implementation": "ragbench-query-transform-v1",
+        "implementation": "ragbench-query-transform-v2",
     }
 
 
@@ -309,11 +309,16 @@ def load_query_transform(
     if payload is None:
         return None
     transformed = payload.get("transformed_query")
-    if payload.get("success") is False:
+    if payload.get("success") is not True:
         return None
     if not isinstance(transformed, str) or not transformed.strip():
         return None
-    if not isinstance(payload.get("subquestions", []), list):
+    subquestions = payload.get("subquestions")
+    if (
+        not isinstance(subquestions, list)
+        or not subquestions
+        or any(not isinstance(value, str) or not value.strip() for value in subquestions)
+    ):
         return None
     return payload
 
