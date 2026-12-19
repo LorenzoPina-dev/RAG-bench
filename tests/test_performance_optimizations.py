@@ -201,7 +201,7 @@ def test_phase_resume_skips_configurations_with_completed_checkpoints(
     configuration_id = next(
         row["configuration_id"]
         for row in generate_phase_configs(benchmark, "query_processing")
-        if row["runnable"]
+        if row["runnable"] and row["strategy"] == "rewriting"
     )
     sample = SimpleNamespace(
         task_id="task-checkpoint",
@@ -214,9 +214,15 @@ def test_phase_resume_skips_configurations_with_completed_checkpoints(
     transform_calls = []
 
     class FakeTransform:
+        def __init__(self):
+            self.last_subquestions = ["A rewritten question?"]
+
         def run(self, _bundle):
             transform_calls.append("query")
-            return SimpleNamespace(query_str="A rewritten question?")
+            return SimpleNamespace(
+                query_str="A rewritten question?",
+                embedding_strs=["A rewritten question?"],
+            )
 
     monkeypatch.setattr(
         query_factory,
