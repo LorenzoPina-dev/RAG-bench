@@ -345,6 +345,67 @@ def test_live_analytics_recovers_metrics_from_configuration_output_artifact(tmp_
     assert "recuperate" in row["metrics_diagnostic"]
 
 
+def test_live_analytics_ignores_sibling_nodes_before_deduplicating_lineage(tmp_path):
+    owner = ExperimentStore(tmp_path, "retrieval-owner")
+    configuration_id = "retrieval-top-k-5"
+    task_record = {
+        "experiment_id": owner.experiment_id,
+        "example_id": "question-1",
+        "phase": "retrieval",
+        "strategy": "dense",
+        "configuration_id": configuration_id,
+        "configuration": {"top_k": 5},
+        "execution_time": 1.25,
+        "status": "completed",
+        "metrics": {
+            "retrieval": {
+                "sentence_strict": {
+                    "evaluable": True,
+                    "metrics": {"ndcg": 0.75},
+                }
+            }
+        },
+    }
+    metrics_artifact_id = owner.write_parquet(
+        "retrieval",
+        f"metrics_{configuration_id}",
+        [task_record],
+        configuration_id=configuration_id,
+        input_artifact_ids=["chunk-artifact"],
+    )
+    record_configuration_node(
+        owner,
+        phase="retrieval",
+        configuration_id=configuration_id,
+        configuration={"top_k": 5},
+        input_artifact_ids=["chunk-artifact"],
+        output_artifact_ids=[metrics_artifact_id],
+        metrics_artifact_id=metrics_artifact_id,
+        status="completed",
+    )
+
+    # Reproduce an old sibling manifest containing a copied node that it does
+    # not own and for which it has no local metric stage.
+    sibling = ExperimentStore(
+        tmp_path,
+        "retrieval-sibling",
+        metadata={"lineage_nodes": dict(owner.metadata["lineage_nodes"])},
+    )
+    analytics = build_live_analytics(
+        tmp_path,
+        owner.experiment_id,
+        [(sibling.root, sibling.metadata), (owner.root, owner.metadata)],
+    )
+    row = next(
+        item for item in analytics["phases"]
+        if item["configuration_id"] == configuration_id
+    )
+
+    assert row["experiment_id"] == owner.experiment_id
+    assert row["task_count"] == 1
+    assert row["primary_metric"] == 0.75
+
+
 def test_live_analytics_explains_completed_node_without_metric_artifacts(tmp_path):
     store = ExperimentStore(tmp_path, "metric-artifact-missing")
     configuration_id = "retrieval-top-k-10"
