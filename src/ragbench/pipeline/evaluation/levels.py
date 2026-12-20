@@ -9,8 +9,6 @@ from typing import Any, Callable, Dict, Optional
 
 import ragbench.config as config
 from ragbench.evaluation.metrics import (
-    calcola_metriche_chunking,
-    calcola_metriche_embedding,
     calcola_metriche_generazione,
     calcola_metriche_query_processing,
     valuta_retrieval_campione,
@@ -18,6 +16,14 @@ from ragbench.evaluation.metrics import (
 from ragbench.pipeline.evidence import diagnostiche_evidenza
 from ragbench.pipeline.types import ConfigEsperimento, EsitoPipeline
 from ragbench.utils.hashing import stable_hash
+from ragbench.evaluation.metrics.chunking import (
+    calcola_metriche_chunking_comune,
+    calcola_metriche_chunking_gold,
+)
+from ragbench.evaluation.metrics.embedding import (
+    calcola_metriche_embedding_comune,
+    calcola_metriche_embedding_gold,
+)
 
 
 # Metric computation is deterministic for fixed source documents, chunk
@@ -187,13 +193,14 @@ def valuta_retrieval(
     return result
 
 
-def valuta_chunking(
+def valuta_chunking_comune(
     documents: list[str],
     task_nodes: list[Any],
     cfg: ConfigEsperimento,
     alignment: Any,
     task_id: str,
 ) -> Dict[str, Any]:
+    """Compute task-level chunk structure once, before annotator gold scoring."""
     target_chunk_size = (
         cfg.chunker_kwargs.get("chunk_size")
         or cfg.chunker_kwargs.get("max_chunk_size")
@@ -206,23 +213,66 @@ def valuta_chunking(
         "expected_task_id": task_id,
         "alignment": _alignment_fingerprint(alignment),
     }
-    return _cached_metric(
-        "chunking",
-        payload,
-        lambda: calcola_metriche_chunking(
+
+    def compute() -> dict[str, Any]:
+        metrics, exact_ranges = calcola_metriche_chunking_comune(
             documents,
             task_nodes,
             target_chunk_size=effective_target,
             expected_task_id=task_id,
             alignment=alignment,
+        )
+        return {
+            "metrics": metrics,
+            "exact_ranges": [list(item) for item in exact_ranges],
+        }
+
+    cached = _cached_metric("chunking_common", payload, compute)
+    return {
+        "metrics": dict(cached["metrics"]),
+        "exact_ranges": [tuple(item) for item in cached["exact_ranges"]],
+    }
+
+
+def valuta_chunking_gold(
+    documents: list[str],
+    task_nodes: list[Any],
+    alignment: Any,
+    common_state: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Compute only the gold-span metrics for one annotator."""
+    exact_ranges = [tuple(item) for item in common_state.get("exact_ranges") or []]
+    payload = {
+        "documents": [str(value or "") for value in documents],
+        "nodes": [_node_payload(node) for node in task_nodes],
+        "alignment": _alignment_fingerprint(alignment),
+        "exact_ranges": exact_ranges,
+    }
+    return _cached_metric(
+        "chunking_gold",
+        payload,
+        lambda: calcola_metriche_chunking_gold(
+            documents, task_nodes, alignment, exact_ranges
         ),
     )
 
 
-def valuta_embedding(
+def valuta_chunking(
+    documents: list[str],
     task_nodes: list[Any],
+    cfg: ConfigEsperimento,
     alignment: Any,
+    task_id: str,
 ) -> Dict[str, Any]:
+    common = valuta_chunking_comune(
+        documents, task_nodes, cfg, alignment, task_id
+    )
+    gold = valuta_chunking_gold(documents, task_nodes, alignment, common)
+    return {**common["metrics"], "gold": gold}
+
+
+def valuta_embedding_comune(task_nodes: list[Any]) -> Dict[str, Any]:
+    """Compute vector-health metrics once, independently of annotator gold."""
     task_vector_nodes = [
         node for node in task_nodes
         if getattr(node, "embedding", None) is not None
@@ -234,24 +284,66 @@ def valuta_embedding(
             _node_payload(node, include_embedding=True)
             for node in task_vector_nodes
         ],
-        "alignment": _alignment_fingerprint(alignment),
         "embedding_model": config.EMBED_MODEL,
     }
 
-    def compute() -> Dict[str, Any]:
-        metrics = calcola_metriche_embedding(
+    def compute() -> dict[str, Any]:
+        metrics, expected_dim = calcola_metriche_embedding_comune(
             task_vectors,
             n_input_texts=len(task_nodes),
             nodes=task_vector_nodes,
-            alignment=alignment,
         )
         metrics["embedding_model"] = config.EMBED_MODEL
         metrics["embedding_latency_scope"] = (
             "index_build; see run.embedding_build_metrics"
         )
-        return metrics
+        return {"metrics": metrics, "expected_dim": expected_dim}
 
-    return _cached_metric("embedding", payload, compute)
+    cached = _cached_metric("embedding_common", payload, compute)
+    return {
+        "metrics": dict(cached["metrics"]),
+        "expected_dim": cached.get("expected_dim"),
+    }
+
+
+def valuta_embedding_gold(
+    task_nodes: list[Any],
+    alignment: Any,
+    common_state: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Score only the gold-alignment diagnostics for one annotator."""
+    task_vector_nodes = [
+        node for node in task_nodes
+        if getattr(node, "embedding", None) is not None
+    ]
+    task_vectors = [list(node.embedding) for node in task_vector_nodes]
+    payload = {
+        "nodes": [
+            _node_payload(node, include_embedding=True)
+            for node in task_vector_nodes
+        ],
+        "alignment": _alignment_fingerprint(alignment),
+        "expected_dim": common_state.get("expected_dim"),
+    }
+    return _cached_metric(
+        "embedding_gold",
+        payload,
+        lambda: calcola_metriche_embedding_gold(
+            task_vectors,
+            nodes=task_vector_nodes,
+            alignment=alignment,
+            expected_dim=common_state.get("expected_dim"),
+        ),
+    )
+
+
+def valuta_embedding(
+    task_nodes: list[Any],
+    alignment: Any,
+) -> Dict[str, Any]:
+    common = valuta_embedding_comune(task_nodes)
+    gold = valuta_embedding_gold(task_nodes, alignment, common)
+    return {**common["metrics"], **gold}
 
 
 def valuta_evidenza(
