@@ -246,6 +246,161 @@ def _cached_dataset_profile(subset: str, split: str, sample_limit: int, seed: in
         subset, split, sample_limit=sample_limit, seed=seed,
         dataset_id=dataset_id, revision=revision,
     )
+\n
+
+_FLOW_PHASE_ORDER = (
+    "chunking",
+    "embedding",
+    "query_processing",
+    "retrieval",
+    "reranking",
+    "prompting",
+)
+_FLOW_TECHNIQUE_PHASES = (
+    "chunking",
+    "query_processing",
+    "retrieval",
+    "reranking",
+    "prompting",
+)
+
+
+def _flow_technique(value: Any) -> str:
+    token = str(value or "").strip().lower().replace("_", "-")
+    token = "-".join(part for part in token.split("-") if part)
+    return {
+        "rewriting": "rewrite",
+        "zero-shot": "zero-shot",
+    }.get(token, token or "none")
+
+
+def _flow_sequence_catalog(nodes: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Build only real ancestor paths; never combine unrelated phase configurations."""
+    by_id = {
+        str(node.get("node_id")): dict(node)
+        for node in nodes
+        if node.get("node_id")
+    }
+    endpoints = [
+        node for node in by_id.values()
+        if str(node.get("phase") or "") in {"prompting", "reranking", "retrieval", "chunking"}
+        and node.get("metrics_artifact_id")
+    ]
+    endpoints.sort(
+        key=lambda node: (
+            _FLOW_PHASE_ORDER.index(str(node.get("phase")))
+            if node.get("phase") in _FLOW_PHASE_ORDER else -1,
+            str((node.get("timestamps") or {}).get("completed_at") or ""),
+            str(node.get("node_id") or ""),
+        ),
+        reverse=True,
+    )
+    sequences = []
+    seen_paths: set[tuple[tuple[str, str], ...]] = set()
+    for endpoint in endpoints:
+        selected: dict[str, dict[str, Any]] = {}
+        pending = [str(endpoint["node_id"])]
+        visited: set[str] = set()
+        # Breadth-first traversal gives the nearest valid ancestor for each phase.
+        while pending:
+            node_id = pending.pop(0)
+            if not node_id or node_id in visited:
+                continue
+            visited.add(node_id)
+            node = by_id.get(node_id)
+            if node is None:
+                continue
+            phase = str(node.get("phase") or "")
+            if phase in _FLOW_PHASE_ORDER and phase not in selected:
+                selected[phase] = node
+            pending.extend(
+                str(parent_id)
+                for parent_id in (node.get("parent_node_ids") or [])
+                if parent_id
+            )
+        if "chunking" not in selected:
+            continue
+        path_key = tuple(
+            (phase, str(selected[phase].get("node_id") or ""))
+            for phase in _FLOW_PHASE_ORDER if phase in selected
+        )
+        if path_key in seen_paths:
+            continue
+        seen_paths.add(path_key)
+
+        techniques = {
+            phase: _flow_technique(selected[phase].get("strategy"))
+            for phase in _FLOW_TECHNIQUE_PHASES
+            if phase in selected
+        }
+        label_parts = [
+            techniques.get("chunking", "unknown"),
+            techniques.get("query_processing", "none"),
+            techniques.get("retrieval", "none"),
+            techniques.get("reranking", "none"),
+            techniques.get("prompting", "no-generation"),
+        ]
+        end_phase = str(endpoint.get("phase") or "")
+        sequences.append({
+            "id": str(endpoint["node_id"]),
+            "label": " → ".join(label_parts),
+            "node_ids": {
+                phase: str(selected[phase]["node_id"])
+                for phase in _FLOW_PHASE_ORDER if phase in selected
+            },
+            "techniques": techniques,
+            "end_phase": end_phase,
+            "complete": end_phase == "prompting" and all(
+                phase in selected
+                for phase in ("chunking", "retrieval", "reranking", "prompting")
+            ),
+            "status": str(endpoint.get("status") or "pending"),
+            "branch": str(endpoint.get("branch") or "root"),
+        })
+    sequences.sort(
+        key=lambda item: (
+            item["complete"],
+            item["status"] == "completed",
+            item["label"],
+            item["id"],
+        ),
+        reverse=True,
+    )
+    return sequences
+
+
+def _flow_records(value: Any) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if isinstance(value, Mapping):
+        return [dict(value)]
+    if isinstance(value, list):
+        return [dict(item) for item in value if isinstance(item, Mapping)]
+    return []
+
+
+def _flow_chunk_identifier(value: Any) -> str:
+    if isinstance(value, Mapping):
+        return str(value.get("chunk_id") or value.get("node_id") or "")
+    return str(value or "")
+
+
+def _flow_cosine_similarity(left: Any, right: Any) -> float | None:
+    try:
+        a = [float(value) for value in left]
+        b = [float(value) for value in right]
+        if not a or len(a) != len(b):
+            return None
+        dot = sum(x * y for x, y in zip(a, b))
+        norm_a = sum(x * x for x in a) ** 0.5
+        norm_b = sum(y * y for y in b) ** 0.5
+        if not norm_a or not norm_b:
+            return None
+        value = dot / (norm_a * norm_b)
+        return max(-1.0, min(1.0, value))
+    except (TypeError, ValueError):
+        return None
+
 
 
 # --------------------------------------------------------------------------
