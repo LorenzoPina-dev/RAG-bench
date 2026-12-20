@@ -222,7 +222,7 @@ def test_retrieval_only_does_not_score_a_non_generated_answer(monkeypatch):
         assert generation["generation_metrics_reason"] == "generation_disabled"
 
 
-def test_dual_gold_metrics_are_scored_per_annotator_after_one_shared_retrieval():
+def test_dual_gold_metrics_are_scored_per_annotator_after_one_shared_retrieval(monkeypatch):
     sentence_gpt = "The pump failed after overheating during normal operation."
     sentence_claude = "The valve remained operational during the full inspection."
     common = {
@@ -305,6 +305,24 @@ def test_dual_gold_metrics_are_scored_per_annotator_after_one_shared_retrieval()
             return self.delegate.align_index(*args, **kwargs)
 
     pipeline._engine = CountingAlignmentEngine(pipeline._engine)
+
+    import ragbench.pipeline.evaluation.run as evaluation_run
+
+    metric_counts = {
+        "valuta_chunking_comune": 0,
+        "valuta_chunking_gold": 0,
+        "valuta_embedding_comune": 0,
+        "valuta_embedding_gold": 0,
+    }
+    for function_name in metric_counts:
+        original = getattr(evaluation_run, function_name)
+
+        def counted(*args, _original=original, _name=function_name, **kwargs):
+            metric_counts[_name] += 1
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(evaluation_run, function_name, counted)
+
     result = valuta_su_dataset(
         pipeline,
         samples,
@@ -315,6 +333,12 @@ def test_dual_gold_metrics_are_scored_per_annotator_after_one_shared_retrieval()
 
     assert pipeline.execution_count == 1
     assert pipeline._engine.calls == 2  # one alignment per annotator, no canonical third pass
+    assert metric_counts == {
+        "valuta_chunking_comune": 1,
+        "valuta_chunking_gold": 2,
+        "valuta_embedding_comune": 1,
+        "valuta_embedding_gold": 2,
+    }
     detail = result["dettagli"][0]
     by_annotator = {
         variant["annotator"]: variant
