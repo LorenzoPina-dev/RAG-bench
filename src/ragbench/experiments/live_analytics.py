@@ -1363,27 +1363,43 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     eligible_idx = [i for i, row in enumerate(rows) if row.get("eligible")]
     skipped_idx = [i for i, row in enumerate(rows) if not row.get("eligible")]
 
+    annotators = sorted({
+        annotator
+        for row in rows
+        for annotator in (row.get("primary_metric_by_annotator") or {})
+    })
     rank = go.Figure()
-    for title, indices, color in (
-        ("Idonee · incluse nel ranking", eligible_idx, "#2563eb"),
-        ("Non idonee · escluse dal ranking", skipped_idx, "#9ca3af"),
-    ):
-        vals = [rows[i].get("primary_metric") for i in indices]
+    common_values = [row.get("primary_metric") for row in rows]
+    if any(value is not None for value in common_values):
         rank.add_trace(go.Bar(
-            name=title,
-            x=[labels[i] for i in indices],
-            y=vals,
-            marker_color=color,
-            text=[f"{v:.3f}" if isinstance(v, (int, float)) else "n/d" for v in vals],
-            textposition="outside",
-            customdata=[
-                rows[i].get("skip_reason") or "Idonea"
-                for i in indices
-            ],
-            hovertemplate="%{x}<br>Gold integrity: %{y:.4f}<br>%{customdata}<extra></extra>",
+            name="Gold singolo",
+            x=labels,
+            y=common_values,
+            customdata=[row.get("status") for row in rows],
+            hovertemplate="%{x}<br>Gold singolo · integrity: %{y:.4f}<br>Stato: %{customdata}<extra></extra>",
         ))
+    for annotator in annotators:
+        values = [
+            (row.get("primary_metric_by_annotator") or {}).get(annotator, {}).get("value")
+            for row in rows
+        ]
+        counts = [
+            (row.get("primary_metric_by_annotator") or {}).get(annotator, {}).get("count", 0)
+            for row in rows
+        ]
+        if any(value is not None for value in values):
+            rank.add_trace(go.Bar(
+                name=annotator,
+                x=labels,
+                y=values,
+                customdata=counts,
+                hovertemplate=(
+                    "%{x}<br>" + annotator + " · Gold Span Integrity: %{y:.4f}"
+                    "<br>Task valutabili: %{customdata}<extra></extra>"
+                ),
+            ))
     rank.update_layout(
-        title="Ranking chunking · Gold Span Integrity (single chunk)",
+        title="Ranking chunking · Gold Span Integrity (single chunk) · annotatori separati",
         barmode="group", template="plotly_white",
         yaxis={"title": "Quota di frasi gold preservate in un singolo chunk", "range": [0, 1]},
         xaxis={"title": "Configurazione", "tickangle": -25},
@@ -1391,13 +1407,14 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         legend={"orientation": "h", "y": 1.12},
     )
 
+
     fragmentation = go.Figure()
-    annotators = sorted({
+    gold_annotators = sorted({
         annotator
         for row in rows
         for annotator in (row.get("annotator_metrics") or {})
     })
-    for annotator in annotators:
+    for annotator in gold_annotators:
         values = [
             ((row.get("annotator_metrics") or {}).get(annotator) or {}).get(
                 "gold_sentence_fragmentation_rate"
@@ -1418,12 +1435,12 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         xaxis={"title": "Configurazione", "tickangle": -25},
         margin={"l": 55, "r": 25, "t": 60, "b": 150},
         legend={"orientation": "h", "y": 1.12},
-    ) if annotators else None
-    if not annotators:
+    ) if gold_annotators else None
+    if not gold_annotators:
         fragmentation = _empty_figure("Frammentazione delle evidenze gold", "Metriche gold non ancora disponibili.")
 
     preservation = go.Figure()
-    for annotator in annotators:
+    for annotator in gold_annotators:
         for metric, label in (
             ("gold_span_coverage", "Gold Span Coverage"),
             ("gold_span_integrity", "Gold Integrity · union"),
@@ -1450,7 +1467,7 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         preservation = _empty_figure("Copertura e integrità gold", "Metriche gold non ancora disponibili.")
 
     boundary = go.Figure()
-    for annotator in annotators:
+    for annotator in gold_annotators:
         values = [
             ((row.get("annotator_metrics") or {}).get(annotator) or {}).get(
                 "gold_boundary_break_rate"
@@ -1519,7 +1536,7 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         y=[row.get("token_duplication_rate") for row in rows],
         marker_color="#64748b",
     ))
-    for annotator in annotators:
+    for annotator in gold_annotators:
         values = [
             ((row.get("annotator_metrics") or {}).get(annotator) or {}).get(
                 "gold_duplicate_rate"
@@ -1557,10 +1574,13 @@ def phase_primary_figure(
 ):
     import plotly.graph_objects as go
 
-    selected = [row for row in rows if row.get("phase") == phase]
     selected = [
-        row for row in selected
-        if row.get("primary_metric") is not None
+        row for row in rows
+        if row.get("phase") == phase
+        and (
+            row.get("primary_metric") is not None
+            or bool(row.get("primary_metric_by_annotator"))
+        )
     ]
     if not selected:
         return _empty_figure(
@@ -1568,34 +1588,57 @@ def phase_primary_figure(
             "Nessuna metrica primaria disponibile per questa fase. I grafici si aggiornano quando vengono salvati gli artefatti.",
         )
     direction = str(selected[0].get("primary_metric_direction") or "max")
-    selected.sort(
-        key=lambda row: _number(row.get("primary_metric")) or 0.0,
-        reverse=(direction != "min"),
-    )
+    annotators = sorted({
+        str(annotator)
+        for row in selected
+        for annotator in (row.get("primary_metric_by_annotator") or {})
+    })
     labels = [
         str(row.get("label") or row.get("configuration_id"))
         + (f" · {row.get('branch')}" if row.get("branch") not in {None, "root"} else "")
         for row in selected
     ]
-    fig = go.Figure(go.Bar(
-        x=labels,
-        y=[row.get("primary_metric") for row in selected],
-        marker_color=[
-            _STATUS_COLORS.get(str(row.get("status")), "#64748b")
+    fig = go.Figure()
+    common_values = [row.get("primary_metric") for row in selected]
+    if any(value is not None for value in common_values):
+        fig.add_trace(go.Bar(
+            name="Gold singolo",
+            x=labels,
+            y=common_values,
+            customdata=[
+                f"Task validi: {row.get('primary_metric_task_count', 0)}"
+                for row in selected
+            ],
+            hovertemplate="%{x}<br>Gold singolo: %{y:.4f}<br>%{customdata}<extra></extra>",
+        ))
+    for annotator in annotators:
+        values = [
+            (row.get("primary_metric_by_annotator") or {}).get(annotator, {}).get("value")
             for row in selected
-        ],
-        customdata=[
-            f"Stato: {row.get('status')} · Tempo medio task: {row.get('execution_time_mean_s')}"
+        ]
+        counts = [
+            (row.get("primary_metric_by_annotator") or {}).get(annotator, {}).get("count", 0)
             for row in selected
-        ],
-        hovertemplate="%{x}<br>Metrica: %{y:.4f}<br>%{customdata}<extra></extra>",
-    ))
+        ]
+        if any(value is not None for value in values):
+            fig.add_trace(go.Bar(
+                name=annotator,
+                x=labels,
+                y=values,
+                customdata=counts,
+                hovertemplate=(
+                    "%{x}<br>" + annotator + ": %{y:.4f}"
+                    "<br>Task valutabili: %{customdata}<extra></extra>"
+                ),
+            ))
     fig.update_layout(
         title=f"{selected[0].get('primary_metric_label')} · {phase}",
         template="plotly_white",
+        barmode="group",
         xaxis={"title": "Configurazione", "tickangle": -25},
         yaxis={"title": selected[0].get("primary_metric_label")},
         margin={"l": 55, "r": 25, "t": 60, "b": 155},
+        legend={"orientation": "h", "y": 1.12},
     )
     return fig
 
@@ -1619,6 +1662,9 @@ def chunking_table_rows(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
             "task_sotto_soglia": row.get("under_minimum_task_count"),
             "task_esempio": task_names,
             "gold_integrity_single": row.get("primary_metric"),
+            "gold_integrity_single_by_annotator": row.get("primary_metric_by_annotator") or {},
+            "gold_metrics_by_annotator": row.get("annotator_metrics") or {},
+            "metrics_summary": row.get("metrics_summary") or {},
             "gold_fragmentation": row.get("mean_gold_fragmentation_rate"),
             "gold_duplicate_rate": row.get("mean_gold_duplicate_rate"),
             "source_duplicate_rate": row.get("token_duplication_rate"),
