@@ -1203,7 +1203,7 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
 .flow-step.is-available { border-color: #c8d7f3; }
 .flow-step-number { color: var(--bench-muted); font-size: 9px; font-weight: 800; }
 .flow-step-name { font-size: 10.5px; font-weight: 720; white-space: nowrap; }
-.flow-step-state { color: var(--bench-success); font-size: 11px; font-weight: 850; }
+.flow-step-state { color: #16a34a; font-size: 11px; font-weight: 850; }
 .flow-panel { margin-bottom: 14px; scroll-margin-top: 18px; }
 .flow-kicker {
   color: var(--bench-muted); font-size: 9px; font-weight: 800;
