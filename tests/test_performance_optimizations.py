@@ -73,7 +73,11 @@ def test_chunking_metric_cache_is_content_sensitive_and_returns_copies(monkeypat
         calls.append(kwargs["target_chunk_size"])
         return {"n_chunks": 1, "mutable": []}
 
-    monkeypatch.setattr(levels, "calcola_metriche_chunking", fake_metrics)
+    def fake_common(*args, **kwargs):
+        metrics = fake_metrics(*args, **kwargs)
+        return metrics, []
+
+    monkeypatch.setattr(levels, "calcola_metriche_chunking_comune", fake_common)
     node = SimpleNamespace(
         metadata={"chunk_id": "chunk-1", "question_id": 0, "task_id": "task-0"},
         get_content=lambda: "some source text",
@@ -116,7 +120,10 @@ def test_embedding_metric_cache_includes_vector_content_and_model(monkeypatch):
         calls.append([list(vector) for vector in vectors])
         return {"vector_count": len(vectors)}
 
-    monkeypatch.setattr(levels, "calcola_metriche_embedding", fake_metrics)
+    def fake_common(vectors, **kwargs):
+        return fake_metrics(vectors, **kwargs), 2
+
+    monkeypatch.setattr(levels, "calcola_metriche_embedding_comune", fake_common)
     node = SimpleNamespace(
         metadata={"chunk_id": "chunk-1", "question_id": 0, "task_id": "task-0"},
         embedding=[0.1, 0.2],
