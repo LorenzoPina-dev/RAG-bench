@@ -324,7 +324,7 @@ def test_embedding_phase_persists_batches_revision_and_separate_gold_annotators(
     )
     monkeypatch.setattr(
         phase_engines,
-        "calcola_metriche_embedding",
+        "calcola_metriche_embedding_gold",
         lambda vectors, **kwargs: {
             "vector_count": len(vectors),
             "annotator_marker": kwargs["alignment"].annotator,
