@@ -364,8 +364,17 @@ def _annotator_metric_specs(phase: str):
         ("gold_token_precision_at_k", "Gold-token precision@K"),
         ("gold_token_recall_at_k", "Gold-token recall@K"),
     )
+    evidence_aliases = {
+        "evidence_coverage_at_k": "evidence_coverage",
+        "evidence_complete_recall_at_k": "evidence_complete_recall",
+        "duplicate_evidence_rate": "duplicate_evidence_rate",
+    }
     for key, label in evidence_fields:
-        specs.append((f"evidence_{key}", label, "max", (("evidence", key),)))
+        metric_key = evidence_aliases.get(
+            key,
+            key if key.startswith("evidence_") else f"evidence_{key}",
+        )
+        specs.append((metric_key, label, "max", (("evidence", key),)))
     for policy in ("strict", "inclusive"):
         for key, label in (
             ("evidence_coverage_at_k", "Evidence coverage"),
@@ -375,8 +384,9 @@ def _annotator_metric_specs(phase: str):
             ("duplicate_evidence_rate", "Duplicate evidence rate"),
             ("gold_token_gain_ndcg", "Gold-token gain nDCG"),
         ):
+            policy_metric_key = key.removeprefix("evidence_").removesuffix("_at_k")
             specs.append((
-                f"evidence_{policy}_{key}",
+                f"evidence_{policy}_{policy_metric_key}",
                 f"Evidence {label} · {policy}",
                 "max",
                 (("evidence", f"gold_evidence_{policy}", key),),
