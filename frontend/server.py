@@ -286,6 +286,14 @@ def _flow_sequence_catalog(nodes: list[Mapping[str, Any]]) -> list[dict[str, Any
         if str(node.get("phase") or "") in {"prompting", "reranking", "retrieval", "chunking"}
         and node.get("metrics_artifact_id")
     ]
+    if endpoints:
+        furthest_phase = max(
+            (str(node.get("phase")) for node in endpoints),
+            key=lambda phase: _FLOW_PHASE_ORDER.index(phase),
+        )
+        endpoints = [
+            node for node in endpoints if str(node.get("phase")) == furthest_phase
+        ]
     endpoints.sort(
         key=lambda node: (
             _FLOW_PHASE_ORDER.index(str(node.get("phase")))
@@ -1187,11 +1195,18 @@ def create_app(
 
         def artifact_rows(phase: str, *names: str) -> list[dict[str, Any]]:
             artifacts = task_artifacts(phase)
+            phase_node_id = selected_sequence["node_ids"].get(phase)
+            phase_node = node_by_id.get(str(phase_node_id or ""), {})
+            configuration_id = str(phase_node.get("configuration_id") or "")
             for name in names:
-                if name in artifacts:
-                    rows = _flow_records(artifacts.get(name))
-                    if rows:
-                        return rows
+                candidates = [name]
+                if configuration_id:
+                    candidates.append(f"{name}_{configuration_id}")
+                for candidate in candidates:
+                    if candidate in artifacts:
+                        rows = _flow_records(artifacts.get(candidate))
+                        if rows:
+                            return rows
             return []
 
         # Chunk artifacts in per-configuration nodes are named chunks_<config id>.
