@@ -130,19 +130,15 @@ def _provenance_integrity(chunks: Sequence[Any], n_documents: int) -> tuple[int,
             valid += 1
     return valid, total
 
-def calcola_metriche_chunking(
-    source_documents: Sequence[str], chunks: Sequence[Any], *,
+def calcola_metriche_chunking_comune(
+    source_documents: Sequence[str],
+    chunks: Sequence[Any],
+    *,
     target_chunk_size: Optional[int] = None,
-    expected_task_id: str = "", alignment: Any = None,
-) -> dict[str, Any]:
-    """Chunk-size stats, source overlap and gold-span preservation.
-
-    gold_span_coverage = unique gold tokens recoverable across all chunks /
-    all gold tokens. gold_span_integrity = fraction of gold sentences whose
-    entire span is recoverable across the union of chunks. In contrast,
-    complete_gold_sentence_preservation requires a single chunk to contain
-    the complete gold sentence.
-    """
+    expected_task_id: str = "",
+    alignment: Any = None,
+) -> tuple[dict[str, Any], list[tuple[int, int, int]]]:
+    """Compute chunk and source structure once, independently of gold labels."""
     docs = [str(x or "") for x in (source_documents or [])]
     chunks = list(chunks or [])
     count_tokens, tokenizer = _token_counter()
@@ -350,7 +346,28 @@ def calcola_metriche_chunking(
         ),
         "scope": "all_source_sentences_and_paragraphs_with_exact_offsets",
     }
+    common = {
+        "n_documents": len(docs),
+        "n_chunks": n,
+        "chunking_tokenizer": tokenizer,
+        "dimensional": dimensional,
+        "overlap_redundancy": overlap,
+        "integrity": integrity,
+        "expected_task_id": expected_task_id or None,
+    }
+    return common, exact_ranges
 
+
+def calcola_metriche_chunking_gold(
+    source_documents: Sequence[str],
+    chunks: Sequence[Any],
+    alignment: Any,
+    exact_ranges: Sequence[tuple[int, int, int]],
+) -> dict[str, Any]:
+    """Compute only gold-span metrics using an already shared chunk structure."""
+    docs = [str(x or "") for x in (source_documents or [])]
+    chunks = list(chunks or [])
+    n = len(chunks)
     gold = {
         "evaluable": False, "reason": "ground_truth_alignment_not_available",
         "n_gold_sentences": 0, "gold_tokens": 0, "gold_words": 0,
@@ -585,10 +602,26 @@ def calcola_metriche_chunking(
                 "one exact chunk start/end offset strictly inside the sentence span."
             ),
         }
+    return gold
 
-    return {
-        "n_documents": len(docs), "n_chunks": n, "chunking_tokenizer": tokenizer,
-        "dimensional": dimensional, "overlap_redundancy": overlap,
-        "integrity": integrity, "gold": gold,
-        "expected_task_id": expected_task_id or None,
-    }
+
+def calcola_metriche_chunking(
+    source_documents: Sequence[str],
+    chunks: Sequence[Any],
+    *,
+    target_chunk_size: Optional[int] = None,
+    expected_task_id: str = "",
+    alignment: Any = None,
+) -> dict[str, Any]:
+    """Chunk-size stats, source overlap and gold-span preservation."""
+    common, exact_ranges = calcola_metriche_chunking_comune(
+        source_documents,
+        chunks,
+        target_chunk_size=target_chunk_size,
+        expected_task_id=expected_task_id,
+        alignment=alignment,
+    )
+    gold = calcola_metriche_chunking_gold(
+        source_documents, chunks, alignment, exact_ranges
+    )
+    return {**common, "gold": gold}
