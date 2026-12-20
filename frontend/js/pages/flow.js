@@ -333,12 +333,12 @@
         const phase = phases[key] || {};
         const available = !!phase.available;
         const anchor = key === 'query_processing' ? 'query' : key;
-        return '<a class="flow-step ' + (available ? 'is-available' : 'is-missing') +
-          '" href="#flow-' + anchor + '">' +
+        return '<button type="button" class="flow-step ' + (available ? 'is-available' : 'is-missing') +
+          '" data-flow-scroll="' + anchor + '">' +
           '<span class="flow-step-number">' + String(index + 1).padStart(2, '0') + '</span>' +
           '<span class="flow-step-name">' + dom.esc(label) + '</span>' +
           '<span class="flow-step-state">' + (available ? '✓' : '—') + '</span>' +
-        '</a>';
+        '</button>';
       }).join('') +
     '</nav>';
   }
@@ -395,6 +395,12 @@
     });
     root.querySelector('#flow-task-select').addEventListener('change', (event) => {
       load(root, ctx, data.selected_sequence_id, event.target.value);
+    });
+    root.querySelectorAll('[data-flow-scroll]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const target = root.querySelector('#flow-' + button.dataset.flowScroll);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
     });
   }
 
