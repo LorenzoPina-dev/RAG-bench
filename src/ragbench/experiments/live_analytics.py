@@ -340,11 +340,12 @@ def _annotator_metric_specs(phase: str):
             continue
         for level, level_label in levels:
             for metric, metric_label in metric_names:
-                key = (
-                    "sentence_ndcg"
-                    if source == "retrieval" and level == "sentence_strict" and metric == "ndcg"
-                    else f"{source}_{level}_{metric}"
-                )
+                if source == "retrieval" and level == "sentence_strict":
+                    key = f"sentence_{metric}"
+                elif source == "retrieval" and level == "chunk_strict":
+                    key = f"chunk_{metric}"
+                else:
+                    key = f"{source}_{level}_{metric}"
                 label = f"{source_label} · {level_label} · {metric_label}"
                 specs.append((key, label, "max", (
                     (source, level, "metrics", metric),
