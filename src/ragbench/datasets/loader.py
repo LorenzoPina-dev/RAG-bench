@@ -145,7 +145,7 @@ def normalizza_campione(
     frasi = estrai_frasi_originali(record)
     for frase in frasi:
         frase["question_id"] = sid
-    from .normalization import task_identity
+    from .normalization import generation_model_family, task_identity
 
     task_metadata = dict(_valore(record.get("_ragbench_task")) or {})
     identity = task_identity(
@@ -167,39 +167,76 @@ def normalizza_campione(
             str(key) for key in (payload.get("all_relevant_sentence_keys") or [])
             if key not in (None, "")
         ]
-        annotation_variants.append({
-            "sample_id": str(variant.get("source_record_id") or ""),
-            "source_record_id": variant.get("source_record_id"),
-            "source_record_ids": list(variant.get("source_record_ids") or []),
-            "source_generators": [
-                {
-                    "source_record_id": str(source_row.get("source_record_id") or ""),
-                    "generation_model_name": str(source_row.get("generation_model_name") or ""),
-                }
-                for source_row in (variant.get("source_rows") or [])
-                if source_row.get("generation_model_name")
-            ],
-            "annotating_model_name": (
-                variant.get("annotating_model_name")
-                or payload.get("annotating_model_name")
-            ),
-            "documents_sentences": (
-                payload.get("documents_sentences")
-                if payload.get("documents_sentences") is not None
-                else record.get("documents_sentences") or []
-            ),
-            "all_relevant_sentence_keys": relevant_keys,
-            "relevant_sentence_ids": relevant_keys,
-            "utilized_sentence_ids": [
-                str(key) for key in (payload.get("all_utilized_sentence_keys") or [])
-                if key not in (None, "")
-            ],
+        source_rows = list(variant.get("source_rows") or [])
+        source_generators = [
+            {
+                "source_record_id": str(source_row.get("source_record_id") or ""),
+                "generation_model_name": str(source_row.get("generation_model_name") or ""),
+            }
+            for source_row in source_rows
+            if source_row.get("generation_model_name")
+        ]
+        generator_names = sorted({
+            generation_model_family(item.get("generation_model_name"))
+            for item in source_generators
         })
+        if not generator_names:
+            generator_names = [
+                generation_model_family(
+                    variant.get("generation_model_name")
+                    or record.get("generation_model_name")
+                )
+            ]
+
+        # Expand legacy annotation groups that may contain multiple response
+        # generators. New normalization already creates one group per generator.
+        for generation_model in generator_names:
+            generator_rows = [
+                item for item in source_generators
+                if generation_model_family(item.get("generation_model_name"))
+                == generation_model
+            ]
+            generator_source_ids = [
+                item["source_record_id"] for item in generator_rows
+                if item.get("source_record_id")
+            ]
+            if not generator_source_ids:
+                generator_source_ids = list(variant.get("source_record_ids") or [])
+            source_record_id = (
+                generator_source_ids[0]
+                if generator_source_ids
+                else variant.get("source_record_id")
+            )
+            annotation_variants.append({
+                "sample_id": str(source_record_id or ""),
+                "source_record_id": source_record_id,
+                "source_record_ids": generator_source_ids,
+                "generation_model_name": generation_model,
+                "source_generators": generator_rows,
+                "annotating_model_name": (
+                    variant.get("annotating_model_name")
+                    or payload.get("annotating_model_name")
+                ),
+                "documents_sentences": (
+                    payload.get("documents_sentences")
+                    if payload.get("documents_sentences") is not None
+                    else record.get("documents_sentences") or []
+                ),
+                "all_relevant_sentence_keys": relevant_keys,
+                "relevant_sentence_ids": relevant_keys,
+                "utilized_sentence_ids": [
+                    str(key) for key in (payload.get("all_utilized_sentence_keys") or [])
+                    if key not in (None, "")
+                ],
+            })
     if not annotation_variants:
         annotation_variants = [{
             "sample_id": sid,
             "source_record_id": sid,
             "source_record_ids": [sid],
+            "generation_model_name": generation_model_family(
+                _valore(record.get("generation_model_name"))
+            ),
             "annotating_model_name": _valore(record.get("annotating_model_name")),
             "documents_sentences": _valore(record.get("documents_sentences")) or [],
             "all_relevant_sentence_keys": list(rilevanti),

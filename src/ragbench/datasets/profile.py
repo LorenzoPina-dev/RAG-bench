@@ -716,7 +716,7 @@ def summarize_dataset_samples(
 
 
 def build_dataset_task_detail(sample: Any) -> dict[str, Any]:
-    """Map each annotator's relevant keys to its own documents_sentences IDs."""
+    """Map each response generator's gold keys to its own sentence IDs."""
     from ragbench.storage.content_cache import load_analysis_artifact, save_analysis_artifact
     from ragbench.datasets.content_identity import identity_hash
     original_data = dict(getattr(sample, "original_data", {}) or {})
@@ -731,6 +731,7 @@ def build_dataset_task_detail(sample: Any) -> dict[str, Any]:
                     (getattr(sample, "metadata", {}) or {}).get("generation_model_name") or ""
                 ),
             }] if (getattr(sample, "metadata", {}) or {}).get("generation_model_name") else [],
+            "generation_model_name": (getattr(sample, "metadata", {}) or {}).get("generation_model_name"),
             "annotating_model_name": (getattr(sample, "metadata", {}) or {}).get("annotating_model_name"),
             "documents_sentences": original_data.get("documents_sentences") or [],
             "all_relevant_sentence_keys": getattr(sample, "relevant_sentence_ids", None) or [],
@@ -786,6 +787,7 @@ def build_dataset_task_detail(sample: Any) -> dict[str, Any]:
             "variant_index": index,
             "source_record_ids": list(variant.get("source_record_ids") or []),
             "source_generators": list(variant.get("source_generators") or []),
+            "generation_model_name": variant.get("generation_model_name"),
             "annotating_model_name": variant.get("annotating_model_name"),
             "gold_sentence_count": len(gold_keys),
             "matched_gold_keys": sorted(matched),

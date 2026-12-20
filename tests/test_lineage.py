@@ -52,6 +52,9 @@ def test_lineage_node_contract_and_parent_relationships(tmp_path):
         "status", "config_hash", "timestamps",
     }
     assert retrieval["status"] == "completed"
+    assert chunk["strategy"] == "recursive"
+    assert embedding["strategy"] == ""
+    assert retrieval["strategy"] == "dense"
     assert retrieval["timestamps"]["started_at"]
     assert retrieval["timestamps"]["completed_at"]
     assert store.metadata["lineage_nodes"][retrieval["node_id"]] == retrieval

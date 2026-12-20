@@ -934,6 +934,59 @@ def _config_label(node: Mapping[str, Any]) -> str:
     )
 
 
+def _technique_token(value: Any) -> str:
+    token = re.sub(r"[^a-z0-9]+", "-", str(value or "unknown").strip().lower())
+    token = token.strip("-") or "unknown"
+    # The dashboard uses concise action labels rather than config-internal names.
+    return {"rewriting": "rewrite"}.get(token, token)
+
+
+def _phase_chart_label(
+    row: Mapping[str, Any],
+    rows_by_node_id: Mapping[str, Mapping[str, Any]],
+) -> str:
+    """Short technique-only labels; downstream phases show their full pipeline."""
+    phase = str(row.get("phase") or "")
+    strategy = row.get("strategy")
+    if phase in {"chunking", "embedding", "query_processing"}:
+        return _technique_token(strategy)
+
+    phase_order = {
+        "retrieval": ("chunking", "query_processing", "retrieval"),
+        "reranking": ("chunking", "query_processing", "retrieval", "reranking"),
+        "prompting": (
+            "chunking", "query_processing", "retrieval", "reranking", "prompting"
+        ),
+    }.get(phase)
+    if phase_order is None:
+        return _technique_token(strategy)
+
+    strategies: dict[str, str] = {}
+    visited: set[str] = set()
+    pending = [str(row.get("node_id") or "")]
+    while pending:
+        node_id = pending.pop()
+        if not node_id or node_id in visited:
+            continue
+        visited.add(node_id)
+        ancestor = rows_by_node_id.get(node_id)
+        if ancestor is None:
+            continue
+        ancestor_phase = str(ancestor.get("phase") or "")
+        ancestor_strategy = ancestor.get("strategy")
+        if ancestor_phase in phase_order and ancestor_strategy:
+            strategies.setdefault(ancestor_phase, str(ancestor_strategy))
+        pending.extend(str(value) for value in (ancestor.get("parent_node_ids") or []))
+
+    labels = []
+    for component in phase_order:
+        value = strategies.get(component)
+        if value is None:
+            value = "none" if component in {"query_processing", "reranking"} else "unknown"
+        labels.append(_technique_token(value))
+    return "-".join(labels)
+
+
 def _stage_for_artifact(stages: Mapping[str, Any], artifact_id: str | None):
     if not artifact_id:
         return None, None
@@ -1226,6 +1279,7 @@ def build_live_analytics(
                 "configuration_id": config_id,
                 "strategy": strategy,
                 "configuration": dict(config) if isinstance(config, Mapping) else {},
+                "parent_node_ids": list(node.get("parent_node_ids") or []),
                 "label": _config_label({**node, "strategy": strategy}),
                 "status": str(node.get("status") or "pending"),
                 "skip_reason": node.get("skip_reason") or node.get("failure_reason"),
@@ -1427,7 +1481,7 @@ def build_live_analytics(
                     for annotator, item in sorted(annotator_primary_metrics.items())
                 )
                 phase_row["metrics_diagnostic"] = (
-                    f"Metriche gold separate per annotatore — {annotator_coverage}."
+                    f"Metriche gold separate per modello di risposta — {annotator_coverage}."
                 )
             elif metric_records and len(values) < len(metric_records):
                 partial_coverage = (
@@ -1444,6 +1498,14 @@ def build_live_analytics(
                 if query_diagnostics["failed_transforms"]:
                     phase_row["status"] = "failed"
             phase_rows.append(phase_row)
+
+    rows_by_node_id = {
+        str(row.get("node_id")): row
+        for row in (*chunking_rows, *phase_rows)
+        if row.get("node_id")
+    }
+    for row in (*chunking_rows, *phase_rows):
+        row["chart_label"] = _phase_chart_label(row, rows_by_node_id)
 
     chunking_rows.sort(key=lambda row: (
         not bool(row.get("eligible")),
@@ -1548,7 +1610,10 @@ def lineage_figure(nodes: Sequence[Mapping[str, Any]]):
             x=[positions[node_id][0] for node_id in ids],
             y=[positions[node_id][1] for node_id in ids],
             mode="markers+text",
-            text=[str(node.get("configuration_id", ""))[-10:] for node in selected],
+            text=[
+                str(node.get("strategy") or node.get("configuration_id") or "")[:24]
+                for node in selected
+            ],
             textposition="top center",
             customdata=ids,
             marker={"size": 15, "color": color, "line": {"width": 1, "color": "#334155"}},
@@ -1604,7 +1669,14 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             )
         }
 
-    labels = [str(row.get("label") or row.get("configuration_id")) for row in rows]
+    labels = [
+        str(row.get("node_id") or row.get("configuration_id") or f"row-{index}")
+        for index, row in enumerate(rows)
+    ]
+    tick_labels = [
+        str(row.get("chart_label") or row.get("label") or row.get("configuration_id"))
+        for row in rows
+    ]
     eligible_idx = [i for i, row in enumerate(rows) if row.get("eligible")]
     skipped_idx = [i for i, row in enumerate(rows) if not row.get("eligible")]
 
@@ -1644,10 +1716,14 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 ),
             ))
     rank.update_layout(
-        title="Ranking chunking · Gold Span Integrity (single chunk) · annotatori separati",
+        title="Ranking chunking · Gold Span Integrity (single chunk) · modelli di risposta separati",
         barmode="group", template="plotly_white",
         yaxis={"title": "Quota di frasi gold preservate in un singolo chunk", "range": [0, 1]},
-        xaxis={"title": "Configurazione", "tickangle": -25},
+        xaxis={
+            "title": "Tecnica di chunking",
+            "tickmode": "array", "tickvals": labels, "ticktext": tick_labels,
+            "tickangle": -25,
+        },
         margin={"l": 55, "r": 25, "t": 60, "b": 150},
         legend={"orientation": "h", "y": 1.12},
     )
@@ -1670,14 +1746,18 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             fragmentation.add_trace(go.Bar(
                 name=annotator, x=labels, y=values,
                 customdata=[row.get("status") for row in rows],
-                hovertemplate="%{x}<br>Annotazione: " + annotator
+                hovertemplate="%{x}<br>Modello risposta: " + annotator
                 + "<br>Frammentazione: %{y:.3f}<br>Stato: %{customdata}<extra></extra>",
             ))
     fragmentation.update_layout(
-        title="Frammentazione gold per variante di annotazione",
+        title="Frammentazione gold per modello di risposta",
         barmode="group", template="plotly_white",
         yaxis={"title": "Gold fragmentation rate", "range": [0, 1]},
-        xaxis={"title": "Configurazione", "tickangle": -25},
+        xaxis={
+            "title": "Tecnica di chunking",
+            "tickmode": "array", "tickvals": labels, "ticktext": tick_labels,
+            "tickangle": -25,
+        },
         margin={"l": 55, "r": 25, "t": 60, "b": 150},
         legend={"orientation": "h", "y": 1.12},
     ) if gold_annotators else None
@@ -1704,7 +1784,11 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             title="Copertura dell'unione e integrità in un singolo chunk",
             barmode="group", template="plotly_white",
             yaxis={"title": "Quota", "range": [0, 1]},
-            xaxis={"title": "Configurazione", "tickangle": -25},
+            xaxis={
+            "title": "Tecnica di chunking",
+            "tickmode": "array", "tickvals": labels, "ticktext": tick_labels,
+            "tickangle": -25,
+        },
             margin={"l": 55, "r": 25, "t": 60, "b": 150},
             legend={"orientation": "h", "y": 1.15},
         )
@@ -1726,7 +1810,11 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             title="Gold boundary break rate · offset sorgente verificati",
             barmode="group", template="plotly_white",
             yaxis={"title": "Frasi gold tagliate da un confine chunk", "range": [0, 1]},
-            xaxis={"title": "Configurazione", "tickangle": -25},
+            xaxis={
+            "title": "Tecnica di chunking",
+            "tickmode": "array", "tickvals": labels, "ticktext": tick_labels,
+            "tickangle": -25,
+        },
             margin={"l": 55, "r": 25, "t": 60, "b": 150},
             legend={"orientation": "h", "y": 1.12},
         )
@@ -1749,7 +1837,11 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         title="Tempo totale di chunking per configurazione",
         template="plotly_white",
         yaxis={"title": "Secondi"},
-        xaxis={"title": "Configurazione", "tickangle": -25},
+        xaxis={
+            "title": "Tecnica di chunking",
+            "tickmode": "array", "tickvals": labels, "ticktext": tick_labels,
+            "tickangle": -25,
+        },
         margin={"l": 55, "r": 25, "t": 60, "b": 150},
     )
 
@@ -1770,7 +1862,11 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         template="plotly_white", barmode="group",
         yaxis={"title": "Chunk medi per domanda"},
         yaxis2={"title": "Lunghezza media (token)", "overlaying": "y", "side": "right"},
-        xaxis={"title": "Configurazione", "tickangle": -25},
+        xaxis={
+            "title": "Tecnica di chunking",
+            "tickmode": "array", "tickvals": labels, "ticktext": tick_labels,
+            "tickangle": -25,
+        },
         margin={"l": 55, "r": 60, "t": 60, "b": 150},
         legend={"orientation": "h", "y": 1.12},
     )
@@ -1797,7 +1893,11 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         title="Ridondanza: parole sorgente duplicate e duplicati nelle evidenze gold",
         barmode="group", template="plotly_white",
         yaxis={"title": "Tasso di duplicazione", "range": [0, 1]},
-        xaxis={"title": "Configurazione", "tickangle": -25},
+        xaxis={
+            "title": "Tecnica di chunking",
+            "tickmode": "array", "tickvals": labels, "ticktext": tick_labels,
+            "tickangle": -25,
+        },
         margin={"l": 55, "r": 25, "t": 60, "b": 150},
         legend={"orientation": "h", "y": 1.12},
     )
@@ -1839,8 +1939,11 @@ def phase_primary_figure(
         for annotator in (row.get("primary_metric_by_annotator") or {})
     })
     labels = [
-        str(row.get("label") or row.get("configuration_id"))
-        + (f" · {row.get('branch')}" if row.get("branch") not in {None, "root"} else "")
+        str(row.get("node_id") or row.get("configuration_id") or f"row-{index}")
+        for index, row in enumerate(selected)
+    ]
+    tick_labels = [
+        str(row.get("chart_label") or row.get("label") or row.get("configuration_id"))
         for row in selected
     ]
     fig = go.Figure()
@@ -1880,7 +1983,11 @@ def phase_primary_figure(
         title=f"{selected[0].get('primary_metric_label')} · {phase}",
         template="plotly_white",
         barmode="group",
-        xaxis={"title": "Configurazione", "tickangle": -25},
+        xaxis={
+            "title": "Tecniche della pipeline",
+            "tickmode": "array", "tickvals": labels, "ticktext": tick_labels,
+            "tickangle": -25,
+        },
         yaxis={"title": selected[0].get("primary_metric_label")},
         margin={"l": 55, "r": 25, "t": 60, "b": 155},
         legend={"orientation": "h", "y": 1.12},
