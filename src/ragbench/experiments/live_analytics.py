@@ -1610,7 +1610,10 @@ def lineage_figure(nodes: Sequence[Mapping[str, Any]]):
             x=[positions[node_id][0] for node_id in ids],
             y=[positions[node_id][1] for node_id in ids],
             mode="markers+text",
-            text=[str(node.get("configuration_id", ""))[-10:] for node in selected],
+            text=[
+                str(node.get("strategy") or node.get("configuration_id") or "")[:24]
+                for node in selected
+            ],
             textposition="top center",
             customdata=ids,
             marker={"size": 15, "color": color, "line": {"width": 1, "color": "#334155"}},
