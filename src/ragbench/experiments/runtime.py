@@ -234,6 +234,81 @@ def load_node_task_records(
 
 
 
+
+def load_node_task_ids(
+    root: str | Path,
+    experiment_id: str,
+    node_id: str,
+) -> list[str]:
+    """Read task identifiers from one node's metrics artifact without loading outputs."""
+    root_path = Path(root)
+    for store_path, metadata in _stores(root_path, experiment_id):
+        node = (metadata.get("lineage_nodes") or {}).get(node_id)
+        if not isinstance(node, dict):
+            continue
+        metrics_artifact_id = node.get("metrics_artifact_id")
+        if not metrics_artifact_id:
+            return []
+        stages = metadata.get("stages") or {}
+        stage = next(
+            (
+                value for value in stages.values()
+                if value.get("artifact_id") == metrics_artifact_id
+            ),
+            None,
+        )
+        if stage is None:
+            return []
+        reference = stage.get("artifact_ref")
+        if isinstance(reference, Mapping):
+            source_id = str(reference.get("experiment_id") or "")
+            relative = Path(str(reference.get("artifact") or ""))
+            if (
+                not source_id or Path(source_id).name != source_id
+                or relative.is_absolute() or ".." in relative.parts or not relative.parts
+            ):
+                raise ValueError("Invalid DAG artifact reference.")
+            source_root = (root_path / source_id).resolve()
+            artifact_path = (source_root / relative).resolve()
+            if source_root not in artifact_path.parents:
+                raise ValueError("DAG artifact reference escapes its source store.")
+        else:
+            relative = Path(str(stage.get("artifact") or ""))
+            if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+                raise ValueError("Invalid DAG artifact path.")
+            artifact_path = (store_path / relative).resolve()
+            if store_path.resolve() not in artifact_path.parents:
+                raise ValueError("DAG artifact path escapes its store.")
+        if not artifact_path.is_file():
+            return []
+        try:
+            import pyarrow.parquet as pq
+
+            schema = pq.read_schema(artifact_path)
+            field = next(
+                (
+                    name for name in ("example_id", "task_id", "sample_id")
+                    if name in schema.names
+                ),
+                None,
+            )
+            if field:
+                table = pq.read_table(artifact_path, columns=[field])
+                values = table.column(field).to_pylist()
+                return list(dict.fromkeys(str(value) for value in values if value not in (None, "")))
+        except Exception:
+            pass
+        from ragbench.storage.parquet import read_records
+
+        rows = read_records(artifact_path)
+        values = [
+            str(row.get("example_id") or row.get("task_id") or row.get("sample_id") or "")
+            for row in rows
+        ]
+        return list(dict.fromkeys(value for value in values if value))
+    return []
+
+
 def load_node_task_record(
     root: str | Path,
     experiment_id: str,
