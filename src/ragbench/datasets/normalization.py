@@ -211,8 +211,8 @@ def canonicalize_task_records(
                 "source_record_id": row.get("id"),
                 "generation_model_name": row.get("generation_model_name"),
                 "response": row.get("response"),
-                # Keep response-specific traces even when their retrieval gold
-                # is deduplicated into one annotator variant.
+                # Keep response-specific traces even when identical gold
+                # is grouped for the same response generator.
                 "annotation_payload": payload,
             }
             for row, payload in zip(variants, payloads)
