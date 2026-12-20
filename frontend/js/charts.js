@@ -536,7 +536,7 @@
       });
     });
     if (!traces.length) {
-      if (el) el.innerHTML = '<div class="chart-empty">Le metriche gold per annotatore saranno mostrate quando saranno disponibili.</div>';
+      if (el) el.innerHTML = '<div class="chart-empty">Le metriche gold per modello risposta saranno mostrate quando saranno disponibili.</div>';
       return;
     }
     plot(el, traces, baseLayout(325, {
