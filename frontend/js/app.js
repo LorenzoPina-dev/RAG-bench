@@ -8,6 +8,7 @@
     ['studio', 'Esperimenti', 'studio'],
     ['runs', 'Avanzamento', 'runs'],
     ['phase-results', 'Risultati per fase', 'overview'],
+    ['flow', 'Flusso end-to-end', 'explorer'],
     ['validation', 'Validation Lab', 'overview'],
   ];
   const ROUTE_LABELS = {
@@ -22,7 +23,7 @@
     comparison: 'Analisi comparativa',
   };
   // Views that cannot render without a persisted experiment snapshot.
-  const EXPERIMENT_ROUTES = new Set(['overview', 'phase-results', 'validation', 'explorer', 'lineage', 'artifacts']);
+  const EXPERIMENT_ROUTES = new Set(['overview', 'phase-results', 'flow', 'validation', 'explorer', 'lineage', 'artifacts']);
 
   const state = {
     context: null,
