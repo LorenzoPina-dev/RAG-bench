@@ -1192,11 +1192,11 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
   align-items: stretch; display: flex; gap: 6px; margin: 0 0 14px;
   overflow-x: auto; padding: 1px 1px 7px;
 }
-.bench-content a.flow-step {
+.bench-content button.flow-step {
   align-items: center; background: #fff; border: 1px solid var(--bench-border);
   border-radius: 7px; color: var(--bench-ink); display: inline-flex; flex: 1 0 auto;
   gap: 7px; justify-content: center; min-height: 36px; padding: 7px 10px;
-  text-decoration: none;
+  text-decoration: none; cursor: pointer; font-family: inherit; text-align: center;
 }
 .bench-content a.flow-step:hover { background: var(--bench-soft); color: var(--bench-ink); }
 .flow-step.is-missing { opacity: .58; }
