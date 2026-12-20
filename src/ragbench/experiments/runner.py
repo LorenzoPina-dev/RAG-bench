@@ -207,9 +207,36 @@ def _phase_records(
             key = annotator or f"annotator_{variant_index}"
             if key in by_annotator:
                 key = f"{key}#{variant_index}"
+            chunking_gold = (variant.get("chunking") or {}).get("gold")
+            embedding_gold = variant.get("embedding") or {}
+            embedding_gold_fields = (
+                "positive_non_gold_similarity_gap",
+                "mean_positive_similarity",
+                "mean_non_gold_pair_similarity",
+                "n_positive_pairs",
+                "n_non_gold_pairs",
+                "positive_non_gold_similarity_gap_reason",
+                "positive_negative_margin",
+                "mean_negative_similarity",
+                "n_negative_pairs",
+                "n_vectors_without_chunk_alignment",
+                "positive_negative_margin_reason",
+                "n_total_candidate_pairs",
+                "n_sampled_candidate_pairs",
+                "n_valid_cosine_pairs",
+                "pair_sampling_fraction",
+                "pair_sampling_seed",
+                "pair_sampling_strategy",
+                "similarity_scope",
+                "similarity_interpretation",
+            )
             variant_metrics = {
-                "chunking": variant.get("chunking"),
-                "embedding": variant.get("embedding"),
+                "chunking": {"gold": chunking_gold} if chunking_gold is not None else None,
+                "embedding": {
+                    key: embedding_gold[key]
+                    for key in embedding_gold_fields
+                    if key in embedding_gold
+                },
                 "retrieval": variant.get("retrieval"),
                 "candidate_pool": variant.get("candidate_pool_retrieval"),
                 "retrieval_before_reranking": variant.get("retrieval_before_reranking"),
