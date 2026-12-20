@@ -246,7 +246,6 @@ def valuta_su_dataset(
     for idx, sample in enumerate(samples):
         question = sample.question
         reference = sample.verified_reference_answer
-        alignment = pipeline.alignment_for(idx)
 
         t0 = time.perf_counter()
         esito = pipeline.esegui(question, question_id=idx)
@@ -289,6 +288,8 @@ def valuta_su_dataset(
                 "utilized_sentence_ids": list(sample.utilized_sentence_ids or []),
             }]
         annotator_details = []
+        alignment = None
+        alignment_nodes = task_nodes
         for variant_index, variant in enumerate(gold_variants):
             annotator = str(
                 variant.get("annotating_model_name")
@@ -296,8 +297,13 @@ def valuta_su_dataset(
                 or f"annotator_{variant_index + 1}"
             )
             variant_alignment = pipeline._engine.align_index(
-                idx, [chunk.as_dict() for chunk in alignment.chunks], gold_variant=variant
+                idx, alignment_nodes, gold_variant=variant
             )
+            if alignment is None:
+                # The first annotator's alignment is reused only for fields
+                # that need a representative structure; it is not a pooled
+                # or canonical metric pass.
+                alignment = variant_alignment
             variant_retrieval = valuta_retrieval(
                 retrieved_ids, variant_alignment, k, cfg.retrieval_mode
             )
