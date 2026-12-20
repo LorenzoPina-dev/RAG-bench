@@ -868,7 +868,10 @@ def run_chunking_phase(
                     key = annotator or f"variant_{variant_index}"
                     if key in variant_metrics:
                         key = f"{key}#{variant_index}"
-                    variant_metrics[key] = metric
+                    # Shared chunk structure is persisted once in
+                    # the task-level block; keep only the gold-specific
+                    # metrics in each annotator payload.
+                    variant_metrics[key] = {"gold": gold_metrics}
                     computed.append(metric)
             else:
                 alignment = alignment_engine.align_index(question_id, task_nodes)
