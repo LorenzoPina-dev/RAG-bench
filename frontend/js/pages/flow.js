@@ -71,8 +71,10 @@
     ranges.forEach((range) => {
       if (range.start < cursor) return;
       html += dom.esc(source.slice(cursor, range.start));
-      const classes = [...new Set(range.models.map(modelClass))]
-        .map((name) => 'flow-gold-' + name).join(' ');
+      const classes = range.models.length > 1
+        ? 'flow-gold-multi'
+        : [...new Set(range.models.map(modelClass))]
+          .map((name) => 'flow-gold-' + name).join(' ');
       const title = range.models.length ? range.models.join(', ') : 'Gold';
       html += '<mark class="flow-gold-mark ' + classes + '" title="' + dom.attr(title) + '">' +
         dom.esc(source.slice(range.start, range.end)) + '</mark>';
@@ -147,9 +149,18 @@
       .map((item) => '#' + item.index);
     const groups = [
       { name: 'Non gold', color: '#91a4c3', select: (item) => !item.gold_models.length },
-      { name: 'Gold GPT', color: '#2563eb', select: (item) => item.gold_models.some((name) => modelClass(name) === 'gpt') },
-      { name: 'Gold Claude', color: '#d97706', select: (item) => item.gold_models.some((name) => modelClass(name) === 'claude') },
-      { name: 'Gold altro', color: '#7c3aed', select: (item) => item.gold_models.length && !item.gold_models.some((name) => ['gpt', 'claude'].includes(modelClass(name))) },
+      { name: 'Gold GPT', color: '#2563eb', select: (item) =>
+        item.gold_models.some((name) => modelClass(name) === 'gpt') &&
+        !item.gold_models.some((name) => modelClass(name) === 'claude') },
+      { name: 'Gold Claude', color: '#d97706', select: (item) =>
+        item.gold_models.some((name) => modelClass(name) === 'claude') &&
+        !item.gold_models.some((name) => modelClass(name) === 'gpt') },
+      { name: 'Gold GPT + Claude', color: '#7c3aed', select: (item) =>
+        item.gold_models.some((name) => modelClass(name) === 'gpt') &&
+        item.gold_models.some((name) => modelClass(name) === 'claude') },
+      { name: 'Gold altro', color: '#0f766e', select: (item) =>
+        item.gold_models.length &&
+        !item.gold_models.some((name) => ['gpt', 'claude'].includes(modelClass(name))) },
     ];
     const traces = groups.map((group) => {
       const selected = points.filter(group.select);
