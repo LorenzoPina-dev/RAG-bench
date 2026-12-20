@@ -246,7 +246,7 @@ def _cached_dataset_profile(subset: str, split: str, sample_limit: int, seed: in
         subset, split, sample_limit=sample_limit, seed=seed,
         dataset_id=dataset_id, revision=revision,
     )
-\n
+
 
 _FLOW_PHASE_ORDER = (
     "chunking",
