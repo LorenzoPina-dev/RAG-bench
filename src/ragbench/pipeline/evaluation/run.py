@@ -407,12 +407,34 @@ def valuta_su_dataset(
                     "sentence_strict", "sentence_inclusive",
                 )
             }
+            # The retrieved ranking and source offsets are shared. Preserve
+            # their gold-independent evidence diagnostics once, while keeping
+            # all sentence/gold coverage scores in the annotator payloads.
+            common_evidence_keys = (
+                "chunk_coverage_at_k",
+                "requested_k",
+                "retrieved_chunk_count",
+                "source_chunk_count",
+                "token_coverage_at_k",
+                "source_tokens_total",
+                "source_tokens_covered",
+                "retrieved_unique_source_token_count",
+                "retrieved_source_token_duplicate_rate",
+                "retrieved_token_count",
+                "retrieved_tokenizer",
+                "offset_aligned_chunk_fraction",
+            )
+            first_variant_evidence = annotator_details[0]["evidence"]
             evidence_diagnostics = {
+                key: first_variant_evidence.get(key)
+                for key in common_evidence_keys
+            }
+            evidence_diagnostics.update({
                 "evaluable": False,
                 "reason": reason,
                 "gold_evidence_strict": {"evaluable": False, "reason": reason},
                 "gold_evidence_inclusive": {"evaluable": False, "reason": reason},
-            }
+            })
             # Non-gold chunk/vector diagnostics are common across annotators;
             # keep one copy in the shared section and retain gold metrics only
             # in each annotator's independent payload.
