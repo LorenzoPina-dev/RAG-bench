@@ -135,13 +135,13 @@
     const preferred = {
       embedding: 'invalid_vector_rate',
       query_processing: 'transform_success',
-      retrieval: 'sentence_ndcg__annotator__GPT',
-      reranking: 'sentence_ndcg__annotator__GPT',
       prompting: 'token_f1',
     }[phase] || (
       phase === 'chunking'
         ? ((options.find(([key]) => key.startsWith('gold_span_integrity_single_chunk')) || [null])[0])
-        : null
+        : ['retrieval', 'reranking'].includes(phase)
+          ? ((options.find(([key]) => key.startsWith('sentence_ndcg__annotator__')) || [null])[0])
+          : null
     );
     let selected = view.metricByPhase[phase];
     if (!options.some(([key]) => key === selected)) {
