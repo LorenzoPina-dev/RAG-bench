@@ -315,7 +315,7 @@
 
   function categoryIds(rows) {
     return (rows || []).map((row, index) =>
-      String(row.configuration_id || row.node_id || `row-${index}`)
+      String(row.node_id || row.configuration_id || `row-${index}`)
     );
   }
 
