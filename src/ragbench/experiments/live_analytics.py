@@ -1049,7 +1049,19 @@ def build_live_analytics(
                 "metrics_summary": metrics_summary,
                 "primary_metric_by_annotator": annotator_primary_metrics,
             }
-            if metric_records and len(values) < len(metric_records):
+            if annotator_primary_metrics:
+                phase_row["primary_metric_task_count_by_annotator"] = {
+                    annotator: item.get("count", 0)
+                    for annotator, item in annotator_primary_metrics.items()
+                }
+                annotator_coverage = " · ".join(
+                    f"{annotator}: {item.get('count', 0)}/{item.get('total', 0)}"
+                    for annotator, item in sorted(annotator_primary_metrics.items())
+                )
+                phase_row["metrics_diagnostic"] = (
+                    f"Metriche gold separate per annotatore — {annotator_coverage}."
+                )
+            elif metric_records and len(values) < len(metric_records):
                 partial_coverage = (
                     f"{len(values)}/{len(metric_records)} task hanno un valore per "
                     f"'{metric_label}'; gli altri non sono valutabili o non hanno "
