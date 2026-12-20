@@ -163,19 +163,40 @@
               }).join('')}
             </div>
 
-            <div class="config-editor-list">
-              ${rows.length ? rows.map((row, idx) => {
-                const entries = Object.entries(row.configuration || {});
-                return `<div class="config-edit-row${row.enabled ? ' is-checked' : ''}">
-                  <label class="config-toggle">
-                    <input type="checkbox" data-toggle-phase="${dom.attr(active)}" data-idx="${idx}" ${row.enabled ? 'checked' : ''}>
-                    <strong>${dom.esc(row.strategy)}</strong>
-                  </label>
-                  <div class="param-fields">
-                    ${entries.length ? entries.map(([k, v]) => paramInputHtml(active, idx, k, v)).join('') : '<span class="muted-cell">Nessun parametro</span>'}
+            <div class='config-editor-list'>
+              ${phaseStrategies(active).map((strategy) => {
+                const techniqueRows = rows
+                  .map((row, idx) => ({ row, idx }))
+                  .filter((item) => item.row.strategy === strategy);
+                return `<section class='studio-technique-card'>
+                  <div class='studio-technique-head'>
+                    <div class='studio-technique-title'>
+                      <strong>${dom.esc(strategy)}</strong>
+                      <small>${techniqueRows.length} configurazion${techniqueRows.length === 1 ? 'e' : 'i'}</small>
+                    </div>
+                    <button type='button' class='btn btn-secondary studio-add-config' data-add-configuration='${dom.attr(strategy)}'>
+                      ${dom.icon('plus', 'btn-icon')} Aggiungi configurazione
+                    </button>
                   </div>
-                </div>`;
-              }).join('') : dom.emptyState('Nessuna configurazione', 'Nessun metodo configurato per questa fase.')}
+                  <div class='studio-technique-configs'>
+                    ${techniqueRows.length ? techniqueRows.map(({ row, idx }, configIndex) => {
+                      const entries = Object.entries(row.configuration || {});
+                      return `<div class="config-edit-row${row.enabled ? ' is-checked' : ''}">
+                        <label class='config-toggle'>
+                          <input type='checkbox' data-toggle-phase='${dom.attr(active)}' data-idx='${idx}' ${row.enabled ? 'checked' : ''}>
+                          <strong>Configurazione ${configIndex + 1}</strong>
+                        </label>
+                        <div class='param-fields'>
+                          ${entries.length ? entries.map(([k, v]) => paramInputHtml(active, idx, k, v)).join('') : '<span class="muted-cell">Nessun parametro</span>'}
+                        </div>
+                        <button type='button' class='studio-delete-config' data-delete-configuration='${idx}' aria-label='Elimina configurazione ${configIndex + 1}' title='Elimina configurazione'>
+                          ${dom.icon('trash')}
+                        </button>
+                      </div>`;
+                    }).join('') : '<div class="studio-no-config">Nessuna configurazione. Usa “Aggiungi configurazione” per crearne una.</div>'}
+                  </div>
+                </section>`;
+              }).join('') || dom.emptyState('Nessuna tecnica disponibile', 'Nessun metodo configurato per questa fase.')}
             </div>
           </section>
         </div>
