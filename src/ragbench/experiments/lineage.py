@@ -65,6 +65,7 @@ def record_configuration_node(
     configuration_id: str,
     configuration: Mapping[str, Any],
     input_artifact_ids: Sequence[str],
+    strategy: str | None = None,
     output_artifact_ids: Sequence[str] = (),
     metrics_artifact_id: str | None = None,
     status: str = "completed",
@@ -117,6 +118,9 @@ def record_configuration_node(
         "phase": phase,
         "configuration_id": configuration_id,
         "configuration": dict(configuration),
+        "strategy": str(
+            strategy or existing.get("strategy") or configuration.get("strategy") or ""
+        ),
         "parent_node_ids": existing.get("parent_node_ids")
             or _parent_nodes(store, phase, set(input_ids)),
         "input_artifact_ids": input_ids or list(existing.get("input_artifact_ids") or []),
@@ -150,6 +154,7 @@ def start_configuration_node(
         configuration_id=str(row["configuration_id"]),
         configuration=dict(row.get("configuration") or {}),
         input_artifact_ids=input_artifact_ids,
+        strategy=str(row.get("strategy") or ""),
         status="running",
     )
 
@@ -335,6 +340,7 @@ def record_phase_configuration_nodes(
             configuration_id=configuration_id,
             configuration=dict(row.get("configuration") or {}),
             input_artifact_ids=input_artifact_ids,
+            strategy=str(row.get("strategy") or ""),
             output_artifact_ids=output_ids,
             metrics_artifact_id=metrics_id,
             status=node_status,
