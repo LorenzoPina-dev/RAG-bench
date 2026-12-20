@@ -16,6 +16,7 @@ from ragbench.core import (
 )
 from ragbench.experiments.base import profilo_subset
 from ragbench.experiments.scheduler import ordered_phases, select_chunk_records
+from ragbench.datasets.normalization import generation_model_family
 from ragbench.pipeline.types import ConfigEsperimento
 from ragbench.storage.manager import ExperimentStore, make_result_record
 from ragbench.utils.hashing import stable_hash
@@ -199,12 +200,21 @@ def _phase_records(
         by_annotator: dict[str, dict[str, Any]] = {}
         gold_variant_metadata = []
         for variant_index, variant in enumerate(raw_gold_variants, start=1):
-            annotator = str(
-                variant.get("annotator")
+            source_generators = list(variant.get("source_generators") or [])
+            source_generation_models = [
+                item.get("generation_model_name")
+                for item in source_generators
+                if item.get("generation_model_name")
+            ]
+            generation_model = generation_model_family(
+                variant.get("generation_model_name")
+                or (source_generation_models[0] if len(set(source_generation_models)) == 1 else None)
+                or variant.get("annotator")
                 or variant.get("annotating_model_name")
-                or f"annotator_{variant_index}"
-            ).strip()
-            key = annotator or f"annotator_{variant_index}"
+                or f"variant_{variant_index}"
+            )
+            annotator = generation_model
+            key = generation_model or f"variant_{variant_index}"
             if key in by_annotator:
                 key = f"{key}#{variant_index}"
             chunking_gold = (variant.get("chunking") or {}).get("gold")
@@ -252,6 +262,7 @@ def _phase_records(
             }
             gold_variant_metadata.append({
                 "annotator": key,
+                "generation_model_name": key,
                 "source_sample_id": variant.get("source_sample_id"),
                 "gold_sentence_ids": list(variant.get("gold_sentence_ids") or []),
                 "gold_chunk_ids": list(variant.get("gold_chunk_ids") or []),
