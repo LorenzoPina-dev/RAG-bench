@@ -334,6 +334,14 @@ def valuta_su_dataset(
                 ),
                 "retrieval": variant_retrieval,
                 "evidence": variant_evidence,
+                # Keep every gold-dependent retrieval checkpoint attached to
+                # the exact annotation used to score it. These rankings are
+                # shared; only their relevance labels differ by annotator.
+                "candidate_pool_retrieval": variant_intermediate.get("candidate_pool"),
+                "retrieval_before_reranking": variant_intermediate.get("before_reranking"),
+                "retrieval_before_context_budget": variant_intermediate.get("before_budget"),
+                "evidence_before_context_budget": variant_intermediate.get("before_budget_evidence"),
+                "retrieval_deltas": variant_intermediate.get("reranking_delta"),
             })
 
         evidence_diagnostics = valuta_evidenza(
