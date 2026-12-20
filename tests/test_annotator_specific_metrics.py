@@ -45,15 +45,15 @@ def test_dual_gold_metrics_are_separate_and_single_gold_stays_common():
     assert summary["sentence_ndcg"]["total"] == 1
     # The full gold metric family for a single-annotation task remains
     # available without an annotator suffix.
-    assert summary["retrieval_sentence_strict_recall"]["values"] == [0.5]
-    assert summary["retrieval_sentence_strict_recall"]["count"] == 1
+    assert summary["sentence_recall"]["values"] == [0.5]
+    assert summary["sentence_recall"]["count"] == 1
 
     assert summary["sentence_ndcg__annotator__GPT"]["values"] == [0.8]
-    assert summary["retrieval_sentence_strict_recall__annotator__GPT"]["values"] == [0.75]
+    assert summary["sentence_recall__annotator__GPT"]["values"] == [0.75]
     assert summary["sentence_ndcg__annotator__GPT"]["count"] == 1
     assert summary["sentence_ndcg__annotator__Claude"]["values"] == [0.4]
     assert summary["sentence_ndcg__annotator__Claude"]["count"] == 1
-    assert summary["retrieval_sentence_strict_recall__annotator__Claude"]["values"] == [0.5]
+    assert summary["sentence_recall__annotator__Claude"]["values"] == [0.5]
 
     primary = _annotator_primary_metrics("retrieval", summary)
     assert primary["GPT"]["value"] == 0.8
