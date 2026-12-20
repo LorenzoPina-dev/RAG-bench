@@ -230,7 +230,14 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
                         "chunk_size": 128,
                         "chunk_overlap": 26,
                     },
-                }
+                },
+                {
+                    "strategy": "recursive",
+                    "configuration": {
+                        "chunk_size": 64,
+                        "chunk_overlap": 13,
+                    },
+                },
             ]
         },
         "disable_ragas": True,
@@ -257,7 +264,10 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
     assert grid == {
         "chunking": {
             "recursive": {
-                "variants": [{"chunk_size": 128, "chunk_overlap": 26}]
+                "variants": [
+                    {"chunk_size": 128, "chunk_overlap": 26},
+                    {"chunk_size": 64, "chunk_overlap": 13},
+                ]
             }
         }
     }
@@ -481,3 +491,57 @@ def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(client, monke
     assert variant["missing_gold_keys"] == ["0z"]
     assert variant["documents"][0]["sentences"][0]["is_gold"] is False
     assert variant["documents"][0]["sentences"][1]["is_gold"] is True
+
+
+
+def test_studio_returns_one_default_configuration_per_technique(client: TestClient) -> None:
+    response = client.get("/api/studio")
+    assert response.status_code == 200
+    payload = response.json()
+
+    for phase in ("chunking", "query_processing", "retrieval", "reranking", "prompting"):
+        rows = payload["rows_by_phase"][phase]
+        strategies = [row["strategy"] for row in rows]
+        assert len(strategies) == len(set(strategies)), phase
+        assert rows, phase
+
+    chunking = payload["rows_by_phase"]["chunking"]
+    for row in chunking:
+        configuration = row["configuration"]
+        if "chunk_size" in configuration:
+            assert configuration["chunk_size"] == 64, row
+        if "max_chunk_size" in configuration:
+            assert configuration["max_chunk_size"] == 64, row
+    recursive = next(
+        row for row in chunking if row["strategy"] == "recursive"
+    )
+    assert recursive["configuration"]["chunk_size"] == 64
+    assert recursive["configuration"]["chunk_overlap"] == 13
+
+    retrieval = payload["rows_by_phase"]["retrieval"]
+    for row in retrieval:
+        assert row["configuration"]["top_k"] == 5, row
+        assert row["configuration"]["candidate_k"] == 20, row
+
+    reranking = payload["rows_by_phase"]["reranking"]
+    for row in reranking:
+        assert row["configuration"]["final_k"] == 5, row
+        if row["strategy"] != "none":
+            assert row["configuration"]["candidate_k"] == 20, row
+
+
+def test_studio_page_exposes_add_and_delete_configuration_controls() -> None:
+    from frontend.server import FRONTEND_DIR
+
+    studio = (FRONTEND_DIR / "js" / "pages" / "studio.js").read_text(encoding="utf-8")
+    dom = (FRONTEND_DIR / "js" / "dom.js").read_text(encoding="utf-8")
+    css = (FRONTEND_DIR / "css" / "app.css").read_text(encoding="utf-8")
+
+    assert "strategyDefaultsByPhase" in studio
+    assert "data-add-configuration" in studio
+    assert "data-delete-configuration" in studio
+    assert "cloneConfiguration(template)" in studio
+    assert "dom.icon('trash')" in studio
+    assert "trash:" in dom
+    assert ".studio-technique-card" in css
+    assert ".studio-delete-config" in css

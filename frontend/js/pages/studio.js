@@ -13,22 +13,38 @@
     runMode: 'isolated',
     activePhase: 'chunking',
     configsByPhase: {},
+    strategyDefaultsByPhase: {},
     launching: false,
     launchMessage: '',
   };
 
+  function cloneRow(row) {
+    return {
+      configuration_id: row.configuration_id,
+      strategy: row.strategy || '',
+      configuration: JSON.parse(JSON.stringify(row.configuration || {})),
+      runnable: row.runnable !== false,
+      enabled: row.runnable !== false,
+    };
+  }
+
   function cloneRows(data) {
-    const out = {};
+    const configsByPhase = {};
+    const strategyDefaultsByPhase = {};
     for (const phase of data.phases || []) {
-      out[phase] = (data.rows_by_phase[phase] || []).map((row) => ({
-        configuration_id: row.configuration_id,
-        strategy: row.strategy || '',
-        configuration: JSON.parse(JSON.stringify(row.configuration || {})),
-        runnable: row.runnable !== false,
-        enabled: row.runnable !== false,
-      }));
+      const defaults = {};
+      for (const row of data.rows_by_phase[phase] || []) {
+        const strategy = row.strategy || '';
+        if (!strategy) continue;
+        if (!defaults[strategy] || (!defaults[strategy].runnable && row.runnable !== false)) {
+          defaults[strategy] = cloneRow(row);
+        }
+      }
+      strategyDefaultsByPhase[phase] = defaults;
+      // Exactly one initial configuration per technique.
+      configsByPhase[phase] = Object.values(defaults).map((row) => cloneRow(row));
     }
-    return out;
+    return { configsByPhase, strategyDefaultsByPhase };
   }
 
   function ensureInit(data) {
@@ -37,7 +53,9 @@
     state.loadedKey = key;
     state.subset = (data.settings && data.settings.subsets && data.settings.subsets[0]) || 'techqa';
     state.splitRole = 'comparison';
-    state.configsByPhase = cloneRows(data);
+    const initial = cloneRows(data);
+    state.configsByPhase = initial.configsByPhase;
+    state.strategyDefaultsByPhase = initial.strategyDefaultsByPhase;
     state.activePhase = EDITABLE_PHASES.find((p) => (state.configsByPhase[p] || []).length) || 'chunking';
   }
 
@@ -47,6 +65,20 @@
 
   function enabledCount(phase) {
     return (state.configsByPhase[phase] || []).filter((r) => r.enabled).length;
+  }
+
+  function phaseStrategies(phase) {
+    return Object.keys(state.strategyDefaultsByPhase[phase] || {});
+  }
+
+  function cloneConfiguration(row) {
+    return {
+      configuration_id: null,
+      strategy: row.strategy,
+      configuration: JSON.parse(JSON.stringify(row.configuration || {})),
+      runnable: row.runnable !== false,
+      enabled: true,
+    };
   }
 
   function totalIsolatedCount() {
@@ -81,7 +113,7 @@
     root.innerHTML = `
       ${dom.pageHeading({
         title: 'Studio & Parametri',
-        description: 'Personalizza i parametri ed esegui le configurazioni su Validation. Il Test richiede uno snapshot Validation congelato.',
+        description: 'Ogni tecnica parte da una configurazione: aggiungi varianti con +, modifica i parametri e rimuovi quelle che non ti servono. Il Test richiede uno snapshot Validation congelato.',
         actions: `<button type="button" class="btn btn-secondary" id="studio-reset">Ripristina default</button>`,
       })}
 
@@ -131,19 +163,40 @@
               }).join('')}
             </div>
 
-            <div class="config-editor-list">
-              ${rows.length ? rows.map((row, idx) => {
-                const entries = Object.entries(row.configuration || {});
-                return `<div class="config-edit-row${row.enabled ? ' is-checked' : ''}">
-                  <label class="config-toggle">
-                    <input type="checkbox" data-toggle-phase="${dom.attr(active)}" data-idx="${idx}" ${row.enabled ? 'checked' : ''}>
-                    <strong>${dom.esc(row.strategy)}</strong>
-                  </label>
-                  <div class="param-fields">
-                    ${entries.length ? entries.map(([k, v]) => paramInputHtml(active, idx, k, v)).join('') : '<span class="muted-cell">Nessun parametro</span>'}
+            <div class='config-editor-list'>
+              ${phaseStrategies(active).map((strategy) => {
+                const techniqueRows = rows
+                  .map((row, idx) => ({ row, idx }))
+                  .filter((item) => item.row.strategy === strategy);
+                return `<section class='studio-technique-card'>
+                  <div class='studio-technique-head'>
+                    <div class='studio-technique-title'>
+                      <strong>${dom.esc(strategy)}</strong>
+                      <small>${techniqueRows.length} configurazion${techniqueRows.length === 1 ? 'e' : 'i'}</small>
+                    </div>
+                    <button type='button' class='btn btn-secondary studio-add-config' data-add-configuration='${dom.attr(strategy)}'>
+                      ${dom.icon('plus', 'btn-icon')} Aggiungi configurazione
+                    </button>
                   </div>
-                </div>`;
-              }).join('') : dom.emptyState('Nessuna configurazione', 'Nessun metodo configurato per questa fase.')}
+                  <div class='studio-technique-configs'>
+                    ${techniqueRows.length ? techniqueRows.map(({ row, idx }, configIndex) => {
+                      const entries = Object.entries(row.configuration || {});
+                      return `<div class="config-edit-row${row.enabled ? ' is-checked' : ''}">
+                        <label class='config-toggle'>
+                          <input type='checkbox' data-toggle-phase='${dom.attr(active)}' data-idx='${idx}' ${row.enabled ? 'checked' : ''}>
+                          <strong>Configurazione ${configIndex + 1}</strong>
+                        </label>
+                        <div class='param-fields'>
+                          ${entries.length ? entries.map(([k, v]) => paramInputHtml(active, idx, k, v)).join('') : '<span class="muted-cell">Nessun parametro</span>'}
+                        </div>
+                        <button type='button' class='studio-delete-config' data-delete-configuration='${idx}' aria-label='Elimina configurazione ${configIndex + 1}' title='Elimina configurazione'>
+                          ${dom.icon('trash')}
+                        </button>
+                      </div>`;
+                    }).join('') : '<div class="studio-no-config">Nessuna configurazione. Usa “Aggiungi configurazione” per crearne una.</div>'}
+                  </div>
+                </section>`;
+              }).join('') || dom.emptyState('Nessuna tecnica disponibile', 'Nessun metodo configurato per questa fase.')}
             </div>
           </section>
         </div>
@@ -166,7 +219,9 @@
       </div>`;
 
     root.querySelector('#studio-reset').addEventListener('click', () => {
-      state.configsByPhase = cloneRows(data);
+      const initial = cloneRows(data);
+      state.configsByPhase = initial.configsByPhase;
+      state.strategyDefaultsByPhase = initial.strategyDefaultsByPhase;
       state.launchMessage = 'Parametri ripristinati ai valori di default.';
       render(root, data);
     });
@@ -190,6 +245,29 @@
     root.querySelectorAll('[data-phase-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.activePhase = btn.dataset.phaseTab;
+        render(root, data);
+      });
+    });
+    root.querySelectorAll('[data-add-configuration]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const phase = state.activePhase;
+        const strategy = btn.dataset.addConfiguration;
+        const current = state.configsByPhase[phase] || [];
+        const existing = current.filter((row) => row.strategy === strategy);
+        const template = existing.length
+          ? existing[existing.length - 1]
+          : (state.strategyDefaultsByPhase[phase] || {})[strategy];
+        if (!template) return;
+        current.push(cloneConfiguration(template));
+        state.configsByPhase[phase] = current;
+        render(root, data);
+      });
+    });
+    root.querySelectorAll('[data-delete-configuration]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const phase = state.activePhase;
+        const rows = state.configsByPhase[phase] || [];
+        rows.splice(Number(btn.dataset.deleteConfiguration), 1);
         render(root, data);
       });
     });
