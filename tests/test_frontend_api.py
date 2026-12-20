@@ -545,3 +545,173 @@ def test_studio_page_exposes_add_and_delete_configuration_controls() -> None:
     assert "trash:" in dom
     assert ".studio-technique-card" in css
     assert ".studio-delete-config" in css
+
+
+def test_static_shell_exposes_end_to_end_flow_page():
+    from frontend.server import FRONTEND_DIR
+
+    index = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+    app_js = (FRONTEND_DIR / "js" / "app.js").read_text(encoding="utf-8")
+    api_js = (FRONTEND_DIR / "js" / "api.js").read_text(encoding="utf-8")
+    page_js = (FRONTEND_DIR / "js" / "pages" / "flow.js").read_text(encoding="utf-8")
+    assert "js/pages/flow.js" in index
+    assert "Flusso end-to-end" in app_js
+    assert "'flow'" in app_js
+    assert "getFlow:" in api_js
+    assert "Distanza coseno" in page_js
+    assert "rankings_before" not in page_js  # the page renders normalized API payloads
+
+
+def test_flow_sequence_catalog_uses_only_real_lineage_ancestors():
+    from frontend.server import _flow_sequence_catalog
+
+    nodes = [
+        {"node_id": "chunk", "phase": "chunking", "strategy": "fixed",
+         "metrics_artifact_id": "m-chunk", "parent_node_ids": []},
+        {"node_id": "query", "phase": "query_processing", "strategy": "rewriting",
+         "metrics_artifact_id": "m-query", "parent_node_ids": []},
+        {"node_id": "retrieval", "phase": "retrieval", "strategy": "dense",
+         "metrics_artifact_id": "m-retrieval", "parent_node_ids": ["chunk", "query"]},
+        {"node_id": "rerank", "phase": "reranking", "strategy": "cross_encoder",
+         "metrics_artifact_id": "m-rerank", "parent_node_ids": ["retrieval"]},
+        {"node_id": "prompt", "phase": "prompting", "strategy": "zero_shot",
+         "metrics_artifact_id": "m-prompt", "parent_node_ids": ["rerank"]},
+        # An unrelated branch must never be merged into the prompt sequence.
+        {"node_id": "other-query", "phase": "query_processing", "strategy": "hyde",
+         "metrics_artifact_id": "m-other-query", "parent_node_ids": []},
+    ]
+
+    sequences = _flow_sequence_catalog(nodes)
+    assert len(sequences) == 1
+    sequence = sequences[0]
+    assert sequence["id"] == "prompt"
+    assert sequence["complete"] is True
+    assert sequence["label"] == "fixed → rewrite → dense → cross-encoder → zero-shot"
+    assert sequence["node_ids"] == {
+        "chunking": "chunk",
+        "query_processing": "query",
+        "retrieval": "retrieval",
+        "reranking": "rerank",
+        "prompting": "prompt",
+    }
+
+
+def test_flow_api_returns_real_chunks_and_exact_generator_gold_offsets(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from ragbench.experiments.lineage import record_configuration_node
+    from ragbench.storage.manager import ExperimentStore
+    from ragbench.experiments import phase_engines
+
+    experiment_id = "experiment-flow-inspector"
+    root = tmp_path / "experiments"
+    store = ExperimentStore(
+        root,
+        experiment_id,
+        metadata={
+            "subset": "techqa",
+            "split": "validation",
+            "seed": 7,
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+        },
+    )
+    source_text = "Alpha TARGET omega"
+    chunk_artifact_id = store.write_parquet(
+        "chunking",
+        "chunks_cfg-fixed",
+        [{
+            "configuration_id": "cfg-fixed",
+            "chunk_id": "chunk-1",
+            "task_id": "task-1",
+            "question_id": 0,
+            "doc_idx": 0,
+            "text": source_text,
+            "start_offset": 0,
+            "end_offset": len(source_text),
+            "token_count": 3,
+            "isGold": True,
+            "isGoldByVariant": {"GPT|task-1": True},
+            "metadata": {
+                "doc_idx": 0,
+                "start_offset": 0,
+                "end_offset": len(source_text),
+                "isGoldByVariant": {"GPT|task-1": True},
+            },
+        }],
+        configuration_id="cfg-fixed",
+        input_artifact_ids=["dataset-input"],
+    )
+    metrics_artifact_id = store.write_parquet(
+        "chunking",
+        "metrics_cfg-fixed",
+        [{
+            "configuration_id": "cfg-fixed",
+            "example_id": "task-1",
+            "metrics": {"chunking": {"gold": {"gold_span_coverage": 1.0}}},
+        }],
+        configuration_id="cfg-fixed",
+        input_artifact_ids=["dataset-input"],
+    )
+    node = record_configuration_node(
+        store,
+        phase="chunking",
+        configuration_id="cfg-fixed",
+        configuration={"chunk_size": 64},
+        strategy="fixed",
+        input_artifact_ids=["dataset-input"],
+        output_artifact_ids=[chunk_artifact_id],
+        metrics_artifact_id=metrics_artifact_id,
+        status="completed",
+    )
+
+    sample = SimpleNamespace(
+        sample_id="source-row",
+        task_id="task-1",
+        question="Which word is highlighted?",
+        documents=[source_text],
+        original_data={
+            "_ragbench_task": {
+                "response_variants": [{
+                    "source_record_id": "source-row",
+                    "generation_model_name": "gpt-4.1",
+                    "response": "TARGET",
+                }]
+            }
+        },
+        gold_variants=[{
+            "sample_id": "source-row",
+            "generation_model_name": "GPT",
+            "annotating_model_name": "claude-3",
+            "source_record_ids": ["source-row"],
+            "documents_sentences": [[["s1", "TARGET"]]],
+            "all_relevant_sentence_keys": ["s1"],
+        }],
+        metadata={},
+    )
+    monkeypatch.setattr(
+        frontend_server,
+        "_cached_dataset_samples",
+        lambda *_args: (sample,),
+    )
+    monkeypatch.setattr(
+        phase_engines,
+        "_gold_source_spans",
+        lambda _sample: {"GPT|source-row": {0: [(6, 12)]}},
+    )
+
+    with TestClient(create_app(str(root), str(CONFIG_DIR))) as flow_client:
+        response = flow_client.get("/api/flow", params={"experiment": experiment_id})
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["selected_sequence_id"] == node["node_id"]
+    assert payload["selected_task_id"] == "task-1"
+    assert payload["question"] == "Which word is highlighted?"
+    chunk = payload["phases"]["chunking"]["chunks"][0]
+    assert chunk["chunk_id"] == "chunk-1"
+    assert chunk["gold_models"] == ["GPT"]
+    assert chunk["gold_segments"] == [{"start": 6, "end": 12, "gold_models": ["GPT"]}]
+    assert payload["phases"]["query_processing"]["is_passthrough"] is True
+    assert payload["phases"]["embedding"]["status"] == "not_in_sequence"
+    assert payload["phases"]["generation"]["available"] is False
