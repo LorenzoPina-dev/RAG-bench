@@ -642,17 +642,65 @@ def create_app(
         }
         rows_payload = {}
         for phase, rows in rows_by_phase.items():
-            rows_payload[phase] = [
-                {
-                    "configuration_id": row["configuration_id"],
-                    "strategy": row.get("strategy", ""),
-                    "configuration": row.get("configuration") or {},
-                    "runnable": bool(row.get("runnable", True)),
-                    "reason": row.get("reason"),
-                    "label": _configuration_label(row),
-                }
-                for row in rows
-            ]
+            # The Studio starts with exactly one editable configuration per
+            # technique. The full YAML grid remains untouched for CLI studies.
+            defaults_by_strategy: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                strategy = str(row.get("strategy") or "")
+                if not strategy:
+                    continue
+                previous = defaults_by_strategy.get(strategy)
+                if previous is None or (
+                    not previous.get("runnable") and row.get("runnable")
+                ):
+                    values = dict(row.get("configuration") or {})
+                    technique_grid = dict((config.grids.get(phase) or {}).get(strategy) or {})
+
+                    if phase == "chunking":
+                        # Token-based chunkers start from 64 tokens; preserve the
+                        # configured overlap ratio when translating to token overlap.
+                        if "chunk_size" in values:
+                            old_size = int(values.get("chunk_size") or 64)
+                            ratio = technique_grid.get("overlap_ratio")
+                            if ratio is None:
+                                variants = technique_grid.get("variants") or []
+                                if variants and isinstance(variants[0], Mapping):
+                                    ratio = variants[0].get("overlap_ratio")
+                            if ratio is None and old_size > 0 and "chunk_overlap" in values:
+                                ratio = float(values["chunk_overlap"]) / old_size
+                            values["chunk_size"] = 64
+                            if "chunk_overlap" in values and ratio is not None:
+                                values["chunk_overlap"] = int(round(64 * float(ratio)))
+                        if "max_chunk_size" in values:
+                            values["max_chunk_size"] = 64
+                        if "chunk_sizes" in values:
+                            values["chunk_sizes"] = [64 for _ in values["chunk_sizes"]]
+
+                    elif phase == "retrieval":
+                        if "top_k" in values:
+                            values["top_k"] = 5
+                        if "candidate_k" in values:
+                            values["candidate_k"] = 20
+
+                    elif phase == "reranking":
+                        if "final_k" in values:
+                            values["final_k"] = 5
+                        if strategy != "none":
+                            values["candidate_k"] = 20
+
+                    default_row = {
+                        "configuration_id": row["configuration_id"],
+                        "strategy": strategy,
+                        "configuration": values,
+                        "runnable": bool(row.get("runnable", True)),
+                        "reason": row.get("reason"),
+                    }
+                    default_row["label"] = _configuration_label({
+                        **row, "configuration": values
+                    })
+                    defaults_by_strategy[strategy] = default_row
+
+            rows_payload[phase] = list(defaults_by_strategy.values())
         baselines = ds.chunking_panel_baselines(config)
         return _jsonable({
             "settings": asdict(settings) if is_dataclass(settings) else dict(vars(settings)),
