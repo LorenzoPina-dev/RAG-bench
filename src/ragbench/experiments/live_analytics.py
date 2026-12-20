@@ -936,7 +936,9 @@ def _config_label(node: Mapping[str, Any]) -> str:
 
 def _technique_token(value: Any) -> str:
     token = re.sub(r"[^a-z0-9]+", "-", str(value or "unknown").strip().lower())
-    return token.strip("-") or "unknown"
+    token = token.strip("-") or "unknown"
+    # The dashboard uses concise action labels rather than config-internal names.
+    return {"rewriting": "rewrite"}.get(token, token)
 
 
 def _phase_chart_label(
