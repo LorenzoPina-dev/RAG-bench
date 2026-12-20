@@ -109,7 +109,7 @@ def test_chunking_and_embedding_gold_diagnostics_remain_per_annotator():
         },
     }]
     chunking = _phase_metric_summary("chunking", chunking_records)
-    assert "gold_span_integrity_single_chunk" not in chunking
+    assert chunking["gold_span_integrity_single_chunk"]["count"] == 0
     assert chunking["gold_span_integrity_single_chunk__annotator__GPT"]["mean"] == 0.8
     assert chunking["gold_span_integrity_single_chunk__annotator__Claude"]["mean"] == 0.6
 
