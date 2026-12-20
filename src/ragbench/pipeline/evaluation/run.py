@@ -20,7 +20,11 @@ from ragbench.evaluation.metrics import (
 from ragbench.pipeline.evaluation.levels import (
     valuta_evidenza,
     valuta_chunking,
+    valuta_chunking_comune,
+    valuta_chunking_gold,
     valuta_embedding,
+    valuta_embedding_comune,
+    valuta_embedding_gold,
     valuta_generazione,
     valuta_query_processing,
     valuta_reranking,
@@ -272,6 +276,7 @@ def valuta_su_dataset(
                 if int((node.metadata or {}).get("question_id", -1)) == idx
             ]
         )
+        common_embedding_state = valuta_embedding_comune(task_nodes)
 
         # The retrieval run is shared: each annotator evaluates the exact same
         # ranked chunks against an independent gold set. Never union qrels.
@@ -290,6 +295,7 @@ def valuta_su_dataset(
         annotator_details = []
         alignment = None
         alignment_nodes = task_nodes
+        common_chunking_state = None
         for variant_index, variant in enumerate(gold_variants):
             annotator = str(
                 variant.get("annotating_model_name")
@@ -304,17 +310,31 @@ def valuta_su_dataset(
                 # that need a representative structure; it is not a pooled
                 # or canonical metric pass.
                 alignment = variant_alignment
+            if common_chunking_state is None:
+                common_chunking_state = valuta_chunking_comune(
+                    sample.documents,
+                    task_nodes,
+                    cfg,
+                    alignment=variant_alignment,
+                    task_id=str(getattr(sample, "task_id", "") or ""),
+                )
             variant_retrieval = valuta_retrieval(
                 retrieved_ids, variant_alignment, k, cfg.retrieval_mode
             )
-            variant_chunking = valuta_chunking(
-                sample.documents,
-                task_nodes,
-                cfg,
-                alignment=variant_alignment,
-                task_id=str(getattr(sample, "task_id", "") or ""),
+            variant_chunking_gold = valuta_chunking_gold(
+                sample.documents, task_nodes, variant_alignment, common_chunking_state
             )
-            variant_embedding = valuta_embedding(task_nodes, variant_alignment)
+            variant_chunking = {
+                **common_chunking_state["metrics"],
+                "gold": variant_chunking_gold,
+            }
+            variant_embedding_gold = valuta_embedding_gold(
+                task_nodes, variant_alignment, common_embedding_state
+            )
+            variant_embedding = {
+                **common_embedding_state["metrics"],
+                **variant_embedding_gold,
+            }
             variant_evidence = valuta_evidenza(
                 variant_alignment,
                 esito.retrieved,
@@ -398,27 +418,9 @@ def valuta_su_dataset(
             # Non-gold chunk/vector diagnostics are common across annotators;
             # keep one copy in the shared section and retain gold metrics only
             # in each annotator's independent payload.
-            chunking_diagnostics = dict(annotator_details[0]["chunking"])
+            chunking_diagnostics = dict(common_chunking_state["metrics"])
             chunking_diagnostics["gold"] = {"evaluable": False, "reason": reason}
-            embedding_diagnostics = dict(annotator_details[0]["embedding"])
-            for gold_key in (
-                "positive_non_gold_similarity_gap", "mean_positive_similarity",
-                "mean_non_gold_pair_similarity", "n_positive_pairs",
-                "n_non_gold_pairs", "n_negative_pairs",
-                "positive_negative_margin", "mean_negative_similarity",
-                "positive_non_gold_similarity_gap_reason",
-                "positive_negative_margin_reason",
-                "n_vectors_without_chunk_alignment",
-                "n_total_candidate_pairs",
-                "n_sampled_candidate_pairs",
-                "n_valid_cosine_pairs",
-                "pair_sampling_fraction",
-                "pair_sampling_seed",
-                "pair_sampling_strategy",
-                "similarity_scope",
-                "similarity_interpretation",
-            ):
-                embedding_diagnostics.pop(gold_key, None)
+            embedding_diagnostics = dict(common_embedding_state["metrics"])
 
         valutazioni.append(valutazione)
         evidence_diagnostics_all.append(evidence_diagnostics)
