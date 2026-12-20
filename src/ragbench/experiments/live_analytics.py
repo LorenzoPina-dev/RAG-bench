@@ -32,6 +32,24 @@ _CHUNK_GOLD_METRICS = (
 # taken from the persisted metric contract; metrics with different units are
 # intentionally selected one at a time in the UI.
 _PHASE_DIAGNOSTIC_SPECS = {
+    "chunking": (
+        ("mean_chunk_length", "Mean chunk length", None,
+         (("chunking", "dimensional", "average_chunk_length"),)),
+        ("token_duplication_rate", "Source-token duplication rate", "min",
+         (("chunking", "overlap_redundancy", "token_duplication_rate"),)),
+        ("gold_span_coverage", "Gold span coverage", "max",
+         (("chunking", "gold", "gold_span_coverage"),)),
+        ("gold_span_integrity", "Gold span integrity", "max",
+         (("chunking", "gold", "gold_span_integrity"),)),
+        ("gold_span_integrity_single_chunk", "Gold Span Integrity · single chunk", "max",
+         (("chunking", "gold", "gold_span_integrity_single_chunk"),)),
+        ("gold_sentence_fragmentation_rate", "Gold sentence fragmentation rate", "min",
+         (("chunking", "gold", "gold_sentence_fragmentation_rate"),)),
+        ("gold_boundary_break_rate", "Gold boundary break rate", "min",
+         (("chunking", "gold", "gold_boundary_break_rate"),)),
+        ("gold_duplicate_rate", "Gold duplicate rate", "min",
+         (("chunking", "gold", "gold_duplicate_rate"),)),
+    ),
     "embedding": (
         ("invalid_vector_rate", "Invalid vector rate", "min",
          (("embedding_metrics", "invalid_vector_rate"), ("embedding", "invalid_vector_rate"))),
@@ -94,11 +112,11 @@ _PHASE_DIAGNOSTIC_SPECS = {
         ("chunk_recall", "Chunk Recall@K (strict)", "max",
          (("retrieval", "chunk_strict", "metrics", "recall"), ("retrieval", "chunk_strict", "recall"))),
         ("evidence_coverage", "Gold evidence coverage@K", "max",
-         (("evidence_diagnostics", "evidence_coverage_at_k"),)),
+         (("evidence", "evidence_coverage_at_k"),)),
         ("evidence_complete_recall", "Gold evidence complete recall@K", "max",
-         (("evidence_diagnostics", "evidence_complete_recall_at_k"),)),
+         (("evidence", "evidence_complete_recall_at_k"),)),
         ("duplicate_evidence_rate", "Duplicate evidence rate@K", "min",
-         (("evidence_diagnostics", "duplicate_evidence_rate_at_k"), ("evidence_diagnostics", "duplicate_evidence_rate"))),
+         (("evidence", "duplicate_evidence_rate"),)),
     ),
     "reranking": (
         ("sentence_ndcg", "Sentence nDCG@K (strict)", "max",
@@ -114,9 +132,9 @@ _PHASE_DIAGNOSTIC_SPECS = {
         ("sentence_hit_rate", "Sentence Hit Rate@K (strict)", "max",
          (("retrieval", "sentence_strict", "metrics", "hit_rate"), ("retrieval", "sentence_strict", "hit_rate"))),
         ("evidence_coverage", "Gold evidence coverage@K", "max",
-         (("evidence_diagnostics", "evidence_coverage_at_k"),)),
+         (("evidence", "evidence_coverage_at_k"),)),
         ("duplicate_evidence_rate", "Duplicate evidence rate@K", "min",
-         (("evidence_diagnostics", "duplicate_evidence_rate_at_k"), ("evidence_diagnostics", "duplicate_evidence_rate"))),
+         (("evidence", "duplicate_evidence_rate"),)),
     ),
     "prompting": (
         ("token_f1", "Answer token F1", "max",
@@ -135,43 +153,216 @@ _PHASE_DIAGNOSTIC_SPECS = {
 }
 
 
+def _variant_payloads(phase: str, metrics: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return only the metric payloads evaluated against each independent gold."""
+    if phase == "chunking":
+        return metrics.get("by_annotator") or {}
+    if phase == "embedding":
+        embedding = metrics.get("embedding") or metrics.get("embedding_metrics") or {}
+        return embedding.get("by_annotator") or {}
+    return metrics.get("by_annotator") or {}
+
+
+def _annotator_metric_specs(phase: str):
+    """Metric paths relative to one annotator's payload, never a union gold."""
+    if phase == "chunking":
+        return tuple(
+            (key, key.replace("gold_", "Gold ").replace("_", " ").title(), "max",
+             (("gold", key),))
+            for key in _CHUNK_GOLD_METRICS
+        )
+    if phase == "embedding":
+        return (
+            ("positive_non_gold_similarity_gap", "Gold-positive vs unlabeled-pair cosine gap", "max",
+             (("positive_non_gold_similarity_gap",),)),
+            ("mean_positive_similarity", "Mean gold-positive cosine similarity", "max",
+             (("mean_positive_similarity",),)),
+            ("mean_non_gold_pair_similarity", "Mean unlabeled-pair cosine similarity", "min",
+             (("mean_non_gold_pair_similarity",),)),
+            ("query_gold_similarity", "Query-to-gold chunk cosine similarity", "max",
+             (("query_gold_similarity", "mean_gold_chunk_cosine_similarity"),)),
+            ("query_gold_similarity_max", "Maximum query-to-gold chunk cosine similarity", "max",
+             (("query_gold_similarity", "max_gold_chunk_cosine_similarity"),)),
+        )
+    if phase not in {"retrieval", "reranking"}:
+        return ()
+
+    specs = []
+    levels = (
+        ("sentence_strict", "Sentence strict"),
+        ("sentence_inclusive", "Sentence inclusive"),
+        ("chunk_strict", "Chunk strict"),
+        ("chunk_inclusive", "Chunk inclusive"),
+        ("sentence", "Sentence"),
+        ("chunk", "Chunk"),
+    )
+    metric_names = (
+        ("precision", "Precision@K"),
+        ("recall", "Recall@K"),
+        ("f1", "F1@K"),
+        ("mrr", "MRR@K"),
+        ("ndcg", "nDCG@K"),
+        ("map", "MAP@K"),
+        ("hit_rate", "Hit rate@K"),
+    )
+    sources = (
+        ("retrieval", "After reranking" if phase == "reranking" else "Retrieved"),
+        ("candidate_pool", "Candidate pool"),
+        ("retrieval_before_reranking", "Before reranking"),
+        ("retrieval_before_context_budget", "Before context budget"),
+    )
+    for source, source_label in sources:
+        if source != "retrieval" and phase == "retrieval":
+            continue
+        for level, level_label in levels:
+            for metric, metric_label in metric_names:
+                key = f"{source}_{level}_{metric}"
+                label = f"{source_label} · {level_label} · {metric_label}"
+                specs.append((key, label, "max", (
+                    (source, level, "metrics", metric),
+                    (source, level, metric),
+                )))
+    evidence_fields = (
+        ("evidence_coverage_at_k", "Evidence coverage@K"),
+        ("evidence_complete_recall_at_k", "Evidence complete recall@K"),
+        ("gold_sentence_recovery_rate_at_k", "Gold sentence recovery@K"),
+        ("evidence_mrr", "Evidence MRR"),
+        ("first_relevant_evidence_rank", "First relevant evidence rank"),
+        ("first_complete_evidence_rank", "First complete evidence rank"),
+        ("evidence_fragmentation_mean_chunks", "Mean chunks per recovered evidence"),
+        ("evidence_fragmentation_mean_chunks_to_complete", "Mean chunks to complete evidence"),
+        ("duplicate_evidence_rate", "Duplicate evidence rate@K"),
+        ("gold_token_precision_at_k", "Gold-token precision@K"),
+        ("gold_token_recall_at_k", "Gold-token recall@K"),
+    )
+    for key, label in evidence_fields:
+        specs.append((f"evidence_{key}", label, "max", (("evidence", key),)))
+    for policy in ("strict", "inclusive"):
+        for key, label in (
+            ("evidence_coverage_at_k", "Evidence coverage"),
+            ("evidence_complete_recall_at_k", "Evidence complete recall"),
+            ("gold_sentence_recovery_rate_at_k", "Gold sentence recovery"),
+            ("evidence_mrr", "Evidence MRR"),
+            ("duplicate_evidence_rate", "Duplicate evidence rate"),
+            ("gold_token_gain_ndcg", "Gold-token gain nDCG"),
+        ):
+            specs.append((
+                f"evidence_{policy}_{key}",
+                f"Evidence {label} · {policy}",
+                "max",
+                (("evidence", f"gold_evidence_{policy}", key),),
+            ))
+    if phase == "reranking":
+        for level, level_label in levels:
+            for metric, metric_label in metric_names:
+                specs.append((
+                    f"reranking_delta_{level}_{metric}",
+                    f"Reranking delta · {level_label} · {metric_label}",
+                    "max",
+                    (("retrieval_deltas", level, metric),),
+                ))
+    return tuple(specs)
+
+
+def _metric_summary(
+    observations: Sequence[tuple[str, float]],
+    *,
+    total: int,
+    label: str,
+    direction: str | None,
+    annotator: str | None = None,
+) -> dict[str, Any]:
+    values = [value for _, value in observations]
+    return {
+        "label": label + (f" · {annotator}" if annotator else ""),
+        "direction": direction,
+        "annotator": annotator,
+        "mean": _mean(values),
+        "median": median(values) if values else None,
+        "std": pstdev(values) if len(values) > 1 else (0.0 if values else None),
+        "min": min(values) if values else None,
+        "max": max(values) if values else None,
+        "count": len(values),
+        "total": total,
+        "values": values[:2000],
+        "task_ids": [task_id for task_id, _ in observations[:2000]],
+    }
+
+
 def _phase_metric_summary(
     phase: str,
     records: Sequence[Mapping[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """Summarize selected metrics and preserve task-level observations.
-
-    The raw values are retained (bounded to 2,000 observations per metric) so
-    the UI can plot distributions rather than relying only on macro averages.
-    """
+    """Summarize common and annotator-specific gold metrics without pooling qrels."""
     summary: dict[str, dict[str, Any]] = {}
-    for key, label, direction, paths in _PHASE_DIAGNOSTIC_SPECS.get(phase, ()):
-        observations: list[tuple[str, float]] = []
-        for record in records:
-            metrics = record.get("metrics") or {}
-            value = _first_metric(metrics, paths)
-            if value is None:
+    common_specs = _PHASE_DIAGNOSTIC_SPECS.get(phase, ())
+    gold_specs = _annotator_metric_specs(phase)
+    annotator_observations: dict[str, dict[str, list[tuple[str, float]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    annotator_totals: dict[str, int] = defaultdict(int)
+    common_by_key: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    common_totals: dict[str, int] = defaultdict(int)
+
+    for record in records:
+        metrics = record.get("metrics") or {}
+        task_id = str(record.get("example_id") or record.get("task_id") or "")
+        variants = _variant_payloads(phase, metrics)
+        is_multi = len(variants) > 1
+        for key, label, direction, paths in common_specs:
+            # Gold-dependent primary paths are omitted for double-labelled
+            # tasks; those tasks are represented only by their annotator series.
+            is_gold_spec = (
+                (phase == "chunking" and key.startswith("gold_"))
+                or (phase in {"retrieval", "reranking"} and key in {
+                    "sentence_ndcg", "sentence_recall", "sentence_precision",
+                    "sentence_f1", "sentence_mrr", "sentence_map",
+                    "sentence_hit_rate", "chunk_ndcg", "chunk_recall",
+                    "evidence_coverage", "evidence_complete_recall",
+                    "duplicate_evidence_rate",
+                })
+            )
+            if is_multi and is_gold_spec:
                 continue
-            task_id = str(record.get("example_id") or record.get("task_id") or "")
-            observations.append((task_id, value))
-        numbers = [value for _, value in observations]
-        summary[key] = {
-            "label": label,
-            "direction": direction,
-            "mean": _mean(numbers),
-            "median": median(numbers) if numbers else None,
-            "std": pstdev(numbers) if len(numbers) > 1 else (0.0 if numbers else None),
-            "min": min(numbers) if numbers else None,
-            "max": max(numbers) if numbers else None,
-            "count": len(numbers),
-            "total": len(records),
-            "values": [value for _, value in observations[:2000]],
-            "task_ids": [task_id for task_id, _ in observations[:2000]],
-        }
+            common_totals[key] += 1
+            value = _first_metric(metrics, paths)
+            if value is not None:
+                common_by_key[key].append((task_id, value))
+
+        if not is_multi:
+            continue
+        for annotator, payload in variants.items():
+            name = str(annotator or "unknown")
+            annotator_totals[name] += 1
+            for key, _label, _direction, paths in gold_specs:
+                value = _first_metric(payload, paths)
+                if value is not None:
+                    annotator_observations[name][key].append((task_id, value))
+
+    for key, label, direction, _paths in common_specs:
+        summary[key] = _metric_summary(
+            common_by_key[key],
+            total=common_totals[key],
+            label=label,
+            direction=direction,
+        )
+    for key, label, direction, _paths in gold_specs:
+        for annotator, by_metric in sorted(annotator_observations.items()):
+            # A metric may be absent for one annotator in a task even when
+            # that annotator's gold exists; the denominator remains the number
+            # of tasks for which that annotator had a variant.
+            observations = by_metric.get(key, [])
+            if not observations:
+                continue
+            safe_annotator = re.sub(r"[^a-zA-Z0-9_-]+", "_", annotator).strip("_") or "unknown"
+            summary[f"{key}__annotator__{safe_annotator}"] = _metric_summary(
+                observations,
+                total=annotator_totals[annotator],
+                label=label,
+                direction=direction,
+                annotator=annotator,
+            )
     return summary
-
-
-
 
 
 def _query_processing_diagnostics(
