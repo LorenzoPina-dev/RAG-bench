@@ -483,7 +483,10 @@ def _phase_metric_summary(
                 if value is not None:
                     annotator_observations[name][key].append((task_id, value))
 
-    for key, label, direction, _paths in common_specs:
+    common_summary_specs: dict[str, tuple[str, str | None]] = {}
+    for key, label, direction, _paths in (*common_specs, *gold_specs):
+        common_summary_specs.setdefault(key, (label, direction))
+    for key, (label, direction) in common_summary_specs.items():
         summary[key] = _metric_summary(
             common_by_key[key],
             total=common_totals[key],
