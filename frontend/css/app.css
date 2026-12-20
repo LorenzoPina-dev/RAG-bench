@@ -1261,6 +1261,7 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
 .flow-gold-gpt { background: #dce8ff; color: #153f9d; }
 .flow-gold-claude { background: #ffe6c7; color: #79430a; }
 .flow-gold-other { background: #eee3ff; color: #5825a0; }
+.flow-gold-multi { background: #e9ddff; color: #54259a; }
 .flow-gold-fallback { background: #fff0bd; color: #704d05; }
 .flow-inline-stats {
   align-items: center; display: flex; flex-wrap: wrap; gap: 7px 18px; margin: 0 0 8px;
