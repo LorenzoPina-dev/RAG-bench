@@ -64,6 +64,14 @@
   }
 
   function metricValue(row) {
+    const byAnnotator = Object.entries(row.primary_metric_by_annotator || {})
+      .filter(([, item]) => item && item.value != null)
+      .sort(([left], [right]) => left.localeCompare(right));
+    if (byAnnotator.length) {
+      return byAnnotator.map(([annotator, item]) =>
+        `${annotator}: ${dom.fmtNum(item.value, 4)} (n=${dom.fmtInt(item.count || 0)})`
+      ).join(' · ');
+    }
     return row.primary_metric == null ? '—' : dom.fmtNum(row.primary_metric, 4);
   }
 
@@ -179,7 +187,7 @@
     const freshness = analytics.generated_at ? dom.fmtTime(analytics.generated_at) : '—';
     const currentLabel = (PHASES.find(([phase]) => phase === selectedPhase) || [selectedPhase, selectedPhase])[1];
     const chunking = selectedPhase === 'chunking';
-    const metricSelection = chunking ? null : chooseMetric(rows, selectedPhase);
+    const metricSelection = chooseMetric(rows, selectedPhase);
     const metricControls = metricSelection && metricSelection.options.length
       ? `<label class="phase-results-metric-select"><span>Metrica</span><select id="phase-results-metric">${metricSelection.options.map(([key, label]) => `<option value="${dom.attr(key)}"${key === metricSelection.selected ? ' selected' : ''}>${dom.esc(label)}</option>`).join('')}</select></label>`
       : '';
