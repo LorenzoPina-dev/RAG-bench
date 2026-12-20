@@ -864,11 +864,19 @@ def run_chunking_phase(
                 computed.append(metric)
 
             base = dict(computed[0]) if computed else {}
-            gold_rows = [dict(item.get("gold") or {}) for item in computed]
-            aggregate_gold = _numeric_mean(gold_rows)
-            aggregate_gold["evaluable"] = any(bool(item.get("evaluable")) for item in gold_rows)
-            aggregate_gold["n_gold_variants"] = len(gold_rows)
-            base["gold"] = aggregate_gold
+            if len(computed) > 1:
+                # The shared chunking computation has one output, but there is
+                # no canonical gold when annotators disagree. Keep the
+                # gold-dependent results exclusively under by_annotator.
+                base["gold"] = {
+                    "evaluable": False,
+                    "reason": "multiple_gold_variants_require_annotator_specific_metrics",
+                    "n_gold_variants": len(computed),
+                }
+            elif computed:
+                base["gold"] = dict(computed[0].get("gold") or {})
+            else:
+                base["gold"] = {"evaluable": False, "reason": "no_gold_variants"}
             n_chunks = len(task_nodes)
             elapsed = time.perf_counter() - task_started
             metric_record = make_result_record(
@@ -1749,6 +1757,23 @@ def run_embedding_phase(
         diagnostic = dict(next(iter(by_annotator.values()))) if by_annotator else (
             calcola_metriche_embedding(vectors, n_input_texts=len(vectors))
         )
+        if len(by_annotator) > 1:
+            # Keep vector-health diagnostics common, but never let the first
+            # annotator leak into the canonical embedding metric block.
+            for gold_key in (
+                "positive_non_gold_similarity_gap",
+                "mean_positive_similarity",
+                "mean_non_gold_pair_similarity",
+                "n_positive_pairs",
+                "n_non_gold_pairs",
+                "n_negative_pairs",
+                "positive_negative_margin",
+                "mean_negative_similarity",
+                "positive_non_gold_similarity_gap_reason",
+                "positive_negative_margin_reason",
+                "query_gold_similarity",
+            ):
+                diagnostic.pop(gold_key, None)
         task_unique_texts = sorted(unique_texts_by_task.get(task, set()))
         token_rows = [
             token_diagnostics_by_text.get(text_value, {})
