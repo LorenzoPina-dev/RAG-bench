@@ -451,6 +451,119 @@ def _phase_primary(phase: str, metrics: Mapping[str, Any]) -> tuple[str, str, fl
     return label, direction, _first_metric(metrics, paths)
 
 
+def _configuration_metric_records(
+    root: Path,
+    store_path: Path,
+    stages: Mapping[str, Any],
+    node: Mapping[str, Any],
+    phase: str,
+    configuration_id: str,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    """Resolve per-task metrics with deterministic fallbacks and diagnostics."""
+    by_artifact = {
+        str(stage.get("artifact_id")): (str(name), stage)
+        for name, stage in stages.items()
+        if stage.get("artifact_id")
+    }
+    candidates: list[tuple[str, Mapping[str, Any]]] = []
+    pointer = str(node.get("metrics_artifact_id") or "")
+    if pointer and pointer in by_artifact:
+        candidates.append(by_artifact[pointer])
+
+    for artifact_id in node.get("output_artifact_ids") or []:
+        candidate = by_artifact.get(str(artifact_id))
+        if candidate and "metrics" in candidate[0].split("/", 1)[-1]:
+            candidates.append(candidate)
+
+    exact_name = f"{phase}/metrics_{configuration_id}"
+    exact_stage = stages.get(exact_name)
+    if isinstance(exact_stage, Mapping):
+        candidates.append((exact_name, exact_stage))
+
+    for name, stage in stages.items():
+        if (
+            str(name).startswith(f"{phase}/metrics_")
+            and isinstance(stage, Mapping)
+            and str(stage.get("configuration_id") or "") == configuration_id
+        ):
+            candidates.append((str(name), stage))
+
+    aggregate_name = f"{phase}/metrics"
+    aggregate_stage = stages.get(aggregate_name)
+    if isinstance(aggregate_stage, Mapping):
+        candidates.append((aggregate_name, aggregate_stage))
+
+    seen: set[tuple[str, str]] = set()
+    attempted: list[str] = []
+    errors: list[str] = []
+    for name, stage in candidates:
+        artifact_id = str(stage.get("artifact_id") or "")
+        identity = (name, artifact_id)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        attempted.append(name)
+        try:
+            records = _read_stage_records(root, store_path, stage)
+        except (OSError, ValueError, TypeError) as exc:
+            errors.append(f"{name}: {type(exc).__name__}: {exc}")
+            continue
+        if not records:
+            continue
+
+        tagged = [
+            record for record in records
+            if record.get("configuration_id") is not None
+        ]
+        if tagged:
+            selected = [
+                record for record in tagged
+                if str(record.get("configuration_id")) == configuration_id
+            ]
+        elif (
+            str(stage.get("configuration_id") or "") in {"", configuration_id}
+            or name == exact_name
+        ):
+            selected = records
+        else:
+            selected = []
+
+        if selected:
+            recovered = bool(pointer) and artifact_id != pointer
+            diagnostic = None
+            if recovered:
+                diagnostic = (
+                    f"Metriche recuperate da '{name}': il collegamento metrics_artifact_id "
+                    "del nodo era assente o non disponibile."
+                )
+            elif not pointer:
+                diagnostic = (
+                    f"Metriche recuperate da '{name}': il nodo non aveva "
+                    "metrics_artifact_id registrato."
+                )
+            return selected, name, diagnostic
+
+    if errors:
+        diagnostic = (
+            "Impossibile leggere gli artifact metrici registrati. "
+            + " | ".join(errors[:3])
+        )
+    elif not candidates:
+        diagnostic = (
+            "Nessun artifact metrico associato alla configurazione nel lineage "
+            "né nella fase aggregata."
+        )
+    elif attempted:
+        diagnostic = (
+            "Gli artifact metrici registrati sono stati trovati ma non contengono "
+            f"righe per configuration_id='{configuration_id}'. "
+            f"Artifact controllati: {', '.join(attempted)}."
+        )
+    else:
+        diagnostic = "Nessun artifact metrico leggibile per questa configurazione."
+    return [], None, diagnostic
+
+
 def build_live_analytics(
     root: str | Path,
     experiment_id: str,
@@ -479,12 +592,10 @@ def build_live_analytics(
             if phase not in {"chunking", "embedding", "query_processing", "retrieval", "reranking", "prompting"}:
                 continue
             config_id = str(node.get("configuration_id") or "")
-            metrics_name, metrics_stage = _stage_for_artifact(
-                stages, node.get("metrics_artifact_id")
-            )
-            metric_records = (
-                _read_stage_records(root_path, store_path, metrics_stage)
-                if metrics_stage else []
+            metric_records, metrics_name, metrics_diagnostic = (
+                _configuration_metric_records(
+                    root_path, store_path, stages, node, phase, config_id
+                )
             )
             execution = _mean([
                 record.get("execution_time") for record in metric_records
@@ -513,6 +624,7 @@ def build_live_analytics(
                 "task_count": len(metric_records),
                 "execution_time_mean_s": execution,
                 "metrics_artifact": metrics_name,
+                "metrics_diagnostic": metrics_diagnostic,
             }
 
             if phase == "chunking":
@@ -677,12 +789,22 @@ def build_live_analytics(
                 "primary_metric_label": metric_label,
                 "primary_metric_direction": direction,
                 "primary_metric": _mean(values),
+                "primary_metric_task_count": len(values),
                 "execution_time_total_s": sum(
                     number for record in metric_records
                     if (number := _number(record.get("execution_time"))) is not None
                 ) if metric_records else None,
                 "metrics_summary": _phase_metric_summary(phase, metric_records),
             }
+            if metric_records and len(values) < len(metric_records):
+                partial_coverage = (
+                    f"{len(values)}/{len(metric_records)} task hanno un valore per "
+                    f"'{metric_label}'; gli altri non sono valutabili o non hanno "
+                    "un valore numerico persistito."
+                )
+                phase_row["metrics_diagnostic"] = " · ".join(
+                    item for item in (metrics_diagnostic, partial_coverage) if item
+                )
             if phase == "query_processing":
                 query_diagnostics = _query_processing_diagnostics(metric_records)
                 phase_row["query_processing_diagnostics"] = query_diagnostics
