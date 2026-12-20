@@ -201,8 +201,6 @@ _PHASE_DIAGNOSTIC_SPECS = {
          (("evidence", "evidence_coverage_at_k"),)),
         ("duplicate_evidence_rate", "Duplicate evidence rate@K", "min",
          (("evidence", "duplicate_evidence_rate"),)),
-    ),
-    "reranking": (
         ("candidate_pool_size", "Reranking candidate pool size", None,
          (("reranking", "candidate_pool_size"),)),
         ("final_retrieved_count", "Final retrieved count", None,
