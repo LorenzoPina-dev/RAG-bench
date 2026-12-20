@@ -587,7 +587,7 @@ def test_flow_sequence_catalog_uses_only_real_lineage_ancestors():
     sequence = sequences[0]
     assert sequence["id"] == "prompt"
     assert sequence["complete"] is True
-    assert sequence["label"] == "fixed → rewrite → dense → cross-encoder → zero-shot"
+    assert sequence["label"] == "fixed-rewrite-dense-cross-encoder-zero-shot"
     assert sequence["node_ids"] == {
         "chunking": "chunk",
         "query_processing": "query",
