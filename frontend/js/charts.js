@@ -314,43 +314,71 @@
   }
 
   function phaseRanking(el, rows) {
-    const availableRows = (rows || []).filter((row) => row.primary_metric != null);
-    if (!availableRows.length) {
+    const sourceRows = rows || [];
+    const annotators = [...new Set(sourceRows.flatMap((row) =>
+      Object.keys(row.primary_metric_by_annotator || {})
+    ))].sort();
+    const hasCommon = sourceRows.some((row) => row.primary_metric != null);
+    if (!hasCommon && !annotators.length) {
       if (el) el.innerHTML = '<div class="chart-empty">La metrica primaria comparirà quando saranno salvati i primi risultati della fase.</div>';
       return;
     }
-    const direction = availableRows[0].primary_metric_direction || 'max';
-    const sorted = [...availableRows].sort((a, b) =>
-      direction === 'min'
-        ? Number(a.primary_metric) - Number(b.primary_metric)
-        : Number(b.primary_metric) - Number(a.primary_metric)
+    const direction = sourceRows.find((row) => row.primary_metric_direction)?.primary_metric_direction || 'max';
+    const score = (row) => {
+      const values = [];
+      if (row.primary_metric != null) values.push(Number(row.primary_metric));
+      Object.values(row.primary_metric_by_annotator || {}).forEach((item) => {
+        if (item && item.value != null) values.push(Number(item.value));
+      });
+      if (!values.length) return direction === 'min' ? Infinity : -Infinity;
+      return direction === 'min' ? Math.min(...values) : Math.max(...values);
+    };
+    const sorted = [...sourceRows].sort((a, b) =>
+      direction === 'min' ? score(a) - score(b) : score(b) - score(a)
     );
     const labels = sorted.map(resultLabel);
-    plot(el, [{
-      type: 'bar',
-      orientation: 'h',
-      y: labels.slice().reverse(),
-      x: sorted.map((row) => Number(row.primary_metric)).reverse(),
-      marker: {
-        color: sorted.map((row) =>
-          row.eligible === false ? '#94a3b8' : (RESULT_STATUS_COLORS[row.status] || BLUE_SOFT)
-        ).reverse(),
-      },
-      text: sorted.map((row) => Number(row.primary_metric).toFixed(4)).reverse(),
-      textposition: 'outside',
-      cliponaxis: false,
-      customdata: sorted.map((row) => [
-        row.status || 'pending',
-        row.task_count == null ? 0 : row.task_count,
-        row.configuration_id || '',
-        row.skip_reason || '',
-      ]).reverse(),
-      hovertemplate: '<b>%{y}</b><br>Valore: %{x:.4f}<br>Stato: %{customdata[0]}' +
-        '<br>Task con metriche: %{customdata[1]}<br>Config: %{customdata[2]}' +
-        '<br>%{customdata[3]}<extra></extra>',
-    }], baseLayout(Math.max(240, sorted.length * 38 + 72), {
-      margin: { l: 170, r: 44, t: 18, b: 42 },
-      xaxis: axis({ title: { text: availableRows[0].primary_metric_label || 'Metrica primaria', font: { size: 10 } } }),
+    const traces = [];
+    const makeTrace = (name, valueForRow) => {
+      const values = sorted.map(valueForRow);
+      if (!values.some((value) => value != null)) return;
+      traces.push({
+        type: 'bar',
+        orientation: 'h',
+        name,
+        y: labels.slice().reverse(),
+        x: values.map((value) => value == null ? null : Number(value)).reverse(),
+        marker: {
+          color: sorted.map((row) =>
+            row.eligible === false ? '#94a3b8' : (RESULT_STATUS_COLORS[row.status] || BLUE_SOFT)
+          ).reverse(),
+        },
+        text: values.map((value) => value == null ? '' : Number(value).toFixed(4)).reverse(),
+        textposition: 'outside',
+        cliponaxis: false,
+        customdata: sorted.map((row) => [
+          row.status || 'pending',
+          row.task_count == null ? 0 : row.task_count,
+          row.configuration_id || '',
+          row.skip_reason || '',
+        ]).reverse(),
+        hovertemplate: '<b>%{y}</b><br>' + name + ': %{x:.4f}<br>Stato: %{customdata[0]}' +
+          '<br>Task con metriche: %{customdata[1]}<br>Config: %{customdata[2]}' +
+          '<br>%{customdata[3]}<extra></extra>',
+      });
+    };
+    makeTrace('Gold singolo', (row) => row.primary_metric);
+    annotators.forEach((annotator) => {
+      makeTrace(annotator, (row) => {
+        const metric = (row.primary_metric_by_annotator || {})[annotator];
+        return metric ? metric.value : null;
+      });
+    });
+    plot(el, traces, baseLayout(Math.max(260, sorted.length * 42 + 88), {
+      barmode: 'group',
+      margin: { l: 170, r: 50, t: 18, b: 64 },
+      showlegend: true,
+      legend: { orientation: 'h', y: -0.22, font: { size: 9 } },
+      xaxis: axis({ title: { text: sourceRows.find((row) => row.primary_metric_label)?.primary_metric_label || 'Metrica primaria', font: { size: 10 } } }),
       yaxis: axis({ automargin: true, tickfont: { size: 10 } }),
     }));
   }
