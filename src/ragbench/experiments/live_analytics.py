@@ -375,6 +375,12 @@ def _annotator_metric_specs(phase: str):
             key if key.startswith("evidence_") else f"evidence_{key}",
         )
         specs.append((metric_key, label, "max", (("evidence", key),)))
+        specs.append((
+            f"before_budget_{metric_key}",
+            f"Before context budget · {label}",
+            "max",
+            (("evidence_before_context_budget", key),),
+        ))
     for policy in ("strict", "inclusive"):
         for key, label in (
             ("evidence_coverage_at_k", "Evidence coverage"),
@@ -390,6 +396,12 @@ def _annotator_metric_specs(phase: str):
                 f"Evidence {label} · {policy}",
                 "max",
                 (("evidence", f"gold_evidence_{policy}", key),),
+            ))
+            specs.append((
+                f"before_budget_evidence_{policy}_{policy_metric_key}",
+                f"Before context budget · Evidence {label} · {policy}",
+                "max",
+                (("evidence_before_context_budget", f"gold_evidence_{policy}", key),),
             ))
     if phase == "reranking":
         for level, level_label in levels:
