@@ -443,30 +443,35 @@ def _phase_metric_summary(
     common_by_key: dict[str, list[tuple[str, float]]] = defaultdict(list)
     common_totals: dict[str, int] = defaultdict(int)
 
+    gold_spec_keys = {key for key, _label, _direction, _paths in gold_specs}
     for record in records:
         metrics = record.get("metrics") or {}
         task_id = str(record.get("example_id") or record.get("task_id") or "")
         variants = _variant_payloads(phase, metrics)
         is_multi = len(variants) > 1
+
         for key, label, direction, paths in common_specs:
-            # Gold-dependent primary paths are omitted for double-labelled
-            # tasks; those tasks are represented only by their annotator series.
-            is_gold_spec = (
-                (phase == "chunking" and key.startswith("gold_"))
-                or (phase in {"retrieval", "reranking"} and key in {
-                    "sentence_ndcg", "sentence_recall", "sentence_precision",
-                    "sentence_f1", "sentence_mrr", "sentence_map",
-                    "sentence_hit_rate", "chunk_ndcg", "chunk_recall",
-                    "evidence_coverage", "evidence_complete_recall",
-                    "duplicate_evidence_rate",
-                })
-            )
-            if is_multi and is_gold_spec:
+            # Every metric tied to annotation gold is sourced from the
+            # per-annotator payload below. This avoids reading the empty
+            # canonical gold for conflicting annotations and also exposes
+            # the full metric family for single-gold tasks.
+            if variants and key in gold_spec_keys:
                 continue
             common_totals[key] += 1
             value = _first_metric(metrics, paths)
             if value is not None:
                 common_by_key[key].append((task_id, value))
+
+        if len(variants) == 1:
+            annotator, payload = next(iter(variants.items()))
+            name = str(annotator or "unknown")
+            annotator_totals[name] += 1
+            for key, _label, _direction, paths in gold_specs:
+                common_totals[key] += 1
+                value = _first_metric(payload, paths)
+                if value is not None:
+                    common_by_key[key].append((task_id, value))
+            continue
 
         if not is_multi:
             continue
