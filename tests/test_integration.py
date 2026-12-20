@@ -294,6 +294,17 @@ def test_dual_gold_metrics_are_scored_per_annotator_after_one_shared_retrieval()
         retrieval_only=True,
     )
     pipeline = CountingFirstChunkPipeline(nodes, samples, cfg)
+
+    class CountingAlignmentEngine:
+        def __init__(self, delegate):
+            self.delegate = delegate
+            self.calls = 0
+
+        def align_index(self, *args, **kwargs):
+            self.calls += 1
+            return self.delegate.align_index(*args, **kwargs)
+
+    pipeline._engine = CountingAlignmentEngine(pipeline._engine)
     result = valuta_su_dataset(
         pipeline,
         samples,
@@ -303,6 +314,7 @@ def test_dual_gold_metrics_are_scored_per_annotator_after_one_shared_retrieval()
     )
 
     assert pipeline.execution_count == 1
+    assert pipeline._engine.calls == 2  # one alignment per annotator, no canonical third pass
     detail = result["dettagli"][0]
     by_annotator = {
         variant["annotator"]: variant
