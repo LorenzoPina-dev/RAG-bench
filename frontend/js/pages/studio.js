@@ -113,7 +113,7 @@
     root.innerHTML = `
       ${dom.pageHeading({
         title: 'Studio & Parametri',
-        description: 'Personalizza i parametri ed esegui le configurazioni su Validation. Il Test richiede uno snapshot Validation congelato.',
+        description: 'Ogni tecnica parte da una configurazione: aggiungi varianti con +, modifica i parametri e rimuovi quelle che non ti servono. Il Test richiede uno snapshot Validation congelato.',
         actions: `<button type="button" class="btn btn-secondary" id="studio-reset">Ripristina default</button>`,
       })}
 
