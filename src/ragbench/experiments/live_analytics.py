@@ -1015,7 +1015,7 @@ def _chunking_annotator_metrics(records: Sequence[Mapping[str, Any]]) -> dict[st
                 if number is not None:
                     values["canonical"][metric].append(number)
     return {
-        modello risposta: {
+        annotator: {
             metric: _mean(metric_values)
             for metric, metric_values in per_metric.items()
         }
@@ -1471,7 +1471,7 @@ def build_live_analytics(
             }
             if annotator_primary_metrics:
                 phase_row["primary_metric_task_count_by_annotator"] = {
-                    modello risposta: item.get("count", 0)
+                    annotator: item.get("count", 0)
                     for annotator, item in annotator_primary_metrics.items()
                 }
                 annotator_coverage = " · ".join(
