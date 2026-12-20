@@ -1,0 +1,429 @@
+/* End-to-end flow inspector: one question, one persisted DAG path, no model re-execution. */
+(function () {
+  const RB = (window.RB = window.RB || {});
+  const dom = RB.dom;
+  const PHASES = [
+    ['chunking', 'Chunking'],
+    ['embedding', 'Embedding'],
+    ['query_processing', 'Query rewrite'],
+    ['retrieval', 'Retrieval'],
+    ['reranking', 'Reranking'],
+    ['generation', 'Generazione'],
+  ];
+  let requestToken = 0;
+  let activeData = null;
+
+  function modelClass(value) {
+    const name = String(value || '').toLowerCase();
+    if (name.includes('gpt') || name === 'openai') return 'gpt';
+    if (name.includes('claude')) return 'claude';
+    return 'other';
+  }
+
+  function modelBadge(name) {
+    const css = modelClass(name);
+    return '<span class="flow-gold-badge flow-gold-badge-' + css + '">' +
+      dom.esc(name || 'Gold') + '</span>';
+  }
+
+  function goldBadges(names) {
+    const values = [...new Set((names || []).filter(Boolean))];
+    return values.length
+      ? '<span class="flow-gold-badges">' + values.map(modelBadge).join('') + '</span>'
+      : '<span class="flow-muted">Non gold</span>';
+  }
+
+  function sequenceOptions(sequences, selectedId) {
+    return (sequences || []).map((sequence) =>
+      '<option value="' + dom.attr(sequence.id) + '"' +
+      (sequence.id === selectedId ? ' selected' : '') + '>' +
+      dom.esc(sequence.label) + (sequence.complete ? ' · completa' : ' · parziale') +
+      '</option>'
+    ).join('');
+  }
+
+  function taskOptions(tasks, selectedId) {
+    return (tasks || []).map((task, index) => {
+      const question = String(task.question || '').replace(/\s+/g, ' ').trim();
+      const shortQuestion = question.length > 105 ? question.slice(0, 102) + '…' : question;
+      return '<option value="' + dom.attr(task.task_id) + '"' +
+        (task.task_id === selectedId ? ' selected' : '') + '>' +
+        String(index + 1).padStart(3, '0') + ' · ' + dom.esc(shortQuestion) +
+        '</option>';
+    }).join('');
+  }
+
+  function textWithGold(text, segments, fallbackModels) {
+    const source = String(text || '');
+    const ranges = (segments || []).map((item) => ({
+      start: Math.max(0, Math.min(source.length, Number(item.start) || 0)),
+      end: Math.max(0, Math.min(source.length, Number(item.end) || 0)),
+      models: item.gold_models || [],
+    })).filter((item) => item.end > item.start).sort((a, b) => a.start - b.start);
+    if (!ranges.length) {
+      return fallbackModels && fallbackModels.length
+        ? '<mark class="flow-gold-fallback" title="Chunk gold, ma offset di evidenza non disponibili">' +
+          dom.esc(source) + '</mark>'
+        : dom.esc(source);
+    }
+    let html = '';
+    let cursor = 0;
+    ranges.forEach((range) => {
+      if (range.start < cursor) return;
+      html += dom.esc(source.slice(cursor, range.start));
+      const classes = [...new Set(range.models.map(modelClass))]
+        .map((name) => 'flow-gold-' + name).join(' ');
+      const title = range.models.length ? range.models.join(', ') : 'Gold';
+      html += '<mark class="flow-gold-mark ' + classes + '" title="' + dom.attr(title) + '">' +
+        dom.esc(source.slice(range.start, range.end)) + '</mark>';
+      cursor = range.end;
+    });
+    html += dom.esc(source.slice(cursor));
+    return html;
+  }
+
+  function chunkCard(chunk) {
+    const offsetLabel = chunk.start_offset != null && chunk.end_offset != null
+      ? 'offset ' + chunk.start_offset + '–' + chunk.end_offset
+      : 'offset non disponibili';
+    return '<article class="flow-chunk-card">' +
+      '<div class="flow-chunk-head">' +
+        '<div class="flow-chunk-index' + (chunk.gold_models && chunk.gold_models.length ? ' is-gold' : '') + '">' +
+          '#' + dom.esc(chunk.index) +
+        '</div>' +
+        '<div class="flow-chunk-meta"><strong>' + dom.esc(chunk.chunk_id || 'Chunk') + '</strong>' +
+          '<small>' + dom.esc(chunk.document_label || 'Documento') + ' · ' +
+          dom.esc(offsetLabel) + (chunk.token_count != null ? ' · ' + dom.fmtInt(chunk.token_count) + ' token' : '') +
+          '</small></div>' +
+        goldBadges(chunk.gold_models) +
+      '</div>' +
+      '<p class="flow-chunk-text">' + textWithGold(chunk.text, chunk.gold_segments, chunk.gold_models) + '</p>' +
+    '</article>';
+  }
+
+  function corpusSection(data) {
+    const docs = data.documents || [];
+    return '<section class="bench-panel flow-panel" id="flow-corpus">' +
+      '<div class="panel-head"><div><h3>01 · Corpus e domanda</h3>' +
+      '<p class="panel-sub">Il testo sorgente usato dalla configurazione selezionata.</p></div>' +
+      '<span class="mini-tag">' + docs.length + ' DOCUMENTI</span></div>' +
+      '<div class="flow-question-card"><div class="flow-kicker">DOMANDA</div><p>' +
+        dom.esc(data.question || 'Domanda non disponibile') + '</p></div>' +
+      (docs.length ? docs.map((doc) =>
+        '<details class="flow-source-document"' + (docs.length === 1 ? ' open' : '') + '>' +
+          '<summary>Documento ' + (Number(doc.document_index) + 1) +
+          '<span>' + dom.fmtInt(String(doc.text || '').length) + ' caratteri</span></summary>' +
+          '<p>' + dom.esc(doc.text || '') + '</p>' +
+        '</details>'
+      ).join('') : '<div class="chart-empty">Testo sorgente non disponibile.</div>') +
+    '</section>';
+  }
+
+  function chunkingSection(phase) {
+    const chunks = phase && phase.chunks ? phase.chunks : [];
+    return '<section class="bench-panel flow-panel" id="flow-chunking">' +
+      '<div class="panel-head"><div><h3>02 · Chunking</h3>' +
+      '<p class="panel-sub">Ogni scheda è un chunk distinto. Le evidenze gold sono evidenziate nel testo originale del chunk.</p></div>' +
+      '<span class="mini-tag">' + chunks.length + ' CHUNK</span></div>' +
+      (chunks.length
+        ? '<div class="flow-chunk-list">' + chunks.map(chunkCard).join('') + '</div>'
+        : '<div class="chart-empty">Nessun artefatto di chunking disponibile per questa domanda.</div>') +
+    '</section>';
+  }
+
+  function embeddingChart(root, phase) {
+    const target = root.querySelector('#flow-embedding-chart');
+    if (!target) return;
+    if (!phase || !phase.points || !phase.points.length || !RB.charts.available()) {
+      target.innerHTML = '<div class="chart-empty">' +
+        (phase && phase.status === 'query_vector_missing'
+          ? 'Embedding della domanda non disponibile: non è possibile calcolare le distanze.'
+          : 'Nessun vettore persistito per questa domanda e configurazione.') +
+        '</div>';
+      return;
+    }
+    const points = phase.points;
+    const categories = [...points].sort((a, b) => b.index - a.index)
+      .map((item) => '#' + item.index);
+    const groups = [
+      { name: 'Non gold', color: '#91a4c3', select: (item) => !item.gold_models.length },
+      { name: 'Gold GPT', color: '#2563eb', select: (item) => item.gold_models.some((name) => modelClass(name) === 'gpt') },
+      { name: 'Gold Claude', color: '#d97706', select: (item) => item.gold_models.some((name) => modelClass(name) === 'claude') },
+      { name: 'Gold altro', color: '#7c3aed', select: (item) => item.gold_models.length && !item.gold_models.some((name) => ['gpt', 'claude'].includes(modelClass(name))) },
+    ];
+    const traces = groups.map((group) => {
+      const selected = points.filter(group.select);
+      return {
+        type: 'scatter',
+        mode: 'markers',
+        name: group.name,
+        x: selected.map((item) => item.cosine_distance),
+        y: selected.map((item) => '#' + item.index),
+        marker: { size: 10, color: group.color, line: { color: '#ffffff', width: 1 } },
+        customdata: selected.map((item) => [
+          item.chunk_id, item.cosine_similarity, item.gold_models.join(', '), item.text,
+        ]),
+        hovertemplate: '<b>%{y} · %{customdata[0]}</b><br>Distanza coseno: %{x:.4f}' +
+          '<br>Similarità: %{customdata[1]:.4f}<br>Gold: %{customdata[2]}' +
+          '<br>%{customdata[3]}<extra>' + group.name + '</extra>',
+      };
+    }).filter((trace) => trace.x.length);
+    RB.charts.plot(target, traces, {
+      height: Math.max(330, Math.min(620, points.length * 22 + 105)),
+      margin: { l: 75, r: 28, t: 12, b: 55 },
+      paper_bgcolor: 'rgba(0,0,0,0)',
+      plot_bgcolor: 'rgba(0,0,0,0)',
+      font: { family: 'Inter, system-ui, sans-serif', size: 10, color: '#70819b' },
+      xaxis: { title: 'Distanza coseno da embedding domanda (1 − similarità)', rangemode: 'tozero', zeroline: false, gridcolor: '#e8eef6' },
+      yaxis: { title: 'Indice chunk', categoryorder: 'array', categoryarray: categories, autorange: 'reversed', gridcolor: '#e8eef6' },
+      legend: { orientation: 'h', y: 1.12 },
+      hoverlabel: { bgcolor: '#172640', font: { color: '#ffffff' } },
+    });
+  }
+
+  function embeddingSection(phase) {
+    const points = phase && phase.points ? phase.points : [];
+    const distanceValues = points.map((point) => point.cosine_distance).filter(Number.isFinite);
+    const meanDistance = distanceValues.length
+      ? distanceValues.reduce((sum, value) => sum + value, 0) / distanceValues.length
+      : null;
+    return '<section class="bench-panel flow-panel" id="flow-embedding">' +
+      '<div class="panel-head"><div><h3>03 · Embedding</h3>' +
+      '<p class="panel-sub">Distanza coseno tra embedding della domanda e embedding dei chunk. I chunk gold sono separati per generatore.</p></div>' +
+      '<span class="mini-tag">' + points.length + ' VETTORI</span></div>' +
+      '<div class="flow-inline-stats">' +
+        '<span>Modello <strong>' + dom.esc((phase && phase.model) || '—') + '</strong></span>' +
+        '<span>Dimensione query <strong>' + dom.esc(phase && phase.query_vector_dimension != null ? phase.query_vector_dimension : '—') + '</strong></span>' +
+        '<span>Distanza media <strong>' + dom.esc(dom.fmtNum(meanDistance, 4)) + '</strong></span>' +
+      '</div>' +
+      '<div id="flow-embedding-chart" class="flow-embedding-chart"></div>' +
+    '</section>';
+  }
+
+  function querySection(phase) {
+    const data = phase || {};
+    const subquestions = data.subquestions || [];
+    let note = 'Nessuna query aggiuntiva registrata.';
+    if (data.is_passthrough) note = 'Nessuna trasformazione selezionata: la query originale viene mantenuta.';
+    else if (data.error) note = 'La trasformazione è fallita: ' + data.error;
+    return '<section class="bench-panel flow-panel" id="flow-query">' +
+      '<div class="panel-head"><div><h3>04 · Query preprocessing</h3>' +
+      '<p class="panel-sub">Confronto tra la domanda iniziale e il testo passato alla fase di retrieval.</p></div>' +
+      '<span class="mini-tag">' + (data.available ? 'TRASFORMAZIONE REGISTRATA' : 'PASSTHROUGH') + '</span></div>' +
+      '<div class="flow-query-compare">' +
+        '<div class="flow-query-box"><div class="flow-kicker">QUERY ORIGINALE</div><p>' +
+          dom.esc(data.original_query || '—') + '</p></div>' +
+        '<div class="flow-query-arrow">→</div>' +
+        '<div class="flow-query-box is-transformed"><div class="flow-kicker">QUERY TRASFORMATA</div><p>' +
+          dom.esc(data.transformed_query || '—') + '</p></div>' +
+      '</div>' +
+      (subquestions.length
+        ? '<div class="flow-subquestions"><div class="flow-kicker">QUERY / ESPANSIONI GENERATE</div>' +
+          subquestions.map((item, index) => '<div class="flow-subquestion"><span>' +
+            String(index + 1).padStart(2, '0') + '</span><p>' + dom.esc(item) + '</p></div>').join('') +
+          '</div>'
+        : '<p class="panel-sub flow-step-note">' + dom.esc(note) + '</p>') +
+    '</section>';
+  }
+
+  function rankingList(rows, emptyMessage) {
+    if (!rows || !rows.length) return '<div class="chart-empty">' + dom.esc(emptyMessage) + '</div>';
+    return '<div class="flow-ranking-list">' + rows.map((item, index) => {
+      const gold = item.gold_models || [];
+      return '<article class="flow-ranking-row">' +
+        '<div class="flow-rank-position">' + String(item.rank || index + 1).padStart(2, '0') + '</div>' +
+        '<div class="flow-ranking-index' + (gold.length ? ' is-gold' : '') + '">' +
+          (item.chunk_index != null ? '#' + dom.esc(item.chunk_index) : '#—') +
+        '</div>' +
+        '<div class="flow-ranking-copy"><strong>' + dom.esc(item.chunk_id || 'Chunk non identificato') + '</strong>' +
+          '<p>' + dom.esc(item.text || 'Testo chunk non disponibile') + '</p>' +
+          (item.score != null ? '<small>Score: ' + dom.esc(dom.fmtNum(item.score, 5)) + '</small>' : '') +
+        '</div>' +
+        goldBadges(gold) +
+      '</article>';
+    }).join('') + '</div>';
+  }
+
+  function retrievalSection(phase) {
+    const data = phase || {};
+    return '<section class="bench-panel flow-panel" id="flow-retrieval">' +
+      '<div class="panel-head"><div><h3>05 · Retrieval</h3>' +
+      '<p class="panel-sub">Ordine restituito dal retriever. Il numero grande a sinistra è la posizione in classifica; il secondo indice identifica il chunk nel documento chunkato.</p></div>' +
+      '<span class="mini-tag">' + ((data.ranking || []).length) + ' RISULTATI</span></div>' +
+      '<div class="flow-query-used"><span>Query usata</span><strong>' +
+        dom.esc(data.query || '—') + '</strong></div>' +
+      rankingList(data.ranking, 'Nessun ranking di retrieval persistito per questa domanda.') +
+    '</section>';
+  }
+
+  function rerankingSection(phase) {
+    const data = phase || {};
+    return '<section class="bench-panel flow-panel" id="flow-reranking">' +
+      '<div class="panel-head"><div><h3>06 · Reranking</h3>' +
+      '<p class="panel-sub">La colonna sinistra conserva l’ordine dei candidati in ingresso; quella destra mostra il nuovo ordine prodotto dal reranker. I badge gold rimangono legati allo stesso chunk.</p></div>' +
+      '<span class="mini-tag">' + ((data.after || []).length) + ' RISULTATI FINALI</span></div>' +
+      '<div class="flow-rerank-grid">' +
+        '<div class="flow-rerank-column"><div class="flow-column-title">PRIMA · RETRIEVAL</div>' +
+          rankingList(data.before, 'Ranking in ingresso al reranker non disponibile.') + '</div>' +
+        '<div class="flow-rerank-column"><div class="flow-column-title">DOPO · RERANKING</div>' +
+          rankingList(data.after, 'Ranking in uscita dal reranker non disponibile.') + '</div>' +
+      '</div>' +
+    '</section>';
+  }
+
+  function generationSection(phase) {
+    const data = phase || {};
+    const reference = data.reference_answer || '';
+    const references = data.references || [];
+    const prompt = data.prompt || '';
+    let promptNote = 'Prompt non disponibile: nessun artefatto registrato.';
+    if (data.prompt_capture_status === 'not_recorded') {
+      promptNote = 'Il prompt non è stato catturato negli artefatti di questa run.';
+    } else if (data.prompt_capture_status) {
+      promptNote = 'Prompt non disponibile. Stato cattura: ' +
+        String(data.prompt_capture_status).replace(/_/g, ' ');
+    }
+    return '<section class="bench-panel flow-panel" id="flow-generation">' +
+      '<div class="panel-head"><div><h3>07 · Generazione</h3>' +
+      '<p class="panel-sub">Prompt effettivamente registrato, risultato prodotto e risposte di riferimento disponibili nel dataset.</p></div>' +
+      '<span class="mini-tag">' + (data.available ? 'GENERAZIONE REGISTRATA' : 'NON PRESENTE') + '</span></div>' +
+      '<div class="flow-generation-grid">' +
+        '<div class="flow-generation-card"><div class="flow-kicker">PROMPT EFFETTIVO</div>' +
+          (prompt ? '<pre class="flow-code">' + dom.esc(prompt) + '</pre>' :
+            '<div class="flow-missing">' + dom.esc(promptNote) + '</div>') +
+          '<div class="flow-model-note">Modello: ' + dom.esc(data.llm_model || '—') + '</div>' +
+        '</div>' +
+        '<div class="flow-generation-card"><div class="flow-kicker">RISULTATO GENERATO</div>' +
+          (data.answer ? '<div class="flow-answer">' + dom.esc(data.answer) + '</div>' :
+            '<div class="flow-missing">Risposta generata non disponibile per questa domanda.</div>') +
+        '</div>' +
+      '</div>' +
+      '<div class="flow-reference-grid">' +
+        '<div class="flow-reference-card"><div class="flow-kicker">RISPOSTA DI RIFERIMENTO SALVATA</div>' +
+          (reference ? '<p>' + dom.esc(reference) + '</p>' :
+            '<div class="flow-missing">Nessuna reference_answer registrata in questo artefatto.</div>') +
+        '</div>' +
+        '<div class="flow-reference-card"><div class="flow-kicker">RISPOSTE ORIGINALI DEL DATASET</div>' +
+          (references.length ? references.map((item) =>
+            '<div class="flow-source-answer">' + modelBadge(item.model) +
+              '<p>' + dom.esc(item.answer) + '</p></div>'
+          ).join('') :
+            '<div class="flow-missing">Il dataset non espone risposte sorgente per questa domanda.</div>') +
+          '<p class="flow-reference-note">Le risposte sorgente sono riferimenti prodotti dai modelli indicati, non una verifica umana indipendente.</p>' +
+        '</div>' +
+      '</div>' +
+    '</section>';
+  }
+
+  function stepper(data) {
+    const phases = data.phases || {};
+    return '<nav class="flow-stepper" aria-label="Fasi della pipeline">' +
+      PHASES.map(([key, label], index) => {
+        const phase = phases[key] || {};
+        const available = !!phase.available;
+        const anchor = key === 'query_processing' ? 'query' : key;
+        return '<a class="flow-step ' + (available ? 'is-available' : 'is-missing') +
+          '" href="#flow-' + anchor + '">' +
+          '<span class="flow-step-number">' + String(index + 1).padStart(2, '0') + '</span>' +
+          '<span class="flow-step-name">' + dom.esc(label) + '</span>' +
+          '<span class="flow-step-state">' + (available ? '✓' : '—') + '</span>' +
+        '</a>';
+      }).join('') +
+    '</nav>';
+  }
+
+  function render(root, ctx, data) {
+    activeData = data;
+    const sequence = data.sequence || {};
+    const tasks = data.tasks || [];
+    const goldModels = data.gold_models || [];
+    const phases = data.phases || {};
+    const selectedTask = tasks.find((item) => item.task_id === data.selected_task_id) || tasks[0];
+    const chunking = phases.chunking || {};
+    if (RB.charts && RB.charts.purgeRoot) RB.charts.purgeRoot(root);
+    let html = '';
+    html += dom.pageHeading({
+      eyebrow: 'RAGBENCH / TRACE PER DOMANDA',
+      title: 'Flusso end-to-end',
+      description: 'Segui una domanda dalla sua sorgente alla risposta, mantenendo la stessa configurazione e gli stessi artefatti lungo tutto il percorso.',
+      actions: '<span class="mini-tag">SOLO ARTEFATTI PERSISTITI</span>',
+    });
+    html += '<div class="flow-controls bench-panel">' +
+      '<label class="flow-control"><span>Sequenza di tecniche</span>' +
+        '<select id="flow-sequence-select" class="flow-select">' +
+          sequenceOptions(data.sequences, data.selected_sequence_id) + '</select></label>' +
+      '<label class="flow-control flow-question-control"><span>Domanda</span>' +
+        '<select id="flow-task-select" class="flow-select">' +
+          taskOptions(tasks, data.selected_task_id) + '</select></label>' +
+      '<div class="flow-control-meta"><span>' + dom.esc(sequence.branch || 'root') +
+        ' · ' + (sequence.complete ? 'percorso fino alla generazione' : 'percorso parziale') +
+        '</span><strong>' + dom.esc(sequence.label || '—') + '</strong></div>' +
+      '</div>';
+    if (!sequence.complete) {
+      html += '<div class="flow-partial-note">Questa sequenza termina prima della generazione o non contiene tutte le fasi. Gli step non registrati restano vuoti: non vengono ricostruiti o simulati.</div>';
+    }
+    html += '<div class="toolbar-chips flow-toolbar">' +
+      '<span class="info-chip is-strong">' + dom.esc(data.experiment_id) + '</span>' +
+      '<span class="info-chip">' + dom.esc(selectedTask ? dom.shortId(selectedTask.task_id, 16) : 'Nessuna domanda') + '</span>' +
+      '<span class="info-chip">' + (chunking.chunks ? chunking.chunks.length : 0) + ' chunk</span>' +
+      '<span class="info-chip">Gold: ' + dom.esc(goldModels.join(' / ') || 'non rilevato') + '</span></div>';
+    html += stepper(data);
+    html += corpusSection(data);
+    html += chunkingSection(chunking);
+    html += embeddingSection(phases.embedding);
+    html += querySection(phases.query_processing);
+    html += retrievalSection(phases.retrieval);
+    html += rerankingSection(phases.reranking);
+    html += generationSection(phases.generation);
+    html += '<p class="flow-footnote">Le distanze embedding sono distanze coseno (1 − similarità coseno). Gli indici dei chunk restano quelli del chunking della sequenza selezionata, anche dopo il riordinamento.</p>';
+    root.innerHTML = html;
+
+    embeddingChart(root, phases.embedding);
+    root.querySelector('#flow-sequence-select').addEventListener('change', (event) => {
+      load(root, ctx, event.target.value, null);
+    });
+    root.querySelector('#flow-task-select').addEventListener('change', (event) => {
+      load(root, ctx, data.selected_sequence_id, event.target.value);
+    });
+  }
+
+  async function load(root, ctx, sequenceId, taskId) {
+    const token = ++requestToken;
+    root.setAttribute('aria-busy', 'true');
+    const previous = activeData;
+    try {
+      const data = await RB.api.getFlow(ctx.experiment, sequenceId, taskId);
+      if (token !== requestToken) return;
+      if (!data.available) {
+        root.innerHTML = dom.pageHeading({
+          eyebrow: 'RAGBENCH / TRACE PER DOMANDA',
+          title: 'Flusso end-to-end',
+          description: data.message || 'Nessun percorso disponibile.',
+        }) + '<section class="bench-panel"><div class="chart-empty">' +
+          dom.esc(data.message || 'Non ci sono ancora artefatti per questa vista.') + '</div></section>';
+        return;
+      }
+      render(root, ctx, data);
+    } catch (error) {
+      if (token !== requestToken) return;
+      const message = error && error.message ? error.message : String(error);
+      dom.toast('Flusso non caricato: ' + message, 'danger');
+      if (!previous) {
+        root.innerHTML = '<section class="bench-panel"><div class="chart-empty">' +
+          dom.esc(message) + '</div></section>';
+      }
+    } finally {
+      if (token === requestToken) root.removeAttribute('aria-busy');
+    }
+  }
+
+  RB.pages.flow = async function renderFlowPage(root, ctx) {
+    activeData = null;
+    await load(
+      root,
+      ctx,
+      ctx.params.sequence_id || null,
+      ctx.params.task_id || null,
+    );
+  };
+})();
