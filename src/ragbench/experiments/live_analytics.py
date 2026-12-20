@@ -6,6 +6,7 @@ recomputes benchmark metrics or merges gold annotation variants.
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from pathlib import Path
 from statistics import mean, median, pstdev
@@ -216,7 +217,11 @@ def _annotator_metric_specs(phase: str):
             continue
         for level, level_label in levels:
             for metric, metric_label in metric_names:
-                key = f"{source}_{level}_{metric}"
+                key = (
+                    "sentence_ndcg"
+                    if source == "retrieval" and level == "sentence_strict" and metric == "ndcg"
+                    else f"{source}_{level}_{metric}"
+                )
                 label = f"{source_label} · {level_label} · {metric_label}"
                 specs.append((key, label, "max", (
                     (source, level, "metrics", metric),
@@ -755,6 +760,31 @@ def _configuration_metric_records(
     return [], None, diagnostic
 
 
+def _annotator_primary_metrics(
+    phase: str,
+    metrics_summary: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Expose the phase's primary gold metric per annotator, without pooling."""
+    metric_key = {
+        "chunking": "gold_span_integrity_single_chunk",
+        "retrieval": "sentence_ndcg",
+        "reranking": "sentence_ndcg",
+    }.get(phase)
+    if not metric_key:
+        return {}
+    prefix = f"{metric_key}__annotator__"
+    result = {}
+    for key, summary in metrics_summary.items():
+        if not key.startswith(prefix) or not summary.get("annotator"):
+            continue
+        result[str(summary["annotator"])] = {
+            "value": summary.get("mean"),
+            "count": summary.get("count", 0),
+            "total": summary.get("total", 0),
+        }
+    return result
+
+
 def build_live_analytics(
     root: str | Path,
     experiment_id: str,
@@ -903,7 +933,12 @@ def build_live_analytics(
                         f"{skip_reason}: minimo osservato {minimum_observed}, "
                         f"richiesto {required_minimum}"
                     )
-                primary = _chunking_primary(metric_records)
+                metrics_summary = _phase_metric_summary("chunking", metric_records)
+                primary_summary = metrics_summary.get("gold_span_integrity_single_chunk") or {}
+                primary = _number(primary_summary.get("mean"))
+                annotator_primary_metrics = _annotator_primary_metrics(
+                    "chunking", metrics_summary
+                )
                 annotator_metrics = _chunking_annotator_metrics(metric_records)
                 base_metrics = []
                 for record in metric_records:
@@ -970,10 +1005,16 @@ def build_live_analytics(
                     "under_minimum_tasks": under_minimum_tasks,
                     "skip_reason": skip_reason,
                     "annotator_metrics": annotator_metrics,
+                    "primary_metric_by_annotator": annotator_primary_metrics,
+                    "metrics_summary": metrics_summary,
                     **structure,
                 })
                 continue
 
+            metrics_summary = _phase_metric_summary(phase, metric_records)
+            annotator_primary_metrics = _annotator_primary_metrics(
+                phase, metrics_summary
+            )
             values = []
             for record in metric_records:
                 metrics = record.get("metrics") or {}
@@ -994,7 +1035,8 @@ def build_live_analytics(
                     number for record in metric_records
                     if (number := _number(record.get("execution_time"))) is not None
                 ) if metric_records else None,
-                "metrics_summary": _phase_metric_summary(phase, metric_records),
+                "metrics_summary": metrics_summary,
+                "primary_metric_by_annotator": annotator_primary_metrics,
             }
             if metric_records and len(values) < len(metric_records):
                 partial_coverage = (
