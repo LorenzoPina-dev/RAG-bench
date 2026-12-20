@@ -716,3 +716,301 @@ def test_flow_api_returns_real_chunks_and_exact_generator_gold_offsets(tmp_path,
     assert payload["phases"]["query_processing"]["is_passthrough"] is True
     assert payload["phases"]["embedding"]["status"] == "not_in_sequence"
     assert payload["phases"]["generation"]["available"] is False
+
+
+def test_flow_api_reconstructs_all_stages_from_one_persisted_lineage_path(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from ragbench.experiments.lineage import record_configuration_node
+    from ragbench.storage.manager import ExperimentStore
+    from ragbench.experiments import phase_engines
+
+    experiment_id = "experiment-flow-full"
+    task_id = "task-flow-1"
+    output_root = tmp_path / "experiments"
+    store = ExperimentStore(
+        output_root,
+        experiment_id,
+        metadata={
+            "subset": "techqa",
+            "split": "validation",
+            "seed": 11,
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "embedding_model": "test-embedding-model",
+            "llm": "test-generator",
+        },
+    )
+    source_text = "Gold evidence here. Unrelated material follows."
+    chunk_a = "Gold evidence here."
+    chunk_b = "Unrelated material follows."
+
+    def write(phase, name, config_id, rows, inputs):
+        return store.write_parquet(
+            phase, f"{name}_{config_id}", rows,
+            configuration_id=config_id, input_artifact_ids=inputs,
+        )
+
+    def metrics(phase, config_id, inputs):
+        return write(
+            phase, "metrics", config_id,
+            [{
+                "configuration_id": config_id,
+                "example_id": task_id,
+                "metrics": {},
+                "status": "completed",
+            }],
+            inputs,
+        )
+
+    dataset_input = "dataset-input"
+    chunk_config = "chunk-fixed"
+    chunk_id = write(
+        "chunking", "chunks", chunk_config,
+        [
+            {
+                "configuration_id": chunk_config, "chunk_id": "chunk-a",
+                "task_id": task_id, "question_id": 0, "doc_idx": 0,
+                "text": chunk_a, "start_offset": 0, "end_offset": len(chunk_a),
+                "token_count": 3, "isGoldByVariant": {"GPT|source-row": True},
+                "metadata": {"doc_idx": 0, "start_offset": 0, "end_offset": len(chunk_a),
+                             "isGoldByVariant": {"GPT|source-row": True}},
+            },
+            {
+                "configuration_id": chunk_config, "chunk_id": "chunk-b",
+                "task_id": task_id, "question_id": 0, "doc_idx": 0,
+                "text": chunk_b, "start_offset": len(chunk_a) + 1,
+                "end_offset": len(source_text), "token_count": 3,
+                "isGoldByVariant": {"GPT|source-row": False},
+                "metadata": {"doc_idx": 0, "start_offset": len(chunk_a) + 1,
+                             "end_offset": len(source_text),
+                             "isGoldByVariant": {"GPT|source-row": False}},
+            },
+        ],
+        [dataset_input],
+    )
+    chunk_metrics = metrics("chunking", chunk_config, [dataset_input])
+    chunk_node = record_configuration_node(
+        store, phase="chunking", configuration_id=chunk_config,
+        configuration={"chunk_size": 64}, strategy="fixed",
+        input_artifact_ids=[dataset_input], output_artifact_ids=[chunk_id],
+        metrics_artifact_id=chunk_metrics, status="completed",
+    )
+
+    embedding_config = "embedding-test"
+    vectors_id = store.write_parquet(
+        "embedding", "vectors",
+        [
+            {"configuration_id": embedding_config, "task_id": task_id, "chunk_id": "chunk-a",
+             "vector": [1.0, 0.0], "embedding_model": "test-embedding-model"},
+            {"configuration_id": embedding_config, "task_id": task_id, "chunk_id": "chunk-b",
+             "vector": [0.8, 0.6], "embedding_model": "test-embedding-model"},
+        ],
+        configuration_id=embedding_config, input_artifact_ids=[chunk_id],
+    )
+    query_vectors_id = store.write_parquet(
+        "embedding", "query_vectors",
+        [{"configuration_id": embedding_config, "task_id": task_id,
+          "query_text": "Where is the gold evidence?", "vector": [1.0, 0.0],
+          "embedding_model": "test-embedding-model"}],
+        configuration_id=embedding_config, input_artifact_ids=[chunk_id],
+    )
+    embedding_metrics = metrics(
+        "embedding", embedding_config, [chunk_id]
+    )
+    embedding_node = record_configuration_node(
+        store, phase="embedding", configuration_id=embedding_config,
+        configuration={"model": "test-embedding-model"}, strategy="dense",
+        input_artifact_ids=[chunk_id],
+        output_artifact_ids=[vectors_id, query_vectors_id],
+        metrics_artifact_id=embedding_metrics, status="completed",
+    )
+
+    query_config = "query-rewrite"
+    transformed_id = write(
+        "query_processing", "transformed_queries", query_config,
+        [{
+            "configuration_id": query_config, "example_id": task_id,
+            "original_query": "Where is the gold evidence?",
+            "transformed_query": "Find the sentence containing gold evidence.",
+            "subquestions": ["Find the gold evidence sentence."],
+            "transform_status": "completed", "transform_success": True,
+        }],
+        [dataset_input],
+    )
+    query_metrics = metrics("query_processing", query_config, [dataset_input])
+    query_node = record_configuration_node(
+        store, phase="query_processing", configuration_id=query_config,
+        configuration={"num_rewrites": 1}, strategy="rewriting",
+        input_artifact_ids=[dataset_input], output_artifact_ids=[transformed_id],
+        metrics_artifact_id=query_metrics, status="completed",
+    )
+
+    retrieval_config = "retrieval-dense"
+    retrieval_inputs = [chunk_id, vectors_id, query_vectors_id, transformed_id]
+    candidate_pool_id = write(
+        "retrieval", "candidate_pool", retrieval_config,
+        [
+            {"configuration_id": retrieval_config, "example_id": task_id,
+             "chunk_id": "chunk-b", "rank": 1, "score": 0.95},
+            {"configuration_id": retrieval_config, "example_id": task_id,
+             "chunk_id": "chunk-a", "rank": 2, "score": 0.80},
+        ],
+        retrieval_inputs,
+    )
+    retrieved_id = write(
+        "retrieval", "retrieved_chunks", retrieval_config,
+        [
+            {"configuration_id": retrieval_config, "example_id": task_id,
+             "chunk_id": "chunk-b", "rank": 1, "score": 0.95,
+             "text": chunk_b, "transformed_query": "Find the sentence containing gold evidence."},
+            {"configuration_id": retrieval_config, "example_id": task_id,
+             "chunk_id": "chunk-a", "rank": 2, "score": 0.80,
+             "text": chunk_a, "transformed_query": "Find the sentence containing gold evidence."},
+        ],
+        retrieval_inputs,
+    )
+    rankings_id = write(
+        "retrieval", "rankings", retrieval_config,
+        [
+            {"configuration_id": retrieval_config, "example_id": task_id,
+             "chunk_id": "chunk-b", "rank": 1, "score": 0.95},
+            {"configuration_id": retrieval_config, "example_id": task_id,
+             "chunk_id": "chunk-a", "rank": 2, "score": 0.80},
+        ],
+        retrieval_inputs,
+    )
+    retrieval_metrics = metrics("retrieval", retrieval_config, retrieval_inputs)
+    retrieval_node = record_configuration_node(
+        store, phase="retrieval", configuration_id=retrieval_config,
+        configuration={"top_k": 2}, strategy="dense",
+        input_artifact_ids=retrieval_inputs,
+        output_artifact_ids=[candidate_pool_id, retrieved_id, rankings_id],
+        metrics_artifact_id=retrieval_metrics, status="completed",
+    )
+
+    rerank_config = "rerank-cross-encoder"
+    rerank_inputs = [retrieved_id]
+    before_id = write(
+        "reranking", "rankings_before", rerank_config,
+        [
+            {"configuration_id": rerank_config, "example_id": task_id,
+             "chunk_id": "chunk-b", "rank": 1},
+            {"configuration_id": rerank_config, "example_id": task_id,
+             "chunk_id": "chunk-a", "rank": 2},
+        ],
+        rerank_inputs,
+    )
+    after_id = write(
+        "reranking", "rankings_after", rerank_config,
+        [
+            {"configuration_id": rerank_config, "example_id": task_id,
+             "chunk_id": "chunk-a", "rank": 1},
+            {"configuration_id": rerank_config, "example_id": task_id,
+             "chunk_id": "chunk-b", "rank": 2},
+        ],
+        rerank_inputs,
+    )
+    rerank_metrics = metrics("reranking", rerank_config, rerank_inputs)
+    rerank_node = record_configuration_node(
+        store, phase="reranking", configuration_id=rerank_config,
+        configuration={"candidate_k": 2}, strategy="cross_encoder",
+        input_artifact_ids=rerank_inputs,
+        output_artifact_ids=[before_id, after_id],
+        metrics_artifact_id=rerank_metrics, status="completed",
+    )
+
+    generation_config = "generation-zero-shot"
+    generation_inputs = [after_id]
+    prompt_id = write(
+        "prompting", "prompts", generation_config,
+        [{
+            "configuration_id": generation_config, "example_id": task_id,
+            "question": "Where is the gold evidence?",
+            "rendered_prompts": ["SYSTEM: Answer using the supplied context.\nUSER: Find gold evidence."],
+            "prompt_capture_status": "captured", "llm_model": "test-generator",
+        }],
+        generation_inputs,
+    )
+    answer_id = write(
+        "prompting", "generated_answers", generation_config,
+        [{
+            "configuration_id": generation_config, "example_id": task_id,
+            "answer": "The gold evidence is in the first passage.",
+            "reference_answer": "Gold evidence is stated in the first passage.",
+        }],
+        generation_inputs,
+    )
+    generation_metrics = metrics("prompting", generation_config, generation_inputs)
+    prompt_node = record_configuration_node(
+        store, phase="prompting", configuration_id=generation_config,
+        configuration={"prompt_template": "zero_shot"}, strategy="zero_shot",
+        input_artifact_ids=generation_inputs,
+        output_artifact_ids=[prompt_id, answer_id],
+        metrics_artifact_id=generation_metrics, status="completed",
+    )
+
+    assert embedding_node["node_id"] in retrieval_node["parent_node_ids"]
+    assert query_node["node_id"] in retrieval_node["parent_node_ids"]
+    assert chunk_node["node_id"] in retrieval_node["parent_node_ids"]
+    assert rerank_node["node_id"] in prompt_node["parent_node_ids"]
+
+    sample = SimpleNamespace(
+        sample_id="source-row",
+        task_id=task_id,
+        question="Where is the gold evidence?",
+        documents=[source_text],
+        original_data={
+            "_ragbench_task": {
+                "response_variants": [{
+                    "source_record_id": "source-row",
+                    "generation_model_name": "gpt-4.1",
+                    "response": "Original GPT reference answer.",
+                }]
+            }
+        },
+        gold_variants=[{
+            "sample_id": "source-row",
+            "generation_model_name": "GPT",
+            "annotating_model_name": "claude-3",
+            "source_record_ids": ["source-row"],
+            "documents_sentences": [[["s1", "Gold evidence"]]],
+            "all_relevant_sentence_keys": ["s1"],
+        }],
+        metadata={},
+    )
+    monkeypatch.setattr(
+        frontend_server, "_cached_dataset_samples", lambda *_args: (sample,)
+    )
+    monkeypatch.setattr(
+        phase_engines, "_gold_source_spans",
+        lambda _sample: {"GPT|source-row": {0: [(0, len("Gold evidence"))]}},
+    )
+
+    with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as flow_client:
+        response = flow_client.get("/api/flow", params={"experiment": experiment_id})
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["sequence"]["label"] == (
+        "fixed-rewrite-dense-cross-encoder-zero-shot"
+    )
+    assert payload["sequence"]["complete"] is True
+    assert payload["phases"]["embedding"]["points"][0]["cosine_distance"] == 0.0
+    assert payload["phases"]["embedding"]["points"][0]["gold_models"] == ["GPT"]
+    assert payload["phases"]["query_processing"]["transformed_query"] == (
+        "Find the sentence containing gold evidence."
+    )
+    assert [item["chunk_id"] for item in payload["phases"]["retrieval"]["ranking"]] == [
+        "chunk-b", "chunk-a"
+    ]
+    assert [item["chunk_id"] for item in payload["phases"]["reranking"]["before"]] == [
+        "chunk-b", "chunk-a"
+    ]
+    assert [item["chunk_id"] for item in payload["phases"]["reranking"]["after"]] == [
+        "chunk-a", "chunk-b"
+    ]
+    assert payload["phases"]["generation"]["prompt"].startswith("SYSTEM:")
+    assert payload["phases"]["generation"]["answer"].startswith("The gold evidence")
+    assert payload["phases"]["generation"]["reference_answer"].startswith("Gold evidence")
+    assert payload["phases"]["generation"]["references"][0]["model"] == "gpt-4.1"
