@@ -890,7 +890,7 @@ def run_chunking_phase(
                     alignment=alignment,
                 )
                 gold_metrics = calcola_metriche_chunking_gold(
-                    documents, task_nodes, alignment, exact_ranges
+                    task_documents, task_nodes, alignment, exact_ranges
                 )
                 metric = {**common_metrics, "gold": gold_metrics}
                 variant_metrics["canonical"] = metric
