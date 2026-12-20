@@ -39,6 +39,7 @@ def test_static_shell_and_assets(client: TestClient) -> None:
         "js/pages/validation.js",
         "js/pages/test-results.js",
         "js/pages/explorer.js",
+        "js/pages/flow.js",
         "js/pages/lineage.js",
         "js/pages/comparison.js",
         "js/pages/runs.js",
