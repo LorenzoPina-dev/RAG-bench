@@ -137,7 +137,11 @@ def test_live_analytics_explains_skipped_chunking_and_keeps_gold_variants_separa
     assert "observed minimum 17, required 20" in skipped["skip_reason"]
     assert skipped["minimum_chunks_per_question"] == 17
     assert skipped["under_minimum_task_count"] == 1
-    assert skipped["primary_metric"] == 0.6
+    assert skipped["primary_metric"] is None
+    assert skipped["primary_metric_by_annotator"]["GPT"]["value"] == 0.6
+    assert skipped["primary_metric_by_annotator"]["Claude"]["value"] == 0.7
+    assert skipped["metrics_summary"]["gold_span_integrity_single_chunk__annotator__GPT"]["count"] == 1
+    assert skipped["metrics_summary"]["gold_span_integrity_single_chunk__annotator__Claude"]["count"] == 1
     assert skipped["annotator_metrics"]["GPT"]["gold_sentence_fragmentation_rate"] == 0.2
     assert skipped["annotator_metrics"]["Claude"]["gold_sentence_fragmentation_rate"] == 0.4
 
