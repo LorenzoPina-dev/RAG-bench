@@ -69,6 +69,17 @@ def normalize_text(value: Any) -> str:
     return " ".join(text.split()).casefold()
 
 
+def generation_model_family(value: Any) -> str:
+    """Map response-generation model IDs to stable comparison labels."""
+    name = str(value or "").strip()
+    normalized = name.casefold()
+    if "claude" in normalized:
+        return "Claude"
+    if "gpt" in normalized or "openai" in normalized:
+        return "GPT"
+    return name or "unknown"
+
+
 def normalize_documents(value: Any) -> list[str]:
     if value is None:
         return []
@@ -207,18 +218,23 @@ def canonicalize_task_records(
             for row, payload in zip(variants, payloads)
         ]
         identity = identities[task_id]
-        # A gold annotation is defined by annotator + source sentences + relevant keys.
-        # TechQA repeats each task once per response generator: identical gold on those
-        # rows is one annotation, not two. Preserve genuinely distinct annotators or
-        # different gold sets, while retaining every source row for provenance.
+        # Retrieval metrics are compared by the model that generated the source
+        # response, not by the model that annotated it. Identical gold labels on
+        # GPT and Claude response rows remain two independently reported variants.
+        # Repeated rows from the same generator with the same gold are deduplicated.
         unique_annotations: dict[str, dict[str, Any]] = {}
         for row, signature, gold_signature, payload in zip(
             variants, signatures, gold_signatures, payloads
         ):
-            annotator = str(payload.get("annotating_model_name") or "unknown")
+            generation_model = generation_model_family(
+                row.get("generation_model_name")
+            )
             annotation_key = stable_hash(
-                {"annotator": annotator, "gold_signature": gold_signature},
-                namespace="ragbench.gold-annotator-variant.v1",
+                {
+                    "generation_model_name": generation_model,
+                    "gold_signature": gold_signature,
+                },
+                namespace="ragbench.gold-generation-variant.v1",
             )
             if annotation_key not in unique_annotations:
                 unique_annotations[annotation_key] = {
@@ -226,10 +242,12 @@ def canonicalize_task_records(
                     "source_record_ids": [row.get("id")],
                     "signature": signature,
                     "gold_signature": gold_signature,
+                    "generation_model_name": generation_model,
                     "annotating_model_name": payload.get("annotating_model_name"),
                     "source_rows": [{
                         "source_record_id": row.get("id"),
                         "generation_model_name": row.get("generation_model_name"),
+                        "annotating_model_name": payload.get("annotating_model_name"),
                     }],
                     "payload": payload,
                 }
@@ -238,6 +256,7 @@ def canonicalize_task_records(
                 unique_annotations[annotation_key]["source_rows"].append({
                     "source_record_id": row.get("id"),
                     "generation_model_name": row.get("generation_model_name"),
+                    "annotating_model_name": payload.get("annotating_model_name"),
                 })
 
         annotation_variants = list(unique_annotations.values())
