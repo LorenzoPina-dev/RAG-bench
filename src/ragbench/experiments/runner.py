@@ -281,6 +281,10 @@ def _validate_phase_task_coverage(
     """Reject completed phase results unless every selected task has one detail row."""
     details = result.get("dettagli")
     expected_count = len(samples)
+    if expected_count == 0:
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: the selected cohort is empty."
+        )
     if not isinstance(details, list):
         raise ValueError(
             f"{phase}/{configuration_id} cannot be completed: per-task details "
