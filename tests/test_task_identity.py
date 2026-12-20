@@ -149,3 +149,22 @@ def test_reordered_source_documents_are_distinct_tasks():
     )
     assert len(canonical) == 2
     assert canonical[0]["task_id"] != canonical[1]["task_id"]
+
+
+def test_repeated_same_generator_and_same_gold_still_deduplicate():
+    first = techqa_record("1", "GPT answer")
+    second = techqa_record("3", "Another GPT answer")
+    second["generation_model_name"] = "gpt-4o"
+    first["generation_model_name"] = "gpt-4.1"
+
+    canonical, _ = canonicalize_task_records(
+        [first, second], dataset="techqa", split="validation"
+    )
+    task = canonical[0]["_ragbench_task"]
+
+    assert len(canonical) == 1
+    assert len(task["annotation_variants"]) == 1
+    variant = task["annotation_variants"][0]
+    assert variant["generation_model_name"] == "GPT"
+    assert variant["source_record_ids"] == ["1", "3"]
+    assert len(task["response_variants"]) == 2
