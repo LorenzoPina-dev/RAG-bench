@@ -15,7 +15,10 @@ from typing import Any, Mapping, Sequence
 
 from ragbench.core.configuration import generate_phase_configs
 from ragbench.datasets import assegna_chunk_ids, costruisci_documenti
-from ragbench.evaluation.metrics.chunking import calcola_metriche_chunking
+from ragbench.evaluation.metrics.chunking import (
+    calcola_metriche_chunking_comune,
+    calcola_metriche_chunking_gold,
+)
 from ragbench.evaluation.metrics.embedding import calcola_metriche_embedding
 from ragbench.evaluation.metrics.query_processing import calcola_metriche_query_processing
 from ragbench.storage.manager import ExperimentStore, make_result_record
@@ -833,18 +836,31 @@ def run_chunking_phase(
             )
             variant_metrics: dict[str, Any] = {}
             computed: list[dict[str, Any]] = []
+            documents = list(getattr(sample, "documents", None) or [])
+            target_chunk_size = params.get("chunk_size", params.get("max_chunk_size"))
             if variants:
+                first_alignment = alignment_engine.align_index(
+                    question_id, task_nodes, gold_variant=variants[0]
+                )
+                common_metrics, exact_ranges = calcola_metriche_chunking_comune(
+                    documents,
+                    task_nodes,
+                    target_chunk_size=target_chunk_size,
+                    expected_task_id=task,
+                    alignment=first_alignment,
+                )
                 for variant_index, variant in enumerate(variants, start=1):
-                    alignment = alignment_engine.align_index(
-                        question_id, task_nodes, gold_variant=variant
+                    alignment = (
+                        first_alignment
+                        if variant_index == 1
+                        else alignment_engine.align_index(
+                            question_id, task_nodes, gold_variant=variant
+                        )
                     )
-                    metric = calcola_metriche_chunking(
-                        list(getattr(sample, "documents", None) or []),
-                        task_nodes,
-                        target_chunk_size=params.get("chunk_size", params.get("max_chunk_size")),
-                        expected_task_id=task,
-                        alignment=alignment,
+                    gold_metrics = calcola_metriche_chunking_gold(
+                        documents, task_nodes, alignment, exact_ranges
                     )
+                    metric = {**common_metrics, "gold": gold_metrics}
                     annotator = str(variant.get("annotating_model_name") or "").strip()
                     key = annotator or f"variant_{variant_index}"
                     if key in variant_metrics:
@@ -853,13 +869,17 @@ def run_chunking_phase(
                     computed.append(metric)
             else:
                 alignment = alignment_engine.align_index(question_id, task_nodes)
-                metric = calcola_metriche_chunking(
-                    list(getattr(sample, "documents", None) or []),
+                common_metrics, exact_ranges = calcola_metriche_chunking_comune(
+                    documents,
                     task_nodes,
-                    target_chunk_size=params.get("chunk_size", params.get("max_chunk_size")),
+                    target_chunk_size=target_chunk_size,
                     expected_task_id=task,
                     alignment=alignment,
                 )
+                gold_metrics = calcola_metriche_chunking_gold(
+                    documents, task_nodes, alignment, exact_ranges
+                )
+                metric = {**common_metrics, "gold": gold_metrics}
                 variant_metrics["canonical"] = metric
                 computed.append(metric)
 
