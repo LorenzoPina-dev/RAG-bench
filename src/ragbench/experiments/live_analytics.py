@@ -1129,6 +1129,7 @@ def build_live_analytics(
                     **row_base,
                     "eligible": bool(eligible),
                     "primary_metric": primary,
+                    "primary_metric_task_count": int(primary_summary.get("count") or 0),
                     "mean_gold_span_integrity_single_chunk": primary,
                     "mean_gold_span_coverage": _mean([
                         (((item.get("gold") or {}).get("gold_span_coverage")))
