@@ -230,7 +230,14 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
                         "chunk_size": 128,
                         "chunk_overlap": 26,
                     },
-                }
+                },
+                {
+                    "strategy": "recursive",
+                    "configuration": {
+                        "chunk_size": 64,
+                        "chunk_overlap": 13,
+                    },
+                },
             ]
         },
         "disable_ragas": True,
@@ -257,7 +264,10 @@ def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path
     assert grid == {
         "chunking": {
             "recursive": {
-                "variants": [{"chunk_size": 128, "chunk_overlap": 26}]
+                "variants": [
+                    {"chunk_size": 128, "chunk_overlap": 26},
+                    {"chunk_size": 64, "chunk_overlap": 13},
+                ]
             }
         }
     }
