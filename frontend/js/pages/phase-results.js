@@ -140,7 +140,11 @@
       phase === 'chunking'
         ? ((options.find(([key]) => key.startsWith('gold_span_integrity_single_chunk')) || [null])[0])
         : ['retrieval', 'reranking'].includes(phase)
-          ? ((options.find(([key]) => key.startsWith('sentence_ndcg__annotator__')) || [null])[0])
+          ? ((
+              options.find(([key]) => key.startsWith('sentence_ndcg__annotator__'))
+              || options.find(([key]) => key === 'sentence_ndcg')
+              || [null]
+            )[0])
           : null
     );
     let selected = view.metricByPhase[phase];
