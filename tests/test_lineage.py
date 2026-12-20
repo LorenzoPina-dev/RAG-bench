@@ -99,3 +99,55 @@ def test_single_model_embedding_nodes_reference_aggregate_vector_artifact(tmp_pa
     assert metrics_id in nodes[0]["output_artifact_ids"]
     assert "embedding/vectors_embedding-fixed" not in store.metadata["stages"]
     assert "embedding/metrics_embedding-fixed" not in store.metadata["stages"]
+
+
+
+def test_copy_completed_prefix_keeps_lineage_nodes_isolated_between_siblings(tmp_path):
+    from ragbench.experiments.lineage import record_configuration_node
+    from ragbench.experiments.multiphase import _copy_completed_prefix
+
+    source = ExperimentStore(tmp_path, "branch-parent")
+    record_configuration_node(
+        source,
+        phase="chunking",
+        configuration_id="chunk-a",
+        configuration={"strategy": "fixed", "chunk_size": 64},
+        input_artifact_ids=["dataset-input"],
+        status="completed",
+    )
+
+    child_a = _copy_completed_prefix(
+        source,
+        "branch-a",
+        str(tmp_path),
+        branch_metadata={
+            "parent_experiment_id": source.experiment_id,
+            "branch_from_phase": "chunking",
+            "branch_configuration_id": "chunk-a",
+        },
+        resume=False,
+    )
+    child_b = _copy_completed_prefix(
+        source,
+        "branch-b",
+        str(tmp_path),
+        branch_metadata={
+            "parent_experiment_id": source.experiment_id,
+            "branch_from_phase": "chunking",
+            "branch_configuration_id": "chunk-a",
+        },
+        resume=False,
+    )
+
+    sibling_node = record_configuration_node(
+        child_a,
+        phase="retrieval",
+        configuration_id="retrieval-a",
+        configuration={"strategy": "dense", "top_k": 5},
+        input_artifact_ids=["chunk-artifact"],
+        status="completed",
+    )
+
+    assert sibling_node["node_id"] in child_a.metadata["lineage_nodes"]
+    assert sibling_node["node_id"] not in child_b.metadata["lineage_nodes"]
+    assert sibling_node["node_id"] not in source.metadata["lineage_nodes"]
