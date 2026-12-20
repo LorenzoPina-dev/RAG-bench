@@ -233,6 +233,151 @@ def load_node_task_records(
     return []
 
 
+
+def load_node_task_record(
+    root: str | Path,
+    experiment_id: str,
+    node_id: str,
+    task_id: str,
+) -> dict[str, Any] | None:
+    """Load one task's metrics and linked outputs without materializing other tasks."""
+    root_path = Path(root)
+    task_id = str(task_id)
+
+    def read_stage_records(
+        store_path: Path,
+        stage: Mapping[str, Any],
+    ) -> list[dict[str, Any]]:
+        reference = stage.get("artifact_ref")
+        if isinstance(reference, Mapping):
+            source_id = str(reference.get("experiment_id") or "")
+            relative = Path(str(reference.get("artifact") or ""))
+            if (
+                not source_id or Path(source_id).name != source_id
+                or relative.is_absolute() or ".." in relative.parts or not relative.parts
+            ):
+                raise ValueError("Invalid DAG artifact reference.")
+            source_root = (root_path / source_id).resolve()
+            artifact_path = (source_root / relative).resolve()
+            if source_root not in artifact_path.parents:
+                raise ValueError("DAG artifact reference escapes its source store.")
+        else:
+            relative = Path(str(stage.get("artifact") or ""))
+            if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+                raise ValueError("Invalid DAG artifact path.")
+            artifact_path = (store_path / relative).resolve()
+            if store_path.resolve() not in artifact_path.parents:
+                raise ValueError("DAG artifact path escapes its store.")
+        if not artifact_path.is_file():
+            return []
+
+        # scalar_columns() stores task_id / example_id alongside record_json.
+        # Use the scalar index when available, especially for large embedding
+        # artifacts where loading all vectors for every UI selection is wasteful.
+        try:
+            import pyarrow.parquet as pq
+
+            schema = pq.read_schema(artifact_path)
+            filter_field = next(
+                (
+                    field for field in ("task_id", "example_id", "sample_id")
+                    if field in schema.names
+                ),
+                None,
+            )
+            if filter_field:
+                table = pq.read_table(
+                    artifact_path,
+                    columns=["record_json"],
+                    filters=[(filter_field, "=", task_id)],
+                )
+                return [
+                    json.loads(value)
+                    for value in table.column("record_json").to_pylist()
+                    if value
+                ]
+        except Exception:
+            # Older artifacts may not expose scalar columns consistently.
+            pass
+
+        from ragbench.storage.parquet import read_records
+
+        rows = read_records(artifact_path)
+        return [
+            row for row in rows
+            if str(
+                row.get("task_id")
+                or row.get("example_id")
+                or row.get("sample_id")
+                or ""
+            ) == task_id
+        ]
+
+    for store_path, metadata in _stores(root_path, experiment_id):
+        node = (metadata.get("lineage_nodes") or {}).get(node_id)
+        if not isinstance(node, dict):
+            continue
+        metrics_artifact_id = node.get("metrics_artifact_id")
+        if not metrics_artifact_id:
+            return None
+        stages = metadata.get("stages") or {}
+        metrics_stage = next(
+            (
+                stage for stage in stages.values()
+                if stage.get("artifact_id") == metrics_artifact_id
+            ),
+            None,
+        )
+        if metrics_stage is None:
+            return None
+        metric_records = read_stage_records(store_path, metrics_stage)
+        metric_record = next(
+            (
+                record for record in metric_records
+                if str(
+                    record.get("example_id")
+                    or record.get("task_id")
+                    or record.get("sample_id")
+                    or ""
+                ) == task_id
+            ),
+            None,
+        )
+        if metric_record is None:
+            return None
+
+        linked_stages = {
+            str(name).split("/", 1)[1]: stage
+            for name, stage in stages.items()
+            if stage.get("artifact_id") in set(node.get("output_artifact_ids") or [])
+            and stage.get("artifact_id") != metrics_artifact_id
+        }
+        task_artifacts: dict[str, Any] = {}
+        for artifact_name, stage in linked_stages.items():
+            matches = read_stage_records(store_path, stage)
+            if matches:
+                task_artifacts[artifact_name] = (
+                    matches[0] if len(matches) == 1 else matches
+                )
+
+        return {
+            "task_id": task_id,
+            "status": str(metric_record.get("status") or "completed"),
+            "execution_time_s": metric_record.get("execution_time"),
+            "metrics": json.dumps(
+                metric_record.get("metrics") or {},
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            ),
+            "_record": {
+                **dict(metric_record),
+                "task_artifacts": task_artifacts,
+            },
+        }
+    return None
+
+
 def _lineage_figure(nodes):
     """Render the saved phase/configuration dependency graph."""
     import plotly.graph_objects as go
