@@ -19,10 +19,8 @@ from ragbench.evaluation.metrics import (
 )
 from ragbench.pipeline.evaluation.levels import (
     valuta_evidenza,
-    valuta_chunking,
     valuta_chunking_comune,
     valuta_chunking_gold,
-    valuta_embedding,
     valuta_embedding_comune,
     valuta_embedding_gold,
     valuta_generazione,
