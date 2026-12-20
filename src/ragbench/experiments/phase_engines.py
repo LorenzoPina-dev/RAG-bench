@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 
 from ragbench.core.configuration import generate_phase_configs
 from ragbench.datasets import assegna_chunk_ids, costruisci_documenti
+from ragbench.datasets.normalization import generation_model_family
 from ragbench.evaluation.metrics.chunking import (
     calcola_metriche_chunking_comune,
     calcola_metriche_chunking_gold,
@@ -196,9 +197,12 @@ def _gold_source_spans(sample: Any) -> dict[str, dict[int, list[tuple[int, int]]
                 or []
             ) if value not in (None, "")
         }
-        annotator = str(variant.get("annotating_model_name") or f"variant_{variant_index}")
+        generation_model = generation_model_family(
+            variant.get("generation_model_name")
+            or variant.get("annotating_model_name")
+        )
         source_ids = list(variant.get("source_record_ids") or [])
-        variant_key = annotator + (
+        variant_key = generation_model + (
             "|" + ",".join(str(value) for value in source_ids) if source_ids else ""
         )
         per_document: dict[int, list[tuple[int, int]]] = defaultdict(list)
@@ -839,14 +843,14 @@ def run_chunking_phase(
             )
             variant_metrics: dict[str, Any] = {}
             computed: list[dict[str, Any]] = []
-            documents = list(getattr(sample, "documents", None) or [])
+            task_documents = list(getattr(sample, "documents", None) or [])
             target_chunk_size = params.get("chunk_size", params.get("max_chunk_size"))
             if variants:
                 first_alignment = alignment_engine.align_index(
                     question_id, task_nodes, gold_variant=variants[0]
                 )
                 common_metrics, exact_ranges = calcola_metriche_chunking_comune(
-                    documents,
+                    task_documents,
                     task_nodes,
                     target_chunk_size=target_chunk_size,
                     expected_task_id=task,
@@ -861,11 +865,14 @@ def run_chunking_phase(
                         )
                     )
                     gold_metrics = calcola_metriche_chunking_gold(
-                        documents, task_nodes, alignment, exact_ranges
+                        task_documents, task_nodes, alignment, exact_ranges
                     )
                     metric = {**common_metrics, "gold": gold_metrics}
-                    annotator = str(variant.get("annotating_model_name") or "").strip()
-                    key = annotator or f"variant_{variant_index}"
+                    generation_model = generation_model_family(
+                        variant.get("generation_model_name")
+                        or variant.get("annotating_model_name")
+                    )
+                    key = generation_model or f"variant_{variant_index}"
                     if key in variant_metrics:
                         key = f"{key}#{variant_index}"
                     # Shared chunk structure is persisted once in
@@ -876,7 +883,7 @@ def run_chunking_phase(
             else:
                 alignment = alignment_engine.align_index(question_id, task_nodes)
                 common_metrics, exact_ranges = calcola_metriche_chunking_comune(
-                    documents,
+                    task_documents,
                     task_nodes,
                     target_chunk_size=target_chunk_size,
                     expected_task_id=task,
@@ -1705,8 +1712,11 @@ def run_embedding_phase(
                     alignment=alignment,
                     expected_dim=expected_embedding_dim,
                 )
-                annotator = str(variant.get("annotating_model_name") or "").strip()
-                key = annotator or f"variant_{variant_index}"
+                generation_model = generation_model_family(
+                    variant.get("generation_model_name")
+                    or variant.get("annotating_model_name")
+                )
+                key = generation_model or f"variant_{variant_index}"
                 if key in by_annotator:
                     key = f"{key}#{variant_index}"
                 by_annotator[key] = variant_metrics
