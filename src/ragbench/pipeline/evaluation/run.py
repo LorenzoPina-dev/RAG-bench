@@ -402,6 +402,15 @@ def valuta_su_dataset(
                 "positive_negative_margin", "mean_negative_similarity",
                 "positive_non_gold_similarity_gap_reason",
                 "positive_negative_margin_reason",
+                "n_vectors_without_chunk_alignment",
+                "n_total_candidate_pairs",
+                "n_sampled_candidate_pairs",
+                "n_valid_cosine_pairs",
+                "pair_sampling_fraction",
+                "pair_sampling_seed",
+                "pair_sampling_strategy",
+                "similarity_scope",
+                "similarity_interpretation",
             ):
                 embedding_diagnostics.pop(gold_key, None)
 
