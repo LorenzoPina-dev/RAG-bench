@@ -262,10 +262,17 @@ def valuta_su_dataset(
                 profiler.registra(fase.removesuffix("_s"), secondi)
 
         retrieved_ids = [r.chunk_id for r in esito.retrieved]
-        valutazione = valuta_retrieval(
-            retrieved_ids, alignment, k, cfg.retrieval_mode
+        # Retrieval, chunks and vectors are computed once. Only the
+        # gold-dependent metric pass below is repeated for independent annotators.
+        nodes_by_question = getattr(pipeline, "_nodi_per_domanda", None)
+        task_nodes = (
+            nodes_by_question.get(idx, [])
+            if isinstance(nodes_by_question, dict)
+            else [
+                node for node in pipeline.indice.nodes
+                if int((node.metadata or {}).get("question_id", -1)) == idx
+            ]
         )
-        valutazioni.append(valutazione)
 
         # The retrieval run is shared: each annotator evaluates the exact same
         # ranked chunks against an independent gold set. Never union qrels.
@@ -294,6 +301,14 @@ def valuta_su_dataset(
             variant_retrieval = valuta_retrieval(
                 retrieved_ids, variant_alignment, k, cfg.retrieval_mode
             )
+            variant_chunking = valuta_chunking(
+                sample.documents,
+                task_nodes,
+                cfg,
+                alignment=variant_alignment,
+                task_id=str(getattr(sample, "task_id", "") or ""),
+            )
+            variant_embedding = valuta_embedding(task_nodes, variant_alignment)
             variant_evidence = valuta_evidenza(
                 variant_alignment,
                 esito.retrieved,
@@ -333,6 +348,8 @@ def valuta_su_dataset(
                     variant_alignment.unmapped_gold_sentence_ids
                 ),
                 "retrieval": variant_retrieval,
+                "chunking": variant_chunking,
+                "embedding": variant_embedding,
                 "evidence": variant_evidence,
                 # Keep every gold-dependent retrieval checkpoint attached to
                 # the exact annotation used to score it. These rankings are
@@ -344,35 +361,53 @@ def valuta_su_dataset(
                 "retrieval_deltas": variant_intermediate.get("reranking_delta"),
             })
 
-        evidence_diagnostics = valuta_evidenza(
-            alignment,
-            esito.retrieved,
-            source_documents=sample.documents,
-            requested_k=k,
-        )
+        # Reuse the already-computed annotator metric pass. Do not execute
+        # a third, arbitrary "canonical" pass for tasks with multiple gold sets.
+        if len(annotator_details) == 1:
+            selected_gold = annotator_details[0]
+            valutazione = selected_gold["retrieval"]
+            evidence_diagnostics = selected_gold["evidence"]
+            chunking_diagnostics = selected_gold["chunking"]
+            embedding_diagnostics = selected_gold["embedding"]
+        else:
+            reason = "multiple_gold_variants_require_annotator_specific_metrics"
+            valutazione = {
+                level: {
+                    "level": level,
+                    "evaluable": False,
+                    "reason": reason,
+                    "metrics": {},
+                }
+                for level in (
+                    "chunk", "sentence", "chunk_strict", "chunk_inclusive",
+                    "sentence_strict", "sentence_inclusive",
+                )
+            }
+            evidence_diagnostics = {
+                "evaluable": False,
+                "reason": reason,
+                "gold_evidence_strict": {"evaluable": False, "reason": reason},
+                "gold_evidence_inclusive": {"evaluable": False, "reason": reason},
+            }
+            # Non-gold chunk/vector diagnostics are common across annotators;
+            # keep one copy in the shared section and retain gold metrics only
+            # in each annotator's independent payload.
+            chunking_diagnostics = dict(annotator_details[0]["chunking"])
+            chunking_diagnostics["gold"] = {"evaluable": False, "reason": reason}
+            embedding_diagnostics = dict(annotator_details[0]["embedding"])
+            for gold_key in (
+                "positive_non_gold_similarity_gap", "mean_positive_similarity",
+                "mean_non_gold_pair_similarity", "n_positive_pairs",
+                "n_non_gold_pairs", "n_negative_pairs",
+                "positive_negative_margin", "mean_negative_similarity",
+                "positive_non_gold_similarity_gap_reason",
+                "positive_negative_margin_reason",
+            ):
+                embedding_diagnostics.pop(gold_key, None)
+
+        valutazioni.append(valutazione)
         evidence_diagnostics_all.append(evidence_diagnostics)
-
-        # PipelineRAG creates this question-local grouping once. Reuse it
-        # rather than scanning the complete index for every task.
-        nodes_by_question = getattr(pipeline, "_nodi_per_domanda", None)
-        task_nodes = (
-            nodes_by_question.get(idx, [])
-            if isinstance(nodes_by_question, dict)
-            else [
-                node for node in pipeline.indice.nodes
-                if int((node.metadata or {}).get("question_id", -1)) == idx
-            ]
-        )
-        chunking_diagnostics = valuta_chunking(
-            sample.documents,
-            task_nodes,
-            cfg,
-            alignment=alignment,
-            task_id=str(getattr(sample, "task_id", "") or ""),
-        )
         chunking_diagnostics_all.append(chunking_diagnostics)
-
-        embedding_diagnostics = valuta_embedding(task_nodes, alignment)
         embedding_diagnostics_all.append(embedding_diagnostics)
 
         query_processing_diagnostics = valuta_query_processing(question, esito)
@@ -384,8 +419,21 @@ def valuta_su_dataset(
         generation_diagnostics = valuta_generazione(esito.answer, reference, cfg)
         generation_diagnostics_all.append(generation_diagnostics)
 
-        retrieval_intermediate = valuta_retrieval_intermedio(
-            esito, alignment, cfg, sample.documents, k
+        retrieval_intermediate = (
+            {
+                "candidate_pool": annotator_details[0]["candidate_pool_retrieval"],
+                "before_reranking": annotator_details[0]["retrieval_before_reranking"],
+                "before_budget": annotator_details[0]["retrieval_before_context_budget"],
+                "before_budget_evidence": annotator_details[0]["evidence_before_context_budget"],
+                "reranking_delta": annotator_details[0]["retrieval_deltas"],
+            }
+            if len(annotator_details) == 1 else {
+                "candidate_pool": None,
+                "before_reranking": None,
+                "before_budget": None,
+                "before_budget_evidence": None,
+                "reranking_delta": None,
+            }
         )
         candidate_pool_evaluation = retrieval_intermediate["candidate_pool"]
         before_reranking_evaluation = retrieval_intermediate["before_reranking"]
