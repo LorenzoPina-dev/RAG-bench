@@ -884,7 +884,8 @@ def run_chunking_phase(
                      "task": task, "metrics": base}, 64
                 ),
                 metrics={"chunking": base, "chunking_metrics": base,
-                         "by_annotator": variant_metrics, "n_chunks": n_chunks},
+                         "by_annotator": variant_metrics, "n_chunks": n_chunks,
+                         "annotation_variant_count": len(variants)},
                 execution_time=elapsed,
                 model_name=(benchmark_config.settings.embedding_model
                             if strategy == "semantic" else None),
@@ -1812,7 +1813,11 @@ def run_embedding_phase(
                 {"phase": "embedding", "config": row["configuration_id"],
                  "task": task, "diagnostics": diagnostic}, 64
             ),
-            metrics={"embedding": diagnostic, "embedding_metrics": diagnostic},
+            metrics={
+                "embedding": diagnostic,
+                "embedding_metrics": diagnostic,
+                "annotation_variant_count": len(variants),
+            },
             execution_time=task_elapsed,
             model_name=model_name,
             model_version="configured",
