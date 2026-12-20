@@ -287,3 +287,87 @@ def test_query_processing_diagnostics_recovers_legacy_transform_failures():
     assert diagnostics["fallback_tasks"] == 1
     assert diagnostics["passthrough_tasks"] == 1
     assert "legacy-failed-task" in diagnostics["error_summary"]
+
+
+
+def test_live_analytics_recovers_metrics_from_configuration_output_artifact(tmp_path):
+    store = ExperimentStore(tmp_path, "metric-recovery")
+    configuration_id = "retrieval-top-k-5"
+    task_record = {
+        "experiment_id": store.experiment_id,
+        "example_id": "question-1",
+        "phase": "retrieval",
+        "strategy": "dense",
+        "configuration_id": configuration_id,
+        "configuration": {"top_k": 5},
+        "execution_time": 1.25,
+        "status": "completed",
+        "metrics": {
+            "retrieval": {
+                "sentence_strict": {
+                    "evaluable": True,
+                    "metrics": {"ndcg": 0.75},
+                }
+            }
+        },
+    }
+    metrics_artifact_id = store.write_parquet(
+        "retrieval",
+        f"metrics_{configuration_id}",
+        [task_record],
+        configuration_id=configuration_id,
+        input_artifact_ids=["chunk-artifact"],
+    )
+    record_configuration_node(
+        store,
+        phase="retrieval",
+        configuration_id=configuration_id,
+        configuration={"top_k": 5},
+        input_artifact_ids=["chunk-artifact"],
+        output_artifact_ids=[metrics_artifact_id],
+        metrics_artifact_id="sha256:missing-or-stale-metrics-reference",
+        status="completed",
+    )
+
+    analytics = build_live_analytics(
+        tmp_path, store.experiment_id, [(store.root, store.metadata)]
+    )
+    row = next(
+        item for item in analytics["phases"]
+        if item["configuration_id"] == configuration_id
+    )
+
+    assert row["status"] == "completed"
+    assert row["task_count"] == 1
+    assert row["primary_metric"] == 0.75
+    assert row["execution_time_mean_s"] == 1.25
+    assert row["metrics_artifact"] == f"metrics_{configuration_id}"
+    assert "recuperate" in row["metrics_diagnostic"]
+
+
+def test_live_analytics_explains_completed_node_without_metric_artifacts(tmp_path):
+    store = ExperimentStore(tmp_path, "metric-artifact-missing")
+    configuration_id = "retrieval-top-k-10"
+    record_configuration_node(
+        store,
+        phase="retrieval",
+        configuration_id=configuration_id,
+        configuration={"top_k": 10},
+        input_artifact_ids=["chunk-artifact"],
+        output_artifact_ids=[],
+        metrics_artifact_id=None,
+        status="completed",
+    )
+
+    analytics = build_live_analytics(
+        tmp_path, store.experiment_id, [(store.root, store.metadata)]
+    )
+    row = next(
+        item for item in analytics["phases"]
+        if item["configuration_id"] == configuration_id
+    )
+
+    assert row["status"] == "completed"
+    assert row["task_count"] == 0
+    assert row["primary_metric"] is None
+    assert "Nessun artifact metrico" in row["metrics_diagnostic"]
