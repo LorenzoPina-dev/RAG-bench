@@ -208,6 +208,8 @@ def _phase_records(
             if key in by_annotator:
                 key = f"{key}#{variant_index}"
             variant_metrics = {
+                "chunking": variant.get("chunking"),
+                "embedding": variant.get("embedding"),
                 "retrieval": variant.get("retrieval"),
                 "candidate_pool": variant.get("candidate_pool_retrieval"),
                 "retrieval_before_reranking": variant.get("retrieval_before_reranking"),
