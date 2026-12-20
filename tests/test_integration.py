@@ -16,6 +16,7 @@ from ragbench.datasets.loader import (
     costruisci_documenti,
     normalizza_campione,
 )
+from ragbench.datasets.normalization import canonicalize_task_records
 from ragbench.chunking import crea_splitter
 from ragbench.framework import _annota_provenienza
 from ragbench.evaluation.validation.ground_truth import GroundTruthAlignmentEngine
@@ -219,3 +220,104 @@ def test_retrieval_only_does_not_score_a_non_generated_answer(monkeypatch):
         assert generation["exact_match"] is None
         assert generation["token_f1"] is None
         assert generation["generation_metrics_reason"] == "generation_disabled"
+
+
+def test_dual_gold_metrics_are_scored_per_annotator_after_one_shared_retrieval():
+    sentence_gpt = "The pump failed after overheating during normal operation."
+    sentence_claude = "The valve remained operational during the full inspection."
+    common = {
+        "question": "Which component failed?",
+        "documents": [sentence_gpt, sentence_claude],
+        "documents_sentences": [
+            [["0a", sentence_gpt]],
+            [["1a", sentence_claude]],
+        ],
+        "all_utilized_sentence_keys": [],
+        "response": "A generated answer.",
+    }
+    source_rows = [
+        {
+            **common,
+            "id": "dual-gpt",
+            "all_relevant_sentence_keys": ["0a"],
+            "annotating_model_name": "GPT",
+            "generation_model_name": "GPT",
+        },
+        {
+            **common,
+            "id": "dual-claude",
+            "all_relevant_sentence_keys": ["1a"],
+            "annotating_model_name": "Claude",
+            "generation_model_name": "Claude",
+        },
+    ]
+    canonical, audit = canonicalize_task_records(
+        source_rows, dataset="techqa", split="validation"
+    )
+    assert audit["conflicting_annotation_tasks"] == 1
+    samples = [normalizza_campione(
+        canonical[0], dataset="techqa", split="validation"
+    )]
+    nodes = _chunk(samples)
+
+    class CountingFirstChunkPipeline(FakePipeline):
+        def __init__(self, chunks, selected_samples, cfg):
+            super().__init__(chunks, selected_samples, cfg)
+            self.execution_count = 0
+
+        def esegui(self, question, question_id=None):
+            self.execution_count += 1
+            candidates = [
+                node for node in self.indice.nodes
+                if int(node.metadata.get("question_id", -1)) == question_id
+                and node.metadata.get("sentence_ids")
+            ]
+            return EsitoPipeline(
+                retrieved=normalizza_risultati([
+                    NodeWithScore(node=candidates[0], score=1.0)
+                ]),
+                answer="A generated answer.",
+                transformed_query=question,
+                timings={
+                    "query_processing_s": 0.0,
+                    "retrieval_s": 0.0,
+                    "rerank_s": 0.0,
+                    "generation_s": 0.0,
+                },
+            )
+
+    cfg = ConfigEsperimento(
+        nome="dual_gold_shared_execution",
+        top_k=1,
+        candidate_k=2,
+        retrieval_mode="controlled",
+        retrieval_only=True,
+    )
+    pipeline = CountingFirstChunkPipeline(nodes, samples, cfg)
+    result = valuta_su_dataset(
+        pipeline,
+        samples,
+        esperimento="dual_gold_shared_execution",
+        salva=False,
+        esegui_ragas=False,
+    )
+
+    assert pipeline.execution_count == 1
+    detail = result["dettagli"][0]
+    by_annotator = {
+        variant["annotator"]: variant
+        for variant in detail["gold_variants"]
+    }
+    assert set(by_annotator) == {"GPT", "Claude"}
+    assert by_annotator["GPT"]["retrieval"]["sentence_strict"]["evaluable"] is True
+    assert by_annotator["Claude"]["retrieval"]["sentence_strict"]["evaluable"] is True
+    assert by_annotator["GPT"]["retrieval"]["sentence_strict"]["metrics"]["recall"] == 1.0
+    assert by_annotator["Claude"]["retrieval"]["sentence_strict"]["metrics"]["recall"] == 0.0
+    assert by_annotator["GPT"]["chunking"]["gold"]["evaluable"] is True
+    assert by_annotator["Claude"]["chunking"]["gold"]["evaluable"] is True
+    assert "positive_non_gold_similarity_gap" in by_annotator["GPT"]["embedding"]
+    assert detail["retrieval"]["sentence_strict"]["evaluable"] is False
+    assert (
+        detail["retrieval"]["sentence_strict"]["reason"]
+        == "multiple_gold_variants_require_annotator_specific_metrics"
+    )
