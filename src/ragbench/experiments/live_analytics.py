@@ -582,7 +582,16 @@ def build_live_analytics(
             for name, stage in stages.items()
             if stage.get("artifact_id")
         }
+        # Branch manifests retain ancestor nodes for lineage display. Older
+        # runs may also contain sibling nodes because nested metadata was
+        # shallow-copied; only process a node in the store that owns it.
+        store_experiment_id = str(metadata.get("experiment_id") or store_path.name)
         for node_id, raw_node in (metadata.get("lineage_nodes") or {}).items():
+            if not isinstance(raw_node, Mapping):
+                continue
+            node_owner = str(raw_node.get("experiment_id") or store_experiment_id)
+            if node_owner != store_experiment_id:
+                continue
             node_id = str(node_id)
             if node_id in seen_nodes:
                 continue
