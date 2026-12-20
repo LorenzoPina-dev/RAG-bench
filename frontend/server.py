@@ -270,6 +270,7 @@ def _flow_technique(value: Any) -> str:
     token = "-".join(part for part in token.split("-") if part)
     return {
         "rewriting": "rewrite",
+        "baseline": "none",
         "zero-shot": "zero-shot",
     }.get(token, token or "none")
 
