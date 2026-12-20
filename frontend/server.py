@@ -1365,7 +1365,8 @@ def create_app(
             "points": embedding_points,
             "status": (
                 "available" if embedding_points
-                else "query_vector_missing" if selected_sequence["node_ids"].get("embedding")
+                else "query_vector_missing" if not query_vector and selected_sequence["node_ids"].get("embedding")
+                else "chunk_vectors_missing" if selected_sequence["node_ids"].get("embedding")
                 else "not_in_sequence"
             ),
             "configuration_id": embedding_node.get("configuration_id"),
@@ -1408,7 +1409,7 @@ def create_app(
             return normalized
 
         retrieval_rows = artifact_rows(
-            "retrieval", "rankings", "candidate_pool", "retrieved_chunks"
+            "retrieval", "retrieved_chunks", "rankings", "candidate_pool"
         )
         if retrieval_rows and any(row.get("stage") for row in retrieval_rows):
             retrieval_rows = [row for row in retrieval_rows if row.get("stage") != "after"]
