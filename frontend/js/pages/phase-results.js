@@ -67,12 +67,14 @@
     const byAnnotator = Object.entries(row.primary_metric_by_annotator || {})
       .filter(([, item]) => item && item.value != null)
       .sort(([left], [right]) => left.localeCompare(right));
-    if (byAnnotator.length) {
-      return byAnnotator.map(([annotator, item]) =>
-        `${annotator}: ${dom.fmtNum(item.value, 4)} (n=${dom.fmtInt(item.count || 0)})`
-      ).join(' · ');
+    const values = [];
+    if (row.primary_metric != null) {
+      values.push(`Comune: ${dom.fmtNum(row.primary_metric, 4)} (n=${dom.fmtInt(row.primary_metric_task_count || 0)})`);
     }
-    return row.primary_metric == null ? '—' : dom.fmtNum(row.primary_metric, 4);
+    byAnnotator.forEach(([annotator, item]) => {
+      values.push(`${annotator}: ${dom.fmtNum(item.value, 4)} (n=${dom.fmtInt(item.count || 0)})`);
+    });
+    return values.length ? values.join(' · ') : '—';
   }
 
   function tableHtml(rows, phase) {
@@ -133,10 +135,14 @@
     const preferred = {
       embedding: 'invalid_vector_rate',
       query_processing: 'transform_success',
-      retrieval: 'sentence_ndcg',
-      reranking: 'sentence_ndcg',
+      retrieval: 'sentence_ndcg__annotator__GPT',
+      reranking: 'sentence_ndcg__annotator__GPT',
       prompting: 'token_f1',
-    }[phase];
+    }[phase] || (
+      phase === 'chunking'
+        ? ((options.find(([key]) => key.startsWith('gold_span_integrity_single_chunk')) || [null])[0])
+        : null
+    );
     let selected = view.metricByPhase[phase];
     if (!options.some(([key]) => key === selected)) {
       selected = options.some(([key]) => key === preferred) ? preferred : (options[0] || [null])[0];
