@@ -90,9 +90,12 @@
               queryDiagnostics.summary,
               queryDiagnostics.error_summary,
             ].filter(Boolean).join(' · ');
-            const issue = phase === 'query_processing'
-              ? (queryDiagnosticText || row.skip_reason || '')
-              : (row.skip_reason || (row.status === 'failed' ? 'Verificare il dettaglio del nodo nel Lineage.' : ''));
+            const issue = [
+              queryDiagnosticText,
+              row.metrics_diagnostic,
+              row.skip_reason,
+              row.status === 'failed' ? 'Verificare il dettaglio del nodo nel Lineage.' : '',
+            ].filter(Boolean).join(' · ');
             return `<tr>
               <td><strong>${dom.esc(row.label || row.configuration_id || '—')}</strong><small class="row-sub">${dom.esc(row.configuration_id || '')}${dom.esc(row.branch && row.branch !== 'root' ? ' · ' + row.branch : '')}</small></td>
               <td>${dom.statusBadge(status, phaseStatusLabel(row.status || 'pending'))}</td>
