@@ -272,6 +272,52 @@ def _phase_records(
     return records, rankings
 
 
+def _validate_phase_task_coverage(
+    phase: str,
+    configuration_id: str,
+    result: Mapping[str, Any],
+    samples: Sequence[Any],
+) -> None:
+    """Reject completed phase results unless every selected task has one detail row."""
+    details = result.get("dettagli")
+    expected_count = len(samples)
+    if expected_count == 0:
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: the selected cohort is empty."
+        )
+    if not isinstance(details, list):
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: per-task details "
+            f"are missing (expected {expected_count} rows)."
+        )
+    if len(details) != expected_count:
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: expected "
+            f"{expected_count} per-task metric rows, received {len(details)}. "
+            "The configuration result/checkpoint is incomplete."
+        )
+
+    expected_ids = [
+        str(getattr(sample, "task_id", None) or getattr(sample, "sample_id", None) or "")
+        for sample in samples
+    ]
+    actual_ids = [
+        str(detail.get("task_id") or detail.get("sample_id") or "")
+        if isinstance(detail, Mapping) else ""
+        for detail in details
+    ]
+    if all(expected_ids) and actual_ids != expected_ids:
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: per-task result IDs "
+            "do not match the selected cohort in the expected order."
+        )
+    if any(not task_id for task_id in actual_ids):
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: at least one task "
+            "metric row has no task_id/sample_id."
+        )
+
+
 def _write_stage(
     store: ExperimentStore,
     phase: str,
@@ -952,7 +998,14 @@ def run_benchmark_phase(
             remaining_configs.append(cfg)
             continue
         result = checkpoint.get("result")
-        if not isinstance(result, dict) or not isinstance(result.get("dettagli"), list):
+        if not isinstance(result, dict):
+            remaining_configs.append(cfg)
+            continue
+        try:
+            _validate_phase_task_coverage(phase, cfg.nome, result, samples)
+        except ValueError:
+            # A matching fingerprint is not enough: never resume a checkpoint
+            # that did not persist one result row for every selected task.
             remaining_configs.append(cfg)
             continue
         results.append(result)
@@ -972,6 +1025,7 @@ def run_benchmark_phase(
         row = rows_by_name.get(configuration_id)
         if row is None:
             raise ValueError(f"No phase configuration metadata for {configuration_id!r}.")
+        _validate_phase_task_coverage(phase, configuration_id, result, samples)
         task_records, _ = _phase_records(
             phase,
             row,
@@ -980,6 +1034,11 @@ def run_benchmark_phase(
             input_artifact_id=input_id,
             model_name=benchmark_config.settings.llm,
         )
+        if len(task_records) != len(samples):
+            raise ValueError(
+                f"{phase}/{configuration_id} cannot be completed: expected "
+                f"{len(samples)} persisted task metric rows, received {len(task_records)}."
+            )
         metrics_id = store.write_parquet(
             phase,
             f"metrics_{configuration_id}",
@@ -1024,6 +1083,9 @@ def run_benchmark_phase(
     def persist_configuration_checkpoint(
         cfg: ConfigEsperimento, result: Mapping[str, Any]
     ) -> None:
+        # Validate before checkpoint persistence: an empty detail list must not
+        # become a resumable checkpoint or a completed lineage node.
+        _validate_phase_task_coverage(phase, cfg.nome, result, samples)
         completed_at = datetime.now(timezone.utc).isoformat()
         checkpoint_result = dict(result)
         checkpoint_result["_benchmark_completed_at"] = completed_at

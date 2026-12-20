@@ -650,3 +650,59 @@ def test_benchmark_rejects_unused_upstream_configuration_ids():
             phases=("retrieval",),
             upstream_configuration_ids={"retrieval": "retrieval-config"},
         )
+
+
+
+def test_phase_task_coverage_rejects_empty_completed_result():
+    from ragbench.experiments.runner import _validate_phase_task_coverage
+
+    samples = [SimpleNamespace(task_id="task-1", sample_id="task-1")]
+
+    with pytest.raises(ValueError, match="expected 1 per-task metric rows, received 0"):
+        _validate_phase_task_coverage(
+            "retrieval",
+            "dense-top-k-5",
+            {"dettagli": []},
+            samples,
+        )
+
+
+def test_phase_task_coverage_rejects_incomplete_or_misaligned_task_results():
+    from ragbench.experiments.runner import _validate_phase_task_coverage
+
+    samples = [
+        SimpleNamespace(task_id="task-1", sample_id="task-1"),
+        SimpleNamespace(task_id="task-2", sample_id="task-2"),
+    ]
+
+    with pytest.raises(ValueError, match="expected 2 per-task metric rows, received 1"):
+        _validate_phase_task_coverage(
+            "retrieval",
+            "dense-top-k-5",
+            {"dettagli": [{"task_id": "task-1"}]},
+            samples,
+        )
+
+    with pytest.raises(ValueError, match="do not match the selected cohort"):
+        _validate_phase_task_coverage(
+            "retrieval",
+            "dense-top-k-5",
+            {"dettagli": [{"task_id": "task-2"}, {"task_id": "task-1"}]},
+            samples,
+        )
+
+
+def test_phase_task_coverage_accepts_one_row_per_selected_task():
+    from ragbench.experiments.runner import _validate_phase_task_coverage
+
+    samples = [
+        SimpleNamespace(task_id="task-1", sample_id="task-1"),
+        SimpleNamespace(task_id="task-2", sample_id="task-2"),
+    ]
+
+    _validate_phase_task_coverage(
+        "retrieval",
+        "dense-top-k-5",
+        {"dettagli": [{"task_id": "task-1"}, {"task_id": "task-2"}]},
+        samples,
+    )
