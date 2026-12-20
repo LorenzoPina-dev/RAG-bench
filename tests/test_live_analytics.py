@@ -436,3 +436,44 @@ def test_live_analytics_explains_completed_node_without_metric_artifacts(tmp_pat
     assert row["task_count"] == 0
     assert row["primary_metric"] is None
     assert "Nessun artifact metrico" in row["metrics_diagnostic"]
+
+
+def test_phase_chart_labels_show_technique_pipeline_without_parameters():
+    from ragbench.experiments.live_analytics import _phase_chart_label
+
+    nodes = {
+        "chunk": {
+            "node_id": "chunk", "phase": "chunking", "strategy": "fixed",
+            "configuration": {"chunk_size": 64, "chunk_overlap": 13},
+            "parent_node_ids": [],
+        },
+        "query": {
+            "node_id": "query", "phase": "query_processing", "strategy": "rewriting",
+            "configuration": {"num_rewrites": 2}, "parent_node_ids": [],
+        },
+        "retrieval": {
+            "node_id": "retrieval", "phase": "retrieval", "strategy": "dense",
+            "configuration": {"top_k": 10},
+            "parent_node_ids": ["chunk", "query"],
+        },
+        "reranking": {
+            "node_id": "reranking", "phase": "reranking", "strategy": "cross_encoder",
+            "configuration": {"candidate_k": 20},
+            "parent_node_ids": ["retrieval"],
+        },
+        "generation": {
+            "node_id": "generation", "phase": "prompting", "strategy": "zero_shot",
+            "configuration": {"template": "basic"},
+            "parent_node_ids": ["reranking"],
+        },
+    }
+
+    assert _phase_chart_label(nodes["chunk"], nodes) == "fixed"
+    assert _phase_chart_label(nodes["query"], nodes) == "rewrite"
+    assert _phase_chart_label(nodes["retrieval"], nodes) == "fixed-rewrite-dense"
+    assert _phase_chart_label(nodes["reranking"], nodes) == (
+        "fixed-rewrite-dense-cross-encoder"
+    )
+    assert _phase_chart_label(nodes["generation"], nodes) == (
+        "fixed-rewrite-dense-cross-encoder-zero-shot"
+    )
