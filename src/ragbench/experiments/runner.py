@@ -994,7 +994,14 @@ def run_benchmark_phase(
             remaining_configs.append(cfg)
             continue
         result = checkpoint.get("result")
-        if not isinstance(result, dict) or not isinstance(result.get("dettagli"), list):
+        if not isinstance(result, dict):
+            remaining_configs.append(cfg)
+            continue
+        try:
+            _validate_phase_task_coverage(phase, cfg.nome, result, samples)
+        except ValueError:
+            # A matching fingerprint is not enough: never resume a checkpoint
+            # that did not persist one result row for every selected task.
             remaining_configs.append(cfg)
             continue
         results.append(result)
@@ -1014,6 +1021,7 @@ def run_benchmark_phase(
         row = rows_by_name.get(configuration_id)
         if row is None:
             raise ValueError(f"No phase configuration metadata for {configuration_id!r}.")
+        _validate_phase_task_coverage(phase, configuration_id, result, samples)
         task_records, _ = _phase_records(
             phase,
             row,
@@ -1022,6 +1030,11 @@ def run_benchmark_phase(
             input_artifact_id=input_id,
             model_name=benchmark_config.settings.llm,
         )
+        if len(task_records) != len(samples):
+            raise ValueError(
+                f"{phase}/{configuration_id} cannot be completed: expected "
+                f"{len(samples)} persisted task metric rows, received {len(task_records)}."
+            )
         metrics_id = store.write_parquet(
             phase,
             f"metrics_{configuration_id}",
@@ -1066,6 +1079,9 @@ def run_benchmark_phase(
     def persist_configuration_checkpoint(
         cfg: ConfigEsperimento, result: Mapping[str, Any]
     ) -> None:
+        # Validate before checkpoint persistence: an empty detail list must not
+        # become a resumable checkpoint or a completed lineage node.
+        _validate_phase_task_coverage(phase, cfg.nome, result, samples)
         completed_at = datetime.now(timezone.utc).isoformat()
         checkpoint_result = dict(result)
         checkpoint_result["_benchmark_completed_at"] = completed_at
