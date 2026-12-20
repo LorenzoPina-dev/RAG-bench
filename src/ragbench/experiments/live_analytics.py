@@ -509,8 +509,6 @@ def _annotator_metric_specs(phase: str):
         ("retrieval_before_context_budget", "Before context budget"),
     )
     for source, source_label in sources:
-        if source != "retrieval" and phase == "retrieval":
-            continue
         for level, level_label in levels:
             for metric, metric_label in metric_names:
                 if source == "retrieval" and level == "sentence_strict":
