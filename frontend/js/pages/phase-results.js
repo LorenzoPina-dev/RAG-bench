@@ -199,6 +199,8 @@
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Struttura dei chunk</h3><p class="panel-sub">Numero medio di chunk per task e lunghezza media in token, su assi distinti.</p></div></div><div id="phase-chart-structure" class="phase-results-chart"></div></section>
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Ridondanza e duplicazione</h3><p class="panel-sub">Duplicazione nel testo sorgente e nelle evidenze gold, mantenendo separate le annotazioni.</p></div></div><div id="phase-chart-redundancy" class="phase-results-chart"></div></section>
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Tempo di esecuzione</h3><p class="panel-sub">Tempo registrato per configurazione; non è una stima.</p></div></div><div id="phase-chart-runtime" class="phase-results-chart"></div></section>
+          <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Metriche gold per annotatore</h3><p class="panel-sub">Ogni serie usa esclusivamente il gold del relativo annotatore; i task con una sola annotazione restano nella serie comune.</p></div>${metricControls}</div><div id="phase-chart-metric" class="phase-results-chart"></div></section>
+          <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Distribuzione per task e annotatore</h3><p class="panel-sub">La distribuzione mantiene separati i task e gli annotatori.</p></div></div><div id="phase-chart-distribution" class="phase-results-chart"></div></section>
         </div>`
       : `<div class="phase-results-chart-grid">
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Metrica primaria per configurazione</h3><p class="panel-sub">Confronto della metrica dichiarata nel protocollo della fase.</p></div></div><div id="phase-chart-primary" class="phase-results-chart"></div></section>
@@ -269,8 +271,12 @@
     if (openRuns) openRuns.addEventListener('click', () => dom.navigate('runs'));
 
     if (chunking && rows.length) renderChunkingCharts(rows);
-    if (!chunking && rows.length && metricSelection && metricSelection.selected) {
-      renderGenericCharts(rows, selectedPhase, metricSelection.selected);
+    if (rows.length && metricSelection && metricSelection.selected) {
+      if (!chunking) renderGenericCharts(rows, selectedPhase, metricSelection.selected);
+      else {
+        RB.charts.phaseMetric(document.getElementById('phase-chart-metric'), rows, metricSelection.selected);
+        RB.charts.phaseDistribution(document.getElementById('phase-chart-distribution'), rows, metricSelection.selected);
+      }
       const select = root.querySelector('#phase-results-metric');
       if (select) select.addEventListener('change', () => {
         view.metricByPhase[selectedPhase] = select.value;
