@@ -351,7 +351,7 @@ def _flow_sequence_catalog(nodes: list[Mapping[str, Any]]) -> list[dict[str, Any
         end_phase = str(endpoint.get("phase") or "")
         sequences.append({
             "id": str(endpoint["node_id"]),
-            "label": " → ".join(label_parts),
+            "label": "-".join(label_parts),
             "node_ids": {
                 phase: str(selected[phase]["node_id"])
                 for phase in _FLOW_PHASE_ORDER if phase in selected
@@ -1357,8 +1357,14 @@ def create_app(
         embedding = {
             "available": bool(embedding_points),
             "model": (
-                str(next(iter(vectors_by_chunk.values())).get("embedding_model") or "")
-                if vectors_by_chunk else str(root_metadata.get("embedding_model") or "")
+                next(
+                    (
+                        str(item.get("embedding_model"))
+                        for item in vectors_by_chunk.values()
+                        if item.get("embedding_model")
+                    ),
+                    str(root_metadata.get("embedding_model") or ""),
+                )
             ),
             "query_embedding_available": bool(query_vector),
             "query_vector_dimension": len(query_vector) if isinstance(query_vector, list) else None,
