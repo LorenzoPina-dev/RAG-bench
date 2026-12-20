@@ -934,6 +934,57 @@ def _config_label(node: Mapping[str, Any]) -> str:
     )
 
 
+def _technique_token(value: Any) -> str:
+    token = re.sub(r"[^a-z0-9]+", "-", str(value or "unknown").strip().lower())
+    return token.strip("-") or "unknown"
+
+
+def _phase_chart_label(
+    row: Mapping[str, Any],
+    rows_by_node_id: Mapping[str, Mapping[str, Any]],
+) -> str:
+    """Short technique-only labels; downstream phases show their full pipeline."""
+    phase = str(row.get("phase") or "")
+    strategy = row.get("strategy")
+    if phase in {"chunking", "embedding", "query_processing"}:
+        return _technique_token(strategy)
+
+    phase_order = {
+        "retrieval": ("chunking", "query_processing", "retrieval"),
+        "reranking": ("chunking", "query_processing", "retrieval", "reranking"),
+        "prompting": (
+            "chunking", "query_processing", "retrieval", "reranking", "prompting"
+        ),
+    }.get(phase)
+    if phase_order is None:
+        return _technique_token(strategy)
+
+    strategies: dict[str, str] = {}
+    visited: set[str] = set()
+    pending = [str(row.get("node_id") or "")]
+    while pending:
+        node_id = pending.pop()
+        if not node_id or node_id in visited:
+            continue
+        visited.add(node_id)
+        ancestor = rows_by_node_id.get(node_id)
+        if ancestor is None:
+            continue
+        ancestor_phase = str(ancestor.get("phase") or "")
+        ancestor_strategy = ancestor.get("strategy")
+        if ancestor_phase in phase_order and ancestor_strategy:
+            strategies.setdefault(ancestor_phase, str(ancestor_strategy))
+        pending.extend(str(value) for value in (ancestor.get("parent_node_ids") or []))
+
+    labels = []
+    for component in phase_order:
+        value = strategies.get(component)
+        if value is None:
+            value = "none" if component in {"query_processing", "reranking"} else "unknown"
+        labels.append(_technique_token(value))
+    return "-".join(labels)
+
+
 def _stage_for_artifact(stages: Mapping[str, Any], artifact_id: str | None):
     if not artifact_id:
         return None, None
@@ -964,7 +1015,7 @@ def _chunking_annotator_metrics(records: Sequence[Mapping[str, Any]]) -> dict[st
                 if number is not None:
                     values["canonical"][metric].append(number)
     return {
-        annotator: {
+        modello risposta: {
             metric: _mean(metric_values)
             for metric, metric_values in per_metric.items()
         }
@@ -1226,6 +1277,7 @@ def build_live_analytics(
                 "configuration_id": config_id,
                 "strategy": strategy,
                 "configuration": dict(config) if isinstance(config, Mapping) else {},
+                "parent_node_ids": list(node.get("parent_node_ids") or []),
                 "label": _config_label({**node, "strategy": strategy}),
                 "status": str(node.get("status") or "pending"),
                 "skip_reason": node.get("skip_reason") or node.get("failure_reason"),
@@ -1419,7 +1471,7 @@ def build_live_analytics(
             }
             if annotator_primary_metrics:
                 phase_row["primary_metric_task_count_by_annotator"] = {
-                    annotator: item.get("count", 0)
+                    modello risposta: item.get("count", 0)
                     for annotator, item in annotator_primary_metrics.items()
                 }
                 annotator_coverage = " · ".join(
@@ -1444,6 +1496,14 @@ def build_live_analytics(
                 if query_diagnostics["failed_transforms"]:
                     phase_row["status"] = "failed"
             phase_rows.append(phase_row)
+
+    rows_by_node_id = {
+        str(row.get("node_id")): row
+        for row in (*chunking_rows, *phase_rows)
+        if row.get("node_id")
+    }
+    for row in (*chunking_rows, *phase_rows):
+        row["chart_label"] = _phase_chart_label(row, rows_by_node_id)
 
     chunking_rows.sort(key=lambda row: (
         not bool(row.get("eligible")),
