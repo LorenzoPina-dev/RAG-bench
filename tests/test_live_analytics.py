@@ -341,7 +341,7 @@ def test_live_analytics_recovers_metrics_from_configuration_output_artifact(tmp_
     assert row["task_count"] == 1
     assert row["primary_metric"] == 0.75
     assert row["execution_time_mean_s"] == 1.25
-    assert row["metrics_artifact"] == f"metrics_{configuration_id}"
+    assert row["metrics_artifact"] == f"retrieval/metrics_{configuration_id}"
     assert "recuperate" in row["metrics_diagnostic"]
 
 
