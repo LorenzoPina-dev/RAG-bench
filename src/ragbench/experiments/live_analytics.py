@@ -536,6 +536,9 @@ def _annotator_metric_specs(phase: str):
         ("duplicate_evidence_rate", "Duplicate evidence rate@K"),
         ("gold_token_precision_at_k", "Gold-token precision@K"),
         ("gold_token_recall_at_k", "Gold-token recall@K"),
+        ("gold_source_offsets_coverage", "Gold source-offset coverage"),
+        ("unique_gold_sentences_at_k", "Unique gold sentences retrieved@K"),
+        ("n_gold_evidences", "Gold evidences evaluated"),
     )
     evidence_aliases = {
         "evidence_coverage_at_k": "evidence_coverage",
@@ -561,7 +564,14 @@ def _annotator_metric_specs(phase: str):
             ("gold_sentence_recovery_rate_at_k", "Gold sentence recovery"),
             ("evidence_mrr", "Evidence MRR"),
             ("duplicate_evidence_rate", "Duplicate evidence rate"),
+            ("gold_token_gain_dcg", "Gold-token gain DCG"),
             ("gold_token_gain_ndcg", "Gold-token gain nDCG"),
+            ("first_relevant_evidence_rank", "First relevant evidence rank"),
+            ("first_complete_evidence_rank", "First complete evidence rank"),
+            ("evidence_fragmentation_mean_chunks", "Mean chunks per recovered evidence"),
+            ("evidence_fragmentation_mean_chunks_to_complete", "Mean chunks to complete evidence"),
+            ("unique_gold_sentences_at_k", "Unique gold sentences retrieved"),
+            ("n_gold_evidences", "Gold evidences evaluated"),
         ):
             policy_metric_key = key.removeprefix("evidence_").removesuffix("_at_k")
             specs.append((
