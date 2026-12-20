@@ -1670,7 +1670,7 @@ def chunking_figures(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         }
 
     labels = [
-        str(row.get("configuration_id") or row.get("node_id") or f"row-{index}")
+        str(row.get("node_id") or row.get("configuration_id") or f"row-{index}")
         for index, row in enumerate(rows)
     ]
     tick_labels = [
@@ -1939,7 +1939,7 @@ def phase_primary_figure(
         for annotator in (row.get("primary_metric_by_annotator") or {})
     })
     labels = [
-        str(row.get("configuration_id") or row.get("node_id") or f"row-{index}")
+        str(row.get("node_id") or row.get("configuration_id") or f"row-{index}")
         for index, row in enumerate(selected)
     ]
     tick_labels = [
