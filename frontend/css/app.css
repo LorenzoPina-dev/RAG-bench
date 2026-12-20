@@ -1063,3 +1063,99 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
   .phase-results-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .phase-results-chart-panel .panel-head { flex-direction: column; }
 }
+
+
+/* Studio: one editable configuration group per technique */
+.studio-technique-card {
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #e5eaf1);
+  border-radius: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+.studio-technique-head {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+}
+.studio-technique-title {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 120px;
+}
+.studio-technique-title strong {
+  color: var(--ink, #17243b);
+  font-size: 13px;
+  font-weight: 760;
+}
+.studio-technique-title small {
+  color: var(--ink-muted, #718096);
+  font-size: 10px;
+}
+.studio-add-config {
+  align-items: center;
+  display: inline-flex;
+  gap: 5px;
+  min-height: 31px;
+  padding: 5px 9px;
+}
+.studio-add-config .btn-icon {
+  height: 13px;
+  width: 13px;
+}
+.studio-technique-configs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.studio-technique-configs .config-edit-row {
+  align-items: center;
+}
+.studio-technique-configs .config-toggle {
+  min-width: 135px;
+}
+.studio-delete-config {
+  align-items: center;
+  background: transparent;
+  border: 1px solid var(--border, #dce3ed);
+  border-radius: 7px;
+  color: var(--ink-muted, #718096);
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 32px;
+  height: 32px;
+  justify-content: center;
+  padding: 0;
+  width: 32px;
+}
+.studio-delete-config:hover {
+  background: #fff1f0;
+  border-color: #efc1bd;
+  color: #b42318;
+}
+.studio-delete-config:focus-visible,
+.studio-add-config:focus-visible {
+  outline: 2px solid rgba(35, 77, 184, .35);
+  outline-offset: 2px;
+}
+.studio-delete-config .svg-icon {
+  height: 15px;
+  width: 15px;
+}
+.studio-no-config {
+  color: var(--ink-muted, #718096);
+  font-size: 11px;
+  padding: 9px 10px;
+}
+@media (max-width: 680px) {
+  .studio-technique-head { align-items: flex-start; }
+  .studio-add-config { width: 100%; justify-content: center; }
+  .studio-technique-configs .config-edit-row { align-items: flex-start; }
+  .studio-technique-configs .config-toggle { min-width: 100%; }
+}
