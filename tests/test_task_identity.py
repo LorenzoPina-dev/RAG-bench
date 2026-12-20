@@ -32,9 +32,14 @@ def test_techqa_duplicate_variants_collapse_but_responses_are_retained():
     assert {x["response"] for x in variants} == {"GPT answer", "Claude answer"}
     assert canonical[0]["_ragbench_task"]["annotation_conflict"] is False
     assert len(canonical[0]["all_relevant_sentence_keys"]) == 1
-    # The same annotator/gold copied onto GPT and Claude response rows is one gold set.
-    assert len(canonical[0]["_ragbench_task"]["annotation_variants"]) == 1
-    assert len(canonical[0]["_ragbench_task"]["annotation_variants"][0]["source_record_ids"]) == 2
+    # Even with identical annotator/gold, the generated responses are two
+    # independent evaluation cohorts: one GPT and one Claude.
+    annotation_variants = canonical[0]["_ragbench_task"]["annotation_variants"]
+    assert len(annotation_variants) == 2
+    assert {
+        variant["generation_model_name"] for variant in annotation_variants
+    } == {"GPT", "Claude"}
+    assert all(len(variant["source_record_ids"]) == 1 for variant in annotation_variants)
     assert canonical[0]["_ragbench_task"]["response_variants"][0]["annotation_payload"]["all_utilized_sentence_keys"] == ["0a"]
 
 
