@@ -23,17 +23,13 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> Optional[float]:
         return None
     return sum(x*y for x, y in zip(a, b)) / (na * nb)
 
-def calcola_metriche_embedding(
-    vectors: Sequence[Any], *, n_input_texts: Optional[int] = None,
-    nodes: Optional[Sequence[Any]] = None, alignment: Any = None,
-) -> dict[str, Any]:
-    """Vector validity and gold-overlap positive-versus-unlabeled cosine gap.
-
-    The gap is mean cosine for chunk pairs sharing a mapped gold sentence
-    minus mean cosine for pairs sharing none. The latter are unlabeled pairs,
-    not human-verified negatives. This is a local diagnostic, not an intrinsic
-    embedding benchmark or a human similarity correlation.
-    """
+def calcola_metriche_embedding_comune(
+    vectors: Sequence[Any],
+    *,
+    n_input_texts: Optional[int] = None,
+    nodes: Optional[Sequence[Any]] = None,
+) -> tuple[dict[str, Any], Optional[int]]:
+    """Compute vector-health metrics once, independently of annotator gold."""
     raw = list(vectors or [])
     if nodes is not None and len(nodes) != len(raw):
         raise ValueError(
@@ -60,6 +56,35 @@ def calcola_metriche_embedding(
         zero += int(norm <= _EPS)
         valid.append(vector)
     n_inputs = max(0, int(n_input_texts if n_input_texts is not None else len(raw)))
+    common = {
+        "n_input_texts": n_inputs,
+        "n_vectors": len(raw),
+        "n_valid_vectors": len(valid),
+        "n_missing_vectors": max(0, n_inputs - len(raw)),
+        "n_unusable_input_vectors": max(0, n_inputs - len(valid)),
+        "n_extra_vectors": max(0, len(raw) - n_inputs),
+        "n_invalid_vectors": invalid,
+        "invalid_vector_rate": invalid / len(raw) if raw else None,
+        "embedding_vector_provision_rate": min(len(raw), n_inputs) / n_inputs if n_inputs else None,
+        "valid_embedding_coverage_rate": min(len(valid), n_inputs) / n_inputs if n_inputs else None,
+        "dimension_mismatch_count": dimension_mismatches,
+        "embedding_dimension": expected_dim,
+        "n_zero_vectors": zero,
+        "zero_vector_rate": zero / len(valid) if valid else None,
+        "vector_norm_distribution": descriptive_stats(norms),
+    }
+    return common, expected_dim
+
+
+def calcola_metriche_embedding_gold(
+    vectors: Sequence[Any],
+    *,
+    nodes: Optional[Sequence[Any]],
+    alignment: Any,
+    expected_dim: Optional[int],
+) -> dict[str, Any]:
+    """Compute only the gold-alignment similarity diagnostics."""
+    raw = list(vectors or [])
     margin = pos_mean = neg_mean = None
     pos_n = neg_n = None
     total_pairs = pair_sample_count = valid_pair_count = None
@@ -142,25 +167,12 @@ def calcola_metriche_embedding(
         else:
             margin_reason = "no_gold_sentence_labels"
     return {
-        "n_input_texts": n_inputs, "n_vectors": len(raw), "n_valid_vectors": len(valid),
-        "n_missing_vectors": max(0, n_inputs - len(raw)),
-        "n_unusable_input_vectors": max(0, n_inputs - len(valid)),
-        "n_extra_vectors": max(0, len(raw) - n_inputs),
-        "n_invalid_vectors": invalid,
-        "invalid_vector_rate": invalid / len(raw) if raw else None,
-        "embedding_vector_provision_rate": min(len(raw), n_inputs) / n_inputs if n_inputs else None,
-        "valid_embedding_coverage_rate": min(len(valid), n_inputs) / n_inputs if n_inputs else None,
-        "dimension_mismatch_count": dimension_mismatches, "embedding_dimension": expected_dim,
-        "n_zero_vectors": zero, "zero_vector_rate": zero / len(valid) if valid else None,
-        "vector_norm_distribution": descriptive_stats(norms),
         "positive_non_gold_similarity_gap": margin,
         "mean_positive_similarity": pos_mean,
         "mean_non_gold_pair_similarity": neg_mean,
         "n_positive_pairs": pos_n,
         "n_non_gold_pairs": neg_n,
         "positive_non_gold_similarity_gap_reason": margin_reason,
-        # Deprecated aliases retained for compatibility; the comparison
-        # group contains unlabeled pairs, not verified negative examples.
         "positive_negative_margin": margin,
         "mean_negative_similarity": neg_mean,
         "n_negative_pairs": neg_n,
@@ -180,3 +192,20 @@ def calcola_metriche_embedding(
             "are unlabeled comparisons, not verified negatives."
         ),
     }
+
+
+def calcola_metriche_embedding(
+    vectors: Sequence[Any],
+    *,
+    n_input_texts: Optional[int] = None,
+    nodes: Optional[Sequence[Any]] = None,
+    alignment: Any = None,
+) -> dict[str, Any]:
+    """Vector validity and gold-overlap similarity metrics."""
+    common, expected_dim = calcola_metriche_embedding_comune(
+        vectors, n_input_texts=n_input_texts, nodes=nodes
+    )
+    gold = calcola_metriche_embedding_gold(
+        vectors, nodes=nodes, alignment=alignment, expected_dim=expected_dim
+    )
+    return {**common, **gold}

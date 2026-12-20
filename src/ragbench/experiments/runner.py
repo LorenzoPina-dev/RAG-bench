@@ -195,10 +195,78 @@ def _phase_records(
     rankings = []
     for detail in result.get("dettagli") or []:
         example_id = str(detail.get("task_id") or detail.get("sample_id") or "")
+        raw_gold_variants = list(detail.get("gold_variants") or [])
+        by_annotator: dict[str, dict[str, Any]] = {}
+        gold_variant_metadata = []
+        for variant_index, variant in enumerate(raw_gold_variants, start=1):
+            annotator = str(
+                variant.get("annotator")
+                or variant.get("annotating_model_name")
+                or f"annotator_{variant_index}"
+            ).strip()
+            key = annotator or f"annotator_{variant_index}"
+            if key in by_annotator:
+                key = f"{key}#{variant_index}"
+            chunking_gold = (variant.get("chunking") or {}).get("gold")
+            embedding_gold = variant.get("embedding") or {}
+            embedding_gold_fields = (
+                "positive_non_gold_similarity_gap",
+                "mean_positive_similarity",
+                "mean_non_gold_pair_similarity",
+                "n_positive_pairs",
+                "n_non_gold_pairs",
+                "positive_non_gold_similarity_gap_reason",
+                "positive_negative_margin",
+                "mean_negative_similarity",
+                "n_negative_pairs",
+                "n_vectors_without_chunk_alignment",
+                "positive_negative_margin_reason",
+                "n_total_candidate_pairs",
+                "n_sampled_candidate_pairs",
+                "n_valid_cosine_pairs",
+                "pair_sampling_fraction",
+                "pair_sampling_seed",
+                "pair_sampling_strategy",
+                "similarity_scope",
+                "similarity_interpretation",
+            )
+            variant_metrics = {
+                "chunking": {"gold": chunking_gold} if chunking_gold is not None else None,
+                "embedding": {
+                    key: embedding_gold[key]
+                    for key in embedding_gold_fields
+                    if key in embedding_gold
+                },
+                "retrieval": variant.get("retrieval"),
+                "candidate_pool": variant.get("candidate_pool_retrieval"),
+                "retrieval_before_reranking": variant.get("retrieval_before_reranking"),
+                "retrieval_before_context_budget": variant.get("retrieval_before_context_budget"),
+                "retrieval_deltas": variant.get("retrieval_deltas"),
+                "evidence": variant.get("evidence"),
+                "evidence_before_context_budget": variant.get("evidence_before_context_budget"),
+            }
+            by_annotator[key] = {
+                name: value
+                for name, value in variant_metrics.items()
+                if value is not None
+            }
+            gold_variant_metadata.append({
+                "annotator": key,
+                "source_sample_id": variant.get("source_sample_id"),
+                "gold_sentence_ids": list(variant.get("gold_sentence_ids") or []),
+                "gold_chunk_ids": list(variant.get("gold_chunk_ids") or []),
+                "evaluable": variant.get("evaluable"),
+                "reason": variant.get("reason"),
+                "unmapped_gold_sentence_ids": list(
+                    variant.get("unmapped_gold_sentence_ids") or []
+                ),
+            })
         task_metadata = {
             "contract_id": detail.get("contract_id"),
             "question_template_id": detail.get("question_template_id"),
-            "gold_variants": detail.get("gold_variants"),
+            "gold_variants": gold_variant_metadata,
+            "annotation_variant_count": len(raw_gold_variants),
+            "annotation_split_enabled": len(raw_gold_variants) > 1,
         }
         # A phase record contains its own metrics and only the upstream
         # diagnostics needed to explain its delta; earlier phases are linked
@@ -208,6 +276,8 @@ def _phase_records(
                 "retrieval": detail.get("retrieval"),
                 "candidate_pool": detail.get("candidate_pool_retrieval"),
                 "evidence": detail.get("evidence_diagnostics"),
+                "by_annotator": by_annotator,
+                "annotation_variant_count": len(raw_gold_variants),
                 "timings": detail.get("timings"),
                 "task_metadata": task_metadata,
             }
@@ -218,6 +288,8 @@ def _phase_records(
                 "retrieval_before_reranking": detail.get("retrieval_before_reranking"),
                 "retrieval_deltas": detail.get("retrieval_deltas"),
                 "evidence": detail.get("evidence_diagnostics"),
+                "by_annotator": by_annotator,
+                "annotation_variant_count": len(raw_gold_variants),
                 "timings": detail.get("timings"),
                 "task_metadata": task_metadata,
             }

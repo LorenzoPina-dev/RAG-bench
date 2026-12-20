@@ -15,8 +15,14 @@ from typing import Any, Mapping, Sequence
 
 from ragbench.core.configuration import generate_phase_configs
 from ragbench.datasets import assegna_chunk_ids, costruisci_documenti
-from ragbench.evaluation.metrics.chunking import calcola_metriche_chunking
-from ragbench.evaluation.metrics.embedding import calcola_metriche_embedding
+from ragbench.evaluation.metrics.chunking import (
+    calcola_metriche_chunking_comune,
+    calcola_metriche_chunking_gold,
+)
+from ragbench.evaluation.metrics.embedding import (
+    calcola_metriche_embedding_comune,
+    calcola_metriche_embedding_gold,
+)
 from ragbench.evaluation.metrics.query_processing import calcola_metriche_query_processing
 from ragbench.storage.manager import ExperimentStore, make_result_record
 from ragbench.utils.hashing import stable_hash
@@ -833,42 +839,70 @@ def run_chunking_phase(
             )
             variant_metrics: dict[str, Any] = {}
             computed: list[dict[str, Any]] = []
+            documents = list(getattr(sample, "documents", None) or [])
+            target_chunk_size = params.get("chunk_size", params.get("max_chunk_size"))
             if variants:
+                first_alignment = alignment_engine.align_index(
+                    question_id, task_nodes, gold_variant=variants[0]
+                )
+                common_metrics, exact_ranges = calcola_metriche_chunking_comune(
+                    documents,
+                    task_nodes,
+                    target_chunk_size=target_chunk_size,
+                    expected_task_id=task,
+                    alignment=first_alignment,
+                )
                 for variant_index, variant in enumerate(variants, start=1):
-                    alignment = alignment_engine.align_index(
-                        question_id, task_nodes, gold_variant=variant
+                    alignment = (
+                        first_alignment
+                        if variant_index == 1
+                        else alignment_engine.align_index(
+                            question_id, task_nodes, gold_variant=variant
+                        )
                     )
-                    metric = calcola_metriche_chunking(
-                        list(getattr(sample, "documents", None) or []),
-                        task_nodes,
-                        target_chunk_size=params.get("chunk_size", params.get("max_chunk_size")),
-                        expected_task_id=task,
-                        alignment=alignment,
+                    gold_metrics = calcola_metriche_chunking_gold(
+                        documents, task_nodes, alignment, exact_ranges
                     )
+                    metric = {**common_metrics, "gold": gold_metrics}
                     annotator = str(variant.get("annotating_model_name") or "").strip()
                     key = annotator or f"variant_{variant_index}"
                     if key in variant_metrics:
                         key = f"{key}#{variant_index}"
-                    variant_metrics[key] = metric
+                    # Shared chunk structure is persisted once in
+                    # the task-level block; keep only the gold-specific
+                    # metrics in each annotator payload.
+                    variant_metrics[key] = {"gold": gold_metrics}
                     computed.append(metric)
             else:
                 alignment = alignment_engine.align_index(question_id, task_nodes)
-                metric = calcola_metriche_chunking(
-                    list(getattr(sample, "documents", None) or []),
+                common_metrics, exact_ranges = calcola_metriche_chunking_comune(
+                    documents,
                     task_nodes,
-                    target_chunk_size=params.get("chunk_size", params.get("max_chunk_size")),
+                    target_chunk_size=target_chunk_size,
                     expected_task_id=task,
                     alignment=alignment,
                 )
+                gold_metrics = calcola_metriche_chunking_gold(
+                    documents, task_nodes, alignment, exact_ranges
+                )
+                metric = {**common_metrics, "gold": gold_metrics}
                 variant_metrics["canonical"] = metric
                 computed.append(metric)
 
             base = dict(computed[0]) if computed else {}
-            gold_rows = [dict(item.get("gold") or {}) for item in computed]
-            aggregate_gold = _numeric_mean(gold_rows)
-            aggregate_gold["evaluable"] = any(bool(item.get("evaluable")) for item in gold_rows)
-            aggregate_gold["n_gold_variants"] = len(gold_rows)
-            base["gold"] = aggregate_gold
+            if len(computed) > 1:
+                # The shared chunking computation has one output, but there is
+                # no canonical gold when annotators disagree. Keep the
+                # gold-dependent results exclusively under by_annotator.
+                base["gold"] = {
+                    "evaluable": False,
+                    "reason": "multiple_gold_variants_require_annotator_specific_metrics",
+                    "n_gold_variants": len(computed),
+                }
+            elif computed:
+                base["gold"] = dict(computed[0].get("gold") or {})
+            else:
+                base["gold"] = {"evaluable": False, "reason": "no_gold_variants"}
             n_chunks = len(task_nodes)
             elapsed = time.perf_counter() - task_started
             metric_record = make_result_record(
@@ -884,7 +918,8 @@ def run_chunking_phase(
                      "task": task, "metrics": base}, 64
                 ),
                 metrics={"chunking": base, "chunking_metrics": base,
-                         "by_annotator": variant_metrics, "n_chunks": n_chunks},
+                         "by_annotator": variant_metrics, "n_chunks": n_chunks,
+                         "annotation_variant_count": len(variants)},
                 execution_time=elapsed,
                 model_name=(benchmark_config.settings.embedding_model
                             if strategy == "semantic" else None),
@@ -1652,6 +1687,11 @@ def run_embedding_phase(
             or (getattr(sample, "metadata", None) or {}).get("gold_variants")
             or []
         )
+        common_embedding_metrics, expected_embedding_dim = calcola_metriche_embedding_comune(
+            vectors,
+            n_input_texts=len(vectors),
+            nodes=alignment_nodes,
+        )
         by_annotator: dict[str, Any] = {}
         alignments_by_annotator: dict[str, Any] = {}
         if variants:
@@ -1659,9 +1699,11 @@ def run_embedding_phase(
                 alignment = alignment_engine.align_index(
                     sample_index, alignment_nodes, gold_variant=variant
                 )
-                variant_metrics = calcola_metriche_embedding(
-                    vectors, n_input_texts=len(vectors),
-                    nodes=alignment_nodes, alignment=alignment,
+                variant_metrics = calcola_metriche_embedding_gold(
+                    vectors,
+                    nodes=alignment_nodes,
+                    alignment=alignment,
+                    expected_dim=expected_embedding_dim,
                 )
                 annotator = str(variant.get("annotating_model_name") or "").strip()
                 key = annotator or f"variant_{variant_index}"
@@ -1671,9 +1713,11 @@ def run_embedding_phase(
                 alignments_by_annotator[key] = alignment
         else:
             alignment = alignment_engine.align_index(sample_index, alignment_nodes)
-            by_annotator["canonical"] = calcola_metriche_embedding(
-                vectors, n_input_texts=len(vectors),
-                nodes=alignment_nodes, alignment=alignment,
+            by_annotator["canonical"] = calcola_metriche_embedding_gold(
+                vectors,
+                nodes=alignment_nodes,
+                alignment=alignment,
+                expected_dim=expected_embedding_dim,
             )
             alignments_by_annotator["canonical"] = alignment
         query_vector = query_vectors_by_task.get(task)
@@ -1745,9 +1789,10 @@ def run_embedding_phase(
             query_gold_by_annotator[annotator] = query_gold
             by_annotator[annotator]["query_gold_similarity"] = query_gold
 
-        diagnostic = dict(next(iter(by_annotator.values()))) if by_annotator else (
-            calcola_metriche_embedding(vectors, n_input_texts=len(vectors))
-        )
+        diagnostic = dict(common_embedding_metrics)
+        if len(by_annotator) == 1:
+            # Preserve the legacy common block for a single gold annotation.
+            diagnostic.update(next(iter(by_annotator.values())))
         task_unique_texts = sorted(unique_texts_by_task.get(task, set()))
         token_rows = [
             token_diagnostics_by_text.get(text_value, {})
@@ -1812,7 +1857,11 @@ def run_embedding_phase(
                 {"phase": "embedding", "config": row["configuration_id"],
                  "task": task, "diagnostics": diagnostic}, 64
             ),
-            metrics={"embedding": diagnostic, "embedding_metrics": diagnostic},
+            metrics={
+                "embedding": diagnostic,
+                "embedding_metrics": diagnostic,
+                "annotation_variant_count": len(variants),
+            },
             execution_time=task_elapsed,
             model_name=model_name,
             model_version="configured",

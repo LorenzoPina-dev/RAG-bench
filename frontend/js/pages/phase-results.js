@@ -64,7 +64,17 @@
   }
 
   function metricValue(row) {
-    return row.primary_metric == null ? '—' : dom.fmtNum(row.primary_metric, 4);
+    const byAnnotator = Object.entries(row.primary_metric_by_annotator || {})
+      .filter(([, item]) => item && item.value != null)
+      .sort(([left], [right]) => left.localeCompare(right));
+    const values = [];
+    if (row.primary_metric != null) {
+      values.push(`Comune: ${dom.fmtNum(row.primary_metric, 4)} (n=${dom.fmtInt(row.primary_metric_task_count || 0)})`);
+    }
+    byAnnotator.forEach(([annotator, item]) => {
+      values.push(`${annotator}: ${dom.fmtNum(item.value, 4)} (n=${dom.fmtInt(item.count || 0)})`);
+    });
+    return values.length ? values.join(' · ') : '—';
   }
 
   function tableHtml(rows, phase) {
@@ -125,10 +135,18 @@
     const preferred = {
       embedding: 'invalid_vector_rate',
       query_processing: 'transform_success',
-      retrieval: 'sentence_ndcg',
-      reranking: 'sentence_ndcg',
       prompting: 'token_f1',
-    }[phase];
+    }[phase] || (
+      phase === 'chunking'
+        ? ((options.find(([key]) => key.startsWith('gold_span_integrity_single_chunk')) || [null])[0])
+        : ['retrieval', 'reranking'].includes(phase)
+          ? ((
+              options.find(([key]) => key.startsWith('sentence_ndcg__annotator__'))
+              || options.find(([key]) => key === 'sentence_ndcg')
+              || [null]
+            )[0])
+          : null
+    );
     let selected = view.metricByPhase[phase];
     if (!options.some(([key]) => key === selected)) {
       selected = options.some(([key]) => key === preferred) ? preferred : (options[0] || [null])[0];
@@ -179,7 +197,7 @@
     const freshness = analytics.generated_at ? dom.fmtTime(analytics.generated_at) : '—';
     const currentLabel = (PHASES.find(([phase]) => phase === selectedPhase) || [selectedPhase, selectedPhase])[1];
     const chunking = selectedPhase === 'chunking';
-    const metricSelection = chunking ? null : chooseMetric(rows, selectedPhase);
+    const metricSelection = chooseMetric(rows, selectedPhase);
     const metricControls = metricSelection && metricSelection.options.length
       ? `<label class="phase-results-metric-select"><span>Metrica</span><select id="phase-results-metric">${metricSelection.options.map(([key, label]) => `<option value="${dom.attr(key)}"${key === metricSelection.selected ? ' selected' : ''}>${dom.esc(label)}</option>`).join('')}</select></label>`
       : '';
@@ -191,6 +209,8 @@
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Struttura dei chunk</h3><p class="panel-sub">Numero medio di chunk per task e lunghezza media in token, su assi distinti.</p></div></div><div id="phase-chart-structure" class="phase-results-chart"></div></section>
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Ridondanza e duplicazione</h3><p class="panel-sub">Duplicazione nel testo sorgente e nelle evidenze gold, mantenendo separate le annotazioni.</p></div></div><div id="phase-chart-redundancy" class="phase-results-chart"></div></section>
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Tempo di esecuzione</h3><p class="panel-sub">Tempo registrato per configurazione; non è una stima.</p></div></div><div id="phase-chart-runtime" class="phase-results-chart"></div></section>
+          <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Metriche gold per annotatore</h3><p class="panel-sub">Ogni serie usa esclusivamente il gold del relativo annotatore; i task con una sola annotazione restano nella serie comune.</p></div>${metricControls}</div><div id="phase-chart-metric" class="phase-results-chart"></div></section>
+          <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Distribuzione per task e annotatore</h3><p class="panel-sub">La distribuzione mantiene separati i task e gli annotatori.</p></div></div><div id="phase-chart-distribution" class="phase-results-chart"></div></section>
         </div>`
       : `<div class="phase-results-chart-grid">
           <section class="bench-panel phase-results-chart-panel"><div class="panel-head"><div><h3>Metrica primaria per configurazione</h3><p class="panel-sub">Confronto della metrica dichiarata nel protocollo della fase.</p></div></div><div id="phase-chart-primary" class="phase-results-chart"></div></section>
@@ -261,8 +281,12 @@
     if (openRuns) openRuns.addEventListener('click', () => dom.navigate('runs'));
 
     if (chunking && rows.length) renderChunkingCharts(rows);
-    if (!chunking && rows.length && metricSelection && metricSelection.selected) {
-      renderGenericCharts(rows, selectedPhase, metricSelection.selected);
+    if (rows.length && metricSelection && metricSelection.selected) {
+      if (!chunking) renderGenericCharts(rows, selectedPhase, metricSelection.selected);
+      else {
+        RB.charts.phaseMetric(document.getElementById('phase-chart-metric'), rows, metricSelection.selected);
+        RB.charts.phaseDistribution(document.getElementById('phase-chart-distribution'), rows, metricSelection.selected);
+      }
       const select = root.querySelector('#phase-results-metric');
       if (select) select.addEventListener('change', () => {
         view.metricByPhase[selectedPhase] = select.value;

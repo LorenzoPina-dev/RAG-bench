@@ -44,6 +44,8 @@ jobs:
           tests/test_dataset_analysis.py
           tests/test_dataset_audit.py
           tests/test_gold_variants.py
+          tests/test_annotator_specific_metrics.py
+          tests/test_integration.py
           tests/test_task_identity.py
           tests/test_experimental_protocol.py
           tests/test_live_analytics.py
