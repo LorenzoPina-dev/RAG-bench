@@ -1481,7 +1481,7 @@ def build_live_analytics(
                     for annotator, item in sorted(annotator_primary_metrics.items())
                 )
                 phase_row["metrics_diagnostic"] = (
-                    f"Metriche gold separate per annotatore — {annotator_coverage}."
+                    f"Metriche gold separate per modello di risposta — {annotator_coverage}."
                 )
             elif metric_records and len(values) < len(metric_records):
                 partial_coverage = (
