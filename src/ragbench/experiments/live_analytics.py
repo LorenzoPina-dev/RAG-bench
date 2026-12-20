@@ -269,6 +269,15 @@ def _annotator_metric_specs(phase: str):
     return tuple(specs)
 
 
+def _display_annotator_name(annotator: str) -> str:
+    normalized = str(annotator or "").strip().lower()
+    if "claude" in normalized:
+        return "Claude"
+    if "gpt" in normalized or "openai" in normalized:
+        return "GPT"
+    return str(annotator or "unknown")
+
+
 def _metric_summary(
     observations: Sequence[tuple[str, float]],
     *,
@@ -278,10 +287,12 @@ def _metric_summary(
     annotator: str | None = None,
 ) -> dict[str, Any]:
     values = [value for _, value in observations]
+    annotator_label = _display_annotator_name(annotator) if annotator else None
     return {
-        "label": label + (f" · {annotator}" if annotator else ""),
+        "label": label + (f" · {annotator_label}" if annotator_label else ""),
         "direction": direction,
         "annotator": annotator,
+        "annotator_label": annotator_label,
         "mean": _mean(values),
         "median": median(values) if values else None,
         "std": pstdev(values) if len(values) > 1 else (0.0 if values else None),
@@ -777,7 +788,7 @@ def _annotator_primary_metrics(
     for key, summary in metrics_summary.items():
         if not key.startswith(prefix) or not summary.get("annotator"):
             continue
-        result[str(summary["annotator"])] = {
+        result[str(summary.get("annotator_label") or summary["annotator"])] = {
             "value": summary.get("mean"),
             "count": summary.get("count", 0),
             "total": summary.get("total", 0),
