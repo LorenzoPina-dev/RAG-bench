@@ -32,6 +32,7 @@ from ragbench.pipeline.evaluation.levels import (
 from ragbench.pipeline.executor import PipelineRAG
 from ragbench.pipeline.types import ConfigEsperimento, EsitoPipeline
 from ragbench.storage.runs import RunStore
+from ragbench.datasets.normalization import generation_model_family
 
 
 def config_dict_run(
@@ -85,7 +86,7 @@ def _stampa_riepilogo(risultato: Dict[str, Any]) -> None:
             if media is not None:
                 print(f"    {nome}: {media:.4f}")
     for annotator, results in ((risultato.get("retrieval") or {}).get("by_annotator") or {}).items():
-        print(f"  Gold annotatore: {annotator} (n={results.get('n_gold_evaluations', 0)})")
+        print(f"  Modello risposta: {annotator} (n={results.get('n_gold_evaluations', 0)})")
         for livello in ("chunk_strict", "chunk_inclusive", "sentence_strict", "sentence_inclusive"):
             blocco = results.get(livello) or {}
             metriche = blocco.get("metriche") or {}
@@ -286,6 +287,10 @@ def valuta_su_dataset(
         if not gold_variants:
             gold_variants = [{
                 "sample_id": sample.sample_id,
+                "generation_model_name": (
+                    (sample.metadata or {}).get("generation_model_name")
+                    or (sample.original_data or {}).get("generation_model_name")
+                ),
                 "annotating_model_name": (sample.metadata or {}).get("annotating_model_name"),
                 "relevant_sentence_ids": list(sample.relevant_sentence_ids or []),
                 "utilized_sentence_ids": list(sample.utilized_sentence_ids or []),
@@ -295,11 +300,13 @@ def valuta_su_dataset(
         alignment_nodes = task_nodes
         common_chunking_state = None
         for variant_index, variant in enumerate(gold_variants):
-            annotator = str(
-                variant.get("annotating_model_name")
+            generation_model = generation_model_family(
+                variant.get("generation_model_name")
+                or variant.get("annotating_model_name")
                 or variant.get("sample_id")
-                or f"annotator_{variant_index + 1}"
+                or f"variant_{variant_index + 1}"
             )
+            annotator = generation_model
             variant_alignment = pipeline._engine.align_index(
                 idx, alignment_nodes, gold_variant=variant
             )
@@ -363,6 +370,7 @@ def valuta_su_dataset(
                     bucket[target_key].append(value)
             annotator_details.append({
                 "annotator": annotator,
+                "generation_model_name": generation_model,
                 "source_sample_id": variant.get("sample_id"),
                 "gold_sentence_ids": list(variant_alignment.gold_sentence_ids),
                 "gold_chunk_ids": list(variant_alignment.gold_chunk_ids),
