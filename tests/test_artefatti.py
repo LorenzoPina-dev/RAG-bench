@@ -118,6 +118,7 @@ def _nodi(n=3):
 
 def _pipeline(tmp_path, cfg, retriever, synthesizer):
     chiavi = {
+        "query_processing": "qp",
         "retrieval": "r",
         "reranking": f"k-{cfg.reranker}-{cfg.top_k}",
         "generazione": f"g-{cfg.reranker}-{cfg.prompting}",

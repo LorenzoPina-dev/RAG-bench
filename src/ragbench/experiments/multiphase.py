@@ -112,6 +112,56 @@ def _select_explicit_single_configuration(
         row for row in records
         if str(row.get("configuration_id") or "") == configuration_id
     ]
+    if phase == "query_processing":
+        failed_rows = []
+        for row in matching:
+            metric_blocks = row.get("metrics") or {}
+            query_metrics = (
+                metric_blocks.get("query_processing")
+                or metric_blocks.get("query_processing_metrics")
+                or {}
+            )
+            raw_attempted = query_metrics.get("transform_attempted")
+            strategy = str(
+                row.get("strategy") or query_metrics.get("strategy") or ""
+            ).lower()
+            success_value = query_metrics.get("transform_success")
+            try:
+                succeeded = float(success_value) == 1.0
+                failed_legacy_transform = float(success_value) == 0.0
+            except (TypeError, ValueError):
+                succeeded = False
+                failed_legacy_transform = False
+            attempted = (
+                bool(raw_attempted)
+                if raw_attempted is not None
+                else (
+                    strategy not in {"none", "baseline", ""}
+                    and (
+                        failed_legacy_transform
+                        or bool(query_metrics.get("transform_error"))
+                    )
+                )
+            )
+            if (
+                row.get("status") == "failed"
+                or query_metrics.get("transform_status") == "failed"
+                or (attempted and not succeeded)
+            ):
+                failed_rows.append(row)
+        if failed_rows:
+            first = failed_rows[0]
+            query_metrics = (
+                (first.get("metrics") or {}).get("query_processing")
+                or (first.get("metrics") or {}).get("query_processing_metrics")
+                or {}
+            )
+            raise ValueError(
+                f"La configurazione Query Processing esplicita {configuration_id!r} "
+                f"non è utilizzabile: {len(failed_rows)}/{len(matching)} trasformazioni "
+                f"fallite. Prima task: {first.get('example_id')}; "
+                f"errore: {query_metrics.get('transform_error') or 'non specificato'}."
+            )
     completed = [
         row for row in matching
         if row.get("status", "completed") == "completed"
@@ -333,6 +383,8 @@ def run_benchmark_candidates(
     artifact store for each branch.
     """
     from ragbench.api import load_samples
+    from ragbench.datasets.content_identity import build_content_catalog
+    from ragbench.storage import content_cache
 
     benchmark = load_benchmark_config(config_dir)
     if benchmark.settings.mode != "staged":
@@ -462,6 +514,21 @@ def run_benchmark_candidates(
     except Exception:
         root.finish("failed")
         raise
+    catalog_namespace = {
+        "dataset_id": benchmark.settings.dataset_id,
+        "dataset_revision": benchmark.settings.revision,
+        "subset": subset,
+        "split": split,
+        "split_role": split_role,
+        "seed": benchmark.settings.seed,
+        "task_ids": [str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")) for sample in samples],
+    }
+    catalog = build_content_catalog(samples)
+    catalog_path = content_cache.save_content_catalog(catalog, namespace=catalog_namespace)
+    root.metadata["content_catalog_path"] = catalog_path
+    root.metadata["content_catalog_summary"] = dict(catalog.get("summary") or {})
+    root.metadata["content_cache_root"] = str(content_cache.cache_root())
+    root._save_metadata()
     source_for_consumer = {
         "embedding": "retrieval",
         "query_processing": "retrieval",
@@ -504,7 +571,14 @@ def run_benchmark_candidates(
 
         next_phase = requested[next_index]
         is_chunk_source = phase == "chunking" and next_phase != "chunking"
-        is_stage_source = source_for_consumer.get(phase) == next_phase
+        # Embeddings are prepared before query processing in the default phase
+        # order, but their selected configuration is consumed by retrieval.
+        # Branch here so each selected embedding configuration is propagated
+        # through query processing into the eventual retrieval phase.
+        is_stage_source = (
+            source_for_consumer.get(phase) == next_phase
+            or (phase == "embedding" and next_phase == "query_processing")
+        )
         if not (is_chunk_source or is_stage_source):
             if phase in allowed_selection_phases:
                 result["selection"] = _select_for_phase(store, phase)

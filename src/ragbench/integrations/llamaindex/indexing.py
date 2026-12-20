@@ -1,5 +1,7 @@
+import json
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -60,6 +62,38 @@ def _vector_size(nodes: List[Any]) -> Optional[int]:
         embedding = getattr(node, "embedding", None)
         if embedding:
             return len(embedding)
+    return None
+
+
+def _chunking_document_metadata(
+    metadata: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Return dataset-provided segmentation metadata that changes chunking."""
+    provided = (metadata or {}).get("source_sentences")
+    if isinstance(provided, (list, tuple)):
+        sentences = [str(item).strip() for item in provided if str(item).strip()]
+        if sentences:
+            return {"source_sentences": sentences}
+    return None
+
+
+def _declared_embedding_dimension(embed_model: Any) -> Optional[int]:
+    dimension = getattr(embed_model, "embed_dim", None)
+    if isinstance(dimension, int) and not isinstance(dimension, bool) and dimension > 0:
+        return dimension
+    inner = getattr(embed_model, "_model", None)
+    getter = getattr(inner, "get_sentence_embedding_dimension", None)
+    if callable(getter):
+        try:
+            dimension = getter()
+        except Exception:
+            return None
+        if (
+            isinstance(dimension, int)
+            and not isinstance(dimension, bool)
+            and dimension > 0
+        ):
+            return dimension
     return None
 
 
@@ -138,6 +172,7 @@ def costruisci_nodi(
     """
     from ragbench.datasets import assegna_chunk_ids
     import ragbench.storage.chunk_cache as chunk_cache
+    from ragbench.storage.chunk_cache import validate_embedding
 
     Settings.embed_model = get_embed_model()
     embed_model = get_embed_model()
@@ -147,27 +182,54 @@ def costruisci_nodi(
         **chunker_kwargs,
     )
 
-    # Raggruppa i documenti per testo. L'ordine dei gruppi è la prima
-    # occorrenza, quindi i chunk di ogni domanda restano nell'ordine dei suoi
-    # documenti.
+    # Raggruppa i documenti per testo e metadati di segmentazione rilevanti.
+    # L'ordine dei gruppi e' la prima occorrenza, quindi i chunk di ogni
+    # domanda restano nell'ordine dei suoi documenti.
     chunking_started = time.perf_counter()
-    gruppi: Dict[str, Dict[str, Any]] = {}
+    gruppi: Dict[tuple[str, Optional[str]], Dict[str, Any]] = {}
     for document in documents:
         testo_documento = document.get_content()
-        gruppo = gruppi.setdefault(
-            testo_documento, {"document": document, "occorrenze": []}
+        occorrenza = dict(document.metadata or {})
+        document_metadata = _chunking_document_metadata(occorrenza)
+        signature = (
+            None
+            if document_metadata is None
+            else json.dumps(document_metadata, sort_keys=True, ensure_ascii=False)
         )
-        gruppo["occorrenze"].append(dict(document.metadata or {}))
+        gruppo_key = (testo_documento, signature)
+        gruppo = gruppi.setdefault(
+            gruppo_key,
+            {
+                "text": testo_documento,
+                "document": document,
+                "document_metadata": document_metadata,
+                "occorrenze": [],
+            },
+        )
+        gruppo["occorrenze"].append(occorrenza)
 
     nodi: List[Any] = []
-    testi_per_documento: Dict[str, List[str]] = {}
-    metadati_per_documento: Dict[str, List[Dict[str, Any]]] = {}
-    embeddings_per_testo: Dict[str, Any] = {}
-    documenti_da_salvare: List[str] = []
-    for testo_documento, gruppo in gruppi.items():
-        voce = chunk_cache.carica(
-            testo_documento, chunker_type, chunker_kwargs, EMBED_MODEL
-        )
+    testi_per_documento: Dict[tuple[str, Optional[str]], List[str]] = {}
+    metadati_per_documento: Dict[tuple[str, Optional[str]], List[Dict[str, Any]]] = {}
+    embeddings_per_testo: Dict[str, List[float]] = {}
+    document_cache_texts: set[str] = set()
+    shared_hit_texts: set[str] = set()
+    gruppi_da_salvare: set[tuple[str, Optional[str]]] = set()
+    for gruppo_key, gruppo in gruppi.items():
+        testo_documento = gruppo["text"]
+        document_metadata = gruppo["document_metadata"]
+        if document_metadata is None:
+            voce = chunk_cache.carica(
+                testo_documento, chunker_type, chunker_kwargs, EMBED_MODEL
+            )
+        else:
+            voce = chunk_cache.carica(
+                testo_documento,
+                chunker_type,
+                chunker_kwargs,
+                EMBED_MODEL,
+                document_metadata=document_metadata,
+            )
         if voce is None:
             spezzati = splitter.get_nodes_from_documents([gruppo["document"]])
             testi = [nodo.get_content() for nodo in spezzati]
@@ -179,19 +241,22 @@ def costruisci_nodi(
                 }
                 for nodo in spezzati
             ]
-            documenti_da_salvare.append(testo_documento)
+            gruppi_da_salvare.add(gruppo_key)
         else:
             testi = list(voce["texts"])
             metadati = [dict(m) for m in (voce.get("metadatas") or [{}] * len(testi))]
-            if not voce.get("embeddings"):
-                documenti_da_salvare.append(testo_documento)
+            embeddings_voce = voce.get("embeddings")
+            if embeddings_voce:
+                for testo_chunk, embedding in zip(testi, embeddings_voce):
+                    vector = validate_embedding(embedding)
+                    if vector is not None:
+                        embeddings_per_testo[testo_chunk] = vector
+                        document_cache_texts.add(testo_chunk)
+            else:
+                gruppi_da_salvare.add(gruppo_key)
 
-        testi_per_documento[testo_documento] = testi
-        metadati_per_documento[testo_documento] = metadati
-        if voce and voce.get("embeddings"):
-            for testo_chunk, embedding in zip(testi, voce["embeddings"]):
-                embeddings_per_testo[testo_chunk] = embedding
-
+        testi_per_documento[gruppo_key] = testi
+        metadati_per_documento[gruppo_key] = metadati
         for occorrenza in gruppo["occorrenze"]:
             for testo_chunk, meta_base in zip(testi, metadati):
                 # I campi di provenienza vengono sempre presi dall'occorrenza
@@ -229,24 +294,73 @@ def costruisci_nodi(
     # Reuse exact text/model vectors created by other chunking strategies.
     # Embeddings encode only chunk text, never question IDs or metadata.
     unique_chunk_texts = {nodo.get_content() for nodo in nodi}
-    shared_embedding_cache_hits = 0
     for testo_chunk in unique_chunk_texts - set(embeddings_per_testo):
         cached_embedding = chunk_cache.carica_embedding(testo_chunk, EMBED_MODEL)
-        if cached_embedding is not None:
-            embeddings_per_testo[testo_chunk] = cached_embedding
-            shared_embedding_cache_hits += 1
+        vector = (
+            validate_embedding(cached_embedding)
+            if cached_embedding is not None
+            else None
+        )
+        if vector is not None:
+            embeddings_per_testo[testo_chunk] = vector
+            shared_hit_texts.add(testo_chunk)
 
-    # Embed only genuinely unseen unique texts, in one batch.
-    da_embedare = sorted(unique_chunk_texts - set(embeddings_per_testo))
-    embedding_started = time.perf_counter()
-    if da_embedare:
-        from llama_index.core.indices.utils import embed_nodes
+    expected_dimension = _declared_embedding_dimension(embed_model)
+    if expected_dimension is not None:
+        for testo_chunk in list(embeddings_per_testo):
+            if len(embeddings_per_testo[testo_chunk]) != expected_dimension:
+                del embeddings_per_testo[testo_chunk]
+                document_cache_texts.discard(testo_chunk)
+                shared_hit_texts.discard(testo_chunk)
+    elif len({len(vector) for vector in embeddings_per_testo.values()}) > 1:
+        # Mixed dimensions cannot all come from the configured model. Recompute
+        # rather than poisoning the index with incompatible vectors.
+        embeddings_per_testo.clear()
+        document_cache_texts.clear()
+        shared_hit_texts.clear()
 
-        temporanei = [TextNode(text=testo) for testo in da_embedare]
+    # Embed only genuinely unseen/invalid unique texts, in bounded batches.
+    embedding_compute_s = 0.0
+    testi_calcolati: set[str] = set()
+    from llama_index.core.indices.utils import embed_nodes
+
+    def _embed_batch(testi_da_embedare: List[str]) -> Optional[int]:
+        nonlocal embedding_compute_s
+        if not testi_da_embedare:
+            return None
+        started = time.perf_counter()
+        temporanei = [TextNode(text=testo) for testo in testi_da_embedare]
         calcolati = embed_nodes(temporanei, embed_model, show_progress=False)
+        embedding_compute_s += time.perf_counter() - started
+        dimensioni: set[int] = set()
         for nodo in temporanei:
-            embeddings_per_testo[nodo.get_content()] = calcolati[nodo.node_id]
-    embedding_compute_s = time.perf_counter() - embedding_started
+            vector = validate_embedding(calcolati.get(nodo.node_id))
+            if vector is None:
+                raise ValueError(
+                    "Embedding model returned an empty, non-finite or non-numeric vector."
+                )
+            embeddings_per_testo[nodo.get_content()] = vector
+            dimensioni.add(len(vector))
+            testi_calcolati.add(nodo.get_content())
+        if len(dimensioni) != 1:
+            raise ValueError("Embedding model returned inconsistent vector dimensions.")
+        return next(iter(dimensioni))
+
+    da_embedare = sorted(unique_chunk_texts - set(embeddings_per_testo))
+    computed_dimension = _embed_batch(da_embedare)
+    if computed_dimension is not None:
+        stale = sorted(
+            testo_chunk
+            for testo_chunk, vector in list(embeddings_per_testo.items())
+            if len(vector) != computed_dimension
+        )
+        if stale:
+            for testo_chunk in stale:
+                embeddings_per_testo.pop(testo_chunk, None)
+                document_cache_texts.discard(testo_chunk)
+                shared_hit_texts.discard(testo_chunk)
+            _embed_batch(stale)
+    used_document_cache_hits = len(document_cache_texts - testi_calcolati)
     for testo_chunk, embedding in embeddings_per_testo.items():
         chunk_cache.salva_embedding(testo_chunk, EMBED_MODEL, embedding)
     for nodo in nodi:
@@ -272,7 +386,10 @@ def costruisci_nodi(
             if getattr(nodo, "embedding", None) is not None
         ]
         dims = sorted({len(vector) for vector in vectors if vector})
-        unique_text_count = len({nodo.get_content() for nodo in nodi})
+        unique_text_count = len(unique_chunk_texts)
+        computed_count = len(testi_calcolati)
+        shared_hits = len(shared_hit_texts - testi_calcolati)
+        reused_count = max(0, unique_text_count - computed_count)
         alignment_engine.embedding_build_metrics = {
             "embedding_model": EMBED_MODEL,
             "chunking_elapsed_s": chunking_elapsed_s,
@@ -287,21 +404,19 @@ def costruisci_nodi(
             "embedding_dimension": dims[0] if len(dims) == 1 else None,
             "n_vectors": len(vectors),
             "n_unique_texts": unique_text_count,
-            "n_vectors_computed": len(da_embedare),
-            "n_vectors_reused_from_cache": max(0, unique_text_count - len(da_embedare)),
-            "n_vectors_reused_from_shared_embedding_cache": shared_embedding_cache_hits,
-            "n_vectors_reused_from_document_chunk_cache": max(
-                0, unique_text_count - len(da_embedare) - shared_embedding_cache_hits
-            ),
+            "n_vectors_computed": computed_count,
+            "n_vectors_reused_from_cache": reused_count,
+            "n_vectors_reused_from_shared_embedding_cache": shared_hits,
+            "n_vectors_reused_from_document_chunk_cache": used_document_cache_hits,
             "embedding_compute_s": embedding_compute_s,
             "average_embedding_latency_s": (
-                embedding_compute_s / len(da_embedare) if da_embedare else None
+                embedding_compute_s / computed_count if computed_count else None
             ),
             "embedding_throughput_vectors_s": (
-                len(da_embedare) / embedding_compute_s if embedding_compute_s > 0 else None
+                computed_count / embedding_compute_s if embedding_compute_s > 0 else None
             ),
             "embedding_cache_hit_rate": (
-                max(0, unique_text_count - len(da_embedare)) / unique_text_count
+                reused_count / unique_text_count
                 if unique_text_count else None
             ),
             "embedding_peak_memory_mb": None,
@@ -309,20 +424,39 @@ def costruisci_nodi(
             "embedding_truncation_reason": "Model tokenizer/max input length not exposed consistently.",
         }
 
-    for testo_documento in documenti_da_salvare:
-        testi = testi_per_documento[testo_documento]
+    gruppi_da_salvare.update(
+        gruppo_key
+        for gruppo_key, testi in testi_per_documento.items()
+        if any(testo in testi_calcolati for testo in testi)
+    )
+    for gruppo_key in gruppi_da_salvare:
+        testi = testi_per_documento[gruppo_key]
         if any(testo not in embeddings_per_testo for testo in testi):
             # Embedding mancante (voce parziale): non salvare uno stato incompleto.
             continue
-        chunk_cache.salva(
-            testo_documento,
-            chunker_type,
-            chunker_kwargs,
-            EMBED_MODEL,
-            testi,
-            metadatas=metadati_per_documento[testo_documento],
-            embeddings=[embeddings_per_testo[testo] for testo in testi],
-        )
+        gruppo = gruppi[gruppo_key]
+        document_metadata = gruppo["document_metadata"]
+        salva_kwargs = {"metadatas": metadati_per_documento[gruppo_key],
+                        "embeddings": [embeddings_per_testo[testo] for testo in testi]}
+        if document_metadata is None:
+            chunk_cache.salva(
+                gruppo["text"],
+                chunker_type,
+                chunker_kwargs,
+                EMBED_MODEL,
+                testi,
+                **salva_kwargs,
+            )
+        else:
+            chunk_cache.salva(
+                gruppo["text"],
+                chunker_type,
+                chunker_kwargs,
+                EMBED_MODEL,
+                testi,
+                document_metadata=document_metadata,
+                **salva_kwargs,
+            )
     return nodi, alignment_engine, alignments
 
 

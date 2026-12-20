@@ -6,7 +6,10 @@ import pytest
 from ragbench.core.configuration import generate_phase_configs, load_benchmark_config
 import ragbench.api as api
 import ragbench.experiments.runner as runner
-from ragbench.experiments.phase_engines import _dataset_input_id
+from ragbench.experiments.phase_engines import (
+    _dataset_input_id,
+    _query_processing_input_id,
+)
 from ragbench.experiments.runner import (
     _prepare_chunk_input,
     _prepare_stage_inputs,
@@ -270,13 +273,7 @@ def test_saved_phase_artifacts_feed_retrieval_reranking_and_prompting(tmp_path):
     sample = SimpleNamespace(task_id="task-1", sample_id="task-1")
     store = ExperimentStore(tmp_path, "phase-inputs")
     input_id = _dataset_input_id([sample])
-    query_input_id = _dataset_input_id(
-        [sample],
-        dataset_id=benchmark.settings.dataset_id,
-        revision=benchmark.settings.revision,
-        phase="query_processing",
-        model_name=benchmark.settings.llm,
-    )
+    query_input_id = _query_processing_input_id([sample], benchmark)
     chunk_records = [
         {
             "configuration_id": "recursive-base",
@@ -500,13 +497,7 @@ def test_benchmark_passes_chunk_embedding_and_query_artifacts_to_retrieval(
             phase="chunking",
             model_name=benchmark.settings.embedding_model,
         )
-        query_input_id = _dataset_input_id(
-            samples,
-            dataset_id=benchmark.settings.dataset_id,
-            revision=benchmark.settings.revision,
-            phase="query_processing",
-            model_name=benchmark.settings.llm,
-        )
+        query_input_id = _query_processing_input_id(samples, benchmark)
         if phase == "chunking":
             store.write_parquet(
                 "chunking", "chunks",

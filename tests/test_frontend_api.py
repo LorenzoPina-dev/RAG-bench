@@ -34,6 +34,7 @@ def test_static_shell_and_assets(client: TestClient) -> None:
         "js/charts.js",
         "js/app.js",
         "js/pages/overview.js",
+        "js/pages/phase-results.js",
         "js/pages/studio.js",
         "js/pages/validation.js",
         "js/pages/test-results.js",
@@ -78,6 +79,13 @@ def test_context_and_json_endpoints(client: TestClient) -> None:
         payload = response.json()
         assert keys.issubset(payload.keys()), path
 
+    overview = client.get("/api/overview").json()
+    assert {"chunking", "phases", "analytics_error", "generated_at"}.issubset(
+        overview["live_results"].keys()
+    )
+    assert isinstance(overview["live_results"]["chunking"], list)
+    assert isinstance(overview["live_results"]["phases"], list)
+
 
 def test_artifacts_are_unique_and_previewable(client: TestClient) -> None:
     payload = client.get("/api/artifacts").json()
@@ -105,6 +113,7 @@ def test_shell_wayfinding_assets(client: TestClient) -> None:
     assert "route-announcer" in app_js
     assert "refresh-context" in app_js
     assert "noExperimentMarkup" in app_js
+    assert "phase-results" in app_js
 
     css = client.get("/css/app.css").text
     assert ".skip-link" in css

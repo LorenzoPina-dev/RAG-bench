@@ -1330,13 +1330,10 @@ def prepare_stage_inputs(
         raise ValueError(
             f"Saved {source_phase} outputs require the matching saved chunk artifact."
         )
-    from .phase_engines import _dataset_input_id
-    expected_query_input = _dataset_input_id(
-        samples,
-        dataset_id=benchmark.settings.dataset_id,
-        revision=benchmark.settings.revision,
-        phase="query_processing",
-        model_name=benchmark.settings.llm,
+    from .phase_engines import _query_processing_input_id
+    expected_query_input = (
+        _query_processing_input_id(samples, benchmark)
+        if source_phase == "query_processing" else None
     )
     for artifact_name in artifact_names:
         artifact = store.metadata["stages"].get(f"{source_phase}/{artifact_name}")
@@ -1392,6 +1389,56 @@ def prepare_stage_inputs(
         raise ValueError(
             f"Saved {source_phase} output does not match the current sample cohort."
         )
+
+    if source_phase == "query_processing":
+        failed_rows = []
+        for metric_row in metrics:
+            metric_blocks = metric_row.get("metrics") or {}
+            query_metrics = (
+                metric_blocks.get("query_processing")
+                or metric_blocks.get("query_processing_metrics")
+                or {}
+            )
+            raw_attempted = query_metrics.get("transform_attempted")
+            strategy = str(
+                metric_row.get("strategy") or query_metrics.get("strategy") or ""
+            ).lower()
+            success_value = query_metrics.get("transform_success")
+            try:
+                succeeded = float(success_value) == 1.0
+                failed_legacy_transform = float(success_value) == 0.0
+            except (TypeError, ValueError):
+                succeeded = False
+                failed_legacy_transform = False
+            attempted = (
+                bool(raw_attempted)
+                if raw_attempted is not None
+                else (
+                    strategy not in {"none", "baseline", ""}
+                    and (
+                        failed_legacy_transform
+                        or bool(query_metrics.get("transform_error"))
+                    )
+                )
+            )
+            if (
+                metric_row.get("status") == "failed"
+                or query_metrics.get("transform_status") == "failed"
+                or (attempted and not succeeded)
+            ):
+                failed_rows.append({
+                    "task_id": metric_row.get("example_id"),
+                    "error": query_metrics.get("transform_error"),
+                })
+        if failed_rows:
+            first = failed_rows[0]
+            raise ValueError(
+                f"Query-processing configuration {requested_id!r} cannot be used "
+                f"for retrieval: {len(failed_rows)}/{len(metrics)} transformations "
+                f"failed. First failure on task {first.get('task_id')}: "
+                f"{str(first.get('error') or 'errore non specificato')[:400]}. "
+                "Correct the transform/model error and rerun query processing."
+            )
 
     records_by_example = {
         artifact_name: {example_id: [] for example_id in expected_examples}

@@ -198,3 +198,176 @@ def test_phase_primary_chart_uses_boolean_query_success_as_zero_one():
     ], "query_processing")
     assert len(figure.data) == 1
     assert list(figure.data[0].y) == [1.0]
+
+
+
+def test_phase_metric_summary_exposes_per_task_distribution_and_coverage():
+    import pytest
+    from ragbench.experiments.live_analytics import _phase_metric_summary
+
+    records = [
+        {
+            "example_id": "question-1",
+            "metrics": {
+                "query_processing_metrics": {
+                    "transform_success": 1.0,
+                    "query_expansion_ratio": 2.0,
+                    "transform_latency_s": 0.10,
+                }
+            },
+        },
+        {
+            "example_id": "question-2",
+            "metrics": {
+                "query_processing_metrics": {
+                    "transform_success": 0.0,
+                    "query_expansion_ratio": 1.0,
+                    "transform_latency_s": 0.30,
+                }
+            },
+        },
+        {
+            "example_id": "question-3",
+            "metrics": {
+                "query_processing_metrics": {
+                    "transform_success": 1.0,
+                    "query_expansion_ratio": 3.0,
+                    "transform_latency_s": 0.20,
+                }
+            },
+        },
+    ]
+
+    summary = _phase_metric_summary("query_processing", records)
+
+    success = summary["transform_success"]
+    assert success["mean"] == pytest.approx(2 / 3)
+    assert success["count"] == 3
+    assert success["total"] == 3
+    assert success["values"] == [1.0, 0.0, 1.0]
+    assert success["task_ids"] == ["question-1", "question-2", "question-3"]
+
+    latency = summary["transform_latency_s"]
+    assert latency["mean"] == pytest.approx(0.20)
+    assert latency["median"] == pytest.approx(0.20)
+    assert latency["min"] == pytest.approx(0.10)
+    assert latency["max"] == pytest.approx(0.30)
+    assert latency["std"] > 0
+
+
+
+def test_query_processing_diagnostics_recovers_legacy_transform_failures():
+    from ragbench.experiments.live_analytics import _query_processing_diagnostics
+
+    diagnostics = _query_processing_diagnostics([
+        {
+            "strategy": "rewriting",
+            "example_id": "legacy-failed-task",
+            "status": "completed",
+            "metrics": {
+                "query_processing": {
+                    "transform_success": 0.0,
+                    "transform_error": "ValueError: LLM returned no query rewrites.",
+                }
+            },
+        },
+        {
+            "strategy": "none",
+            "example_id": "legacy-baseline-task",
+            "status": "completed",
+            "metrics": {
+                "query_processing": {"transform_success": 1.0}
+            },
+        },
+    ])
+
+    assert diagnostics["transform_attempts"] == 1
+    assert diagnostics["successful_transforms"] == 0
+    assert diagnostics["failed_transforms"] == 1
+    assert diagnostics["fallback_tasks"] == 1
+    assert diagnostics["passthrough_tasks"] == 1
+    assert "legacy-failed-task" in diagnostics["error_summary"]
+
+
+
+def test_live_analytics_recovers_metrics_from_configuration_output_artifact(tmp_path):
+    store = ExperimentStore(tmp_path, "metric-recovery")
+    configuration_id = "retrieval-top-k-5"
+    task_record = {
+        "experiment_id": store.experiment_id,
+        "example_id": "question-1",
+        "phase": "retrieval",
+        "strategy": "dense",
+        "configuration_id": configuration_id,
+        "configuration": {"top_k": 5},
+        "execution_time": 1.25,
+        "status": "completed",
+        "metrics": {
+            "retrieval": {
+                "sentence_strict": {
+                    "evaluable": True,
+                    "metrics": {"ndcg": 0.75},
+                }
+            }
+        },
+    }
+    metrics_artifact_id = store.write_parquet(
+        "retrieval",
+        f"metrics_{configuration_id}",
+        [task_record],
+        configuration_id=configuration_id,
+        input_artifact_ids=["chunk-artifact"],
+    )
+    record_configuration_node(
+        store,
+        phase="retrieval",
+        configuration_id=configuration_id,
+        configuration={"top_k": 5},
+        input_artifact_ids=["chunk-artifact"],
+        output_artifact_ids=[metrics_artifact_id],
+        metrics_artifact_id="sha256:missing-or-stale-metrics-reference",
+        status="completed",
+    )
+
+    analytics = build_live_analytics(
+        tmp_path, store.experiment_id, [(store.root, store.metadata)]
+    )
+    row = next(
+        item for item in analytics["phases"]
+        if item["configuration_id"] == configuration_id
+    )
+
+    assert row["status"] == "completed"
+    assert row["task_count"] == 1
+    assert row["primary_metric"] == 0.75
+    assert row["execution_time_mean_s"] == 1.25
+    assert row["metrics_artifact"] == f"retrieval/metrics_{configuration_id}"
+    assert "recuperate" in row["metrics_diagnostic"]
+
+
+def test_live_analytics_explains_completed_node_without_metric_artifacts(tmp_path):
+    store = ExperimentStore(tmp_path, "metric-artifact-missing")
+    configuration_id = "retrieval-top-k-10"
+    record_configuration_node(
+        store,
+        phase="retrieval",
+        configuration_id=configuration_id,
+        configuration={"top_k": 10},
+        input_artifact_ids=["chunk-artifact"],
+        output_artifact_ids=[],
+        metrics_artifact_id=None,
+        status="completed",
+    )
+
+    analytics = build_live_analytics(
+        tmp_path, store.experiment_id, [(store.root, store.metadata)]
+    )
+    row = next(
+        item for item in analytics["phases"]
+        if item["configuration_id"] == configuration_id
+    )
+
+    assert row["status"] == "completed"
+    assert row["task_count"] == 0
+    assert row["primary_metric"] is None
+    assert "Nessun artifact metrico" in row["metrics_diagnostic"]

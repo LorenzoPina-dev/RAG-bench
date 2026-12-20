@@ -39,9 +39,10 @@ class LLMQueryDecomposition(PromptMixinCompat, BaseQueryTransform):
             query_str=query,
             max_subquestions=self.max_subquestions,
         )
-        subquestions = response_lines(self._llm.complete(prompt).text)[
-            : self.max_subquestions
-        ]
+        # A decomposition is bounded by max_subquestions, not required to
+        # produce exactly that many. An atomic question may yield one item.
+        response = self._llm.complete(prompt)
+        subquestions = response_lines(response)[: self.max_subquestions]
         if not subquestions:
             raise ValueError("LLM returned no decomposed questions.")
         self.last_subquestions = subquestions

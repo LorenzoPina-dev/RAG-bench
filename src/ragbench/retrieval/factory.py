@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from .dense import build_dense_retriever
@@ -19,13 +20,18 @@ def build_retriever(
     fusion: str = "RRF",
     dense_weight: float = 0.5,
     weighted_fusion_method: str = "normalized_scores",
+    nodes: Sequence[Any] | None = None,
 ) -> Any:
     if top_k < 1:
         raise ValueError("top_k must be positive.")
     if strategy == "dense":
+        if index is None:
+            raise ValueError(
+                "dense retrieval requires a vector index built from persisted embeddings."
+            )
         return build_dense_retriever(index, top_k, filters)
     if strategy == "sparse":
-        return build_sparse_retriever(index, top_k, filters)
+        return build_sparse_retriever(index, top_k, filters, nodes=nodes)
     if strategy == "hybrid":
         return build_hybrid_retriever(
             index,
@@ -35,6 +41,7 @@ def build_retriever(
             fusion=fusion,
             dense_weight=dense_weight,
             weighted_fusion_method=weighted_fusion_method,
+            nodes=nodes,
         )
     raise ValueError(f"Retriever sconosciuto: {strategy}")
 

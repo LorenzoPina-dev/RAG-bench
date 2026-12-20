@@ -69,5 +69,15 @@ def calcola_metriche_query_processing(
         "pairwise_subquery_result_jaccard_mean": mean(pairwise_jaccard) if pairwise_jaccard else None,
         "pairwise_subquery_result_overlap_mean": mean(pairwise_overlap) if pairwise_overlap else None,
         "subquery_details": subquery_details,
-        "query_transform_changed": str(original_query or "").strip() != str(transformed_query or "").strip(),
+        # Expansion, HyDE and decomposition intentionally keep query_str
+        # unchanged while altering the strings used for query embeddings.
+        # Include those generated strings when reporting whether processing
+        # actually changed the downstream retrieval input.
+        "query_transform_changed": (
+            " ".join(original) != " ".join(transformed)
+            or any(
+                " ".join(_words(question)) != " ".join(original)
+                for question in questions
+            )
+        ),
     }

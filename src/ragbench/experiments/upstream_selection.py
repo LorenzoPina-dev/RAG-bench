@@ -307,10 +307,55 @@ def rank_upstream_configurations(
     """Rank eligible configurations on identical task populations."""
     strategies = _record_strategies(records)
     if phase == "query_processing":
+        # A query-processing configuration is an upstream dependency. If even
+        # one task used the original-query fallback, exclude the whole config:
+        # otherwise downstream quality would mix transformed and untransformed
+        # questions while appearing to evaluate one fixed strategy.
+        failed_configuration_ids: set[str] = set()
+        for record in records:
+            config_id = str(record.get("configuration_id") or "")
+            if not config_id:
+                continue
+            metric_blocks = record.get("metrics") or {}
+            query_metrics = (
+                metric_blocks.get("query_processing")
+                or metric_blocks.get("query_processing_metrics")
+                or {}
+            )
+            raw_attempted = query_metrics.get("transform_attempted")
+            strategy = str(
+                record.get("strategy") or query_metrics.get("strategy") or ""
+            ).lower()
+            success_value = query_metrics.get("transform_success")
+            try:
+                succeeded = float(success_value) == 1.0
+                failed_legacy_transform = float(success_value) == 0.0
+            except (TypeError, ValueError):
+                succeeded = False
+                failed_legacy_transform = False
+            attempted = (
+                bool(raw_attempted)
+                if raw_attempted is not None
+                else (
+                    strategy not in {"none", "baseline", ""}
+                    and (
+                        failed_legacy_transform
+                        or bool(query_metrics.get("transform_error"))
+                    )
+                )
+            )
+            if (
+                record.get("status") == "failed"
+                or query_metrics.get("transform_status") == "failed"
+                or (attempted and not succeeded)
+            ):
+                failed_configuration_ids.add(config_id)
+
         downstream_records = [
             record
             for record in records
             if record.get("configuration_id")
+            and str(record.get("configuration_id")) not in failed_configuration_ids
             and record.get("status", "completed") == "completed"
             and _finite(extract_metric(record, "retrieval")) is not None
         ]
@@ -321,7 +366,9 @@ def rank_upstream_configurations(
         config_ids = sorted({
             str(record.get("configuration_id") or "")
             for record in records
-            if record.get("configuration_id") and record.get("status", "completed") == "completed"
+            if record.get("configuration_id")
+            and str(record.get("configuration_id")) not in failed_configuration_ids
+            and record.get("status", "completed") == "completed"
         })
         return [
             {

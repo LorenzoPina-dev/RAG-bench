@@ -263,6 +263,7 @@ def record_phase_configuration_nodes(
             if str(record.get("configuration_id") or "") == configuration_id
         ]
         skip_reason = None
+        failure_reason = None
         if phase == "chunking" and eligibility_rows and not bool(
             eligibility_rows[0].get("eligible")
         ):
@@ -273,8 +274,61 @@ def record_phase_configuration_nodes(
             required = eligibility.get("required_minimum")
             if observed is not None and required is not None:
                 skip_reason += f": minimum observed={observed}, required={required}"
+        elif phase == "query_processing":
+            failed_transforms = []
+            for metric_record in selected_metrics:
+                metric_blocks = metric_record.get("metrics") or {}
+                query_metrics = (
+                    metric_blocks.get("query_processing")
+                    or metric_blocks.get("query_processing_metrics")
+                    or {}
+                )
+                transform_success = query_metrics.get("transform_success")
+                raw_attempted = query_metrics.get("transform_attempted")
+                strategy = str(
+                    metric_record.get("strategy") or query_metrics.get("strategy") or ""
+                ).lower()
+                try:
+                    transform_succeeded = float(transform_success) == 1.0
+                    failed_legacy_transform = float(transform_success) == 0.0
+                except (TypeError, ValueError):
+                    transform_succeeded = False
+                    failed_legacy_transform = False
+                transform_attempted = (
+                    bool(raw_attempted)
+                    if raw_attempted is not None
+                    else (
+                        strategy not in {"none", "baseline", ""}
+                        and (
+                            failed_legacy_transform
+                            or bool(query_metrics.get("transform_error"))
+                        )
+                    )
+                )
+                if (
+                    query_metrics.get("transform_status") == "failed"
+                    or metric_record.get("status") == "failed"
+                    or (transform_attempted and not transform_succeeded)
+                ):
+                    failed_transforms.append({
+                        "task_id": metric_record.get("example_id"),
+                        "error": query_metrics.get("transform_error"),
+                    })
+            if failed_transforms:
+                node_status = "failed"
+                first = failed_transforms[0]
+                first_error = str(first.get("error") or "Errore non specificato")
+                failure_reason = (
+                    f"{len(failed_transforms)}/{len(selected_metrics)} query transformations "
+                    f"failed. First failure on task {first.get('task_id')}: "
+                    f"{first_error[:400]}"
+                )
+            else:
+                node_status = "skipped" if metrics_statuses == {"skipped"} else "completed"
+                failure_reason = None
         else:
             node_status = "skipped" if metrics_statuses == {"skipped"} else "completed"
+            failure_reason = None
         recorded.append(record_configuration_node(
             store,
             phase=phase,
@@ -284,6 +338,7 @@ def record_phase_configuration_nodes(
             output_artifact_ids=output_ids,
             metrics_artifact_id=metrics_id,
             status=node_status,
+            failure_reason=failure_reason if node_status == "failed" else None,
             skip_reason=skip_reason,
         ))
     return recorded

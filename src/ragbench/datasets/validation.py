@@ -58,7 +58,34 @@ def _dataset_token_counter():
 def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: str):
     raw = [dict(row) for row in records]
     canonical, dedup = canonicalize_task_records(raw, dataset=dataset, split=split)
-    token_count, tokenizer_name = _dataset_token_counter()
+    raw_token_count, tokenizer_name = _dataset_token_counter()
+    from ragbench.storage import content_cache
+    from ragbench.datasets.content_identity import content_hash
+    token_counts: dict[str, int] = {}
+
+    def token_count(text: str) -> int:
+        value = str(text or "")
+        digest = content_hash(value)
+        if digest in token_counts:
+            return token_counts[digest]
+        key = {
+            "text_hash": digest,
+            "metric": "tiktoken_cl100k_token_count",
+            "metric_version": 1,
+            "tokenizer": tokenizer_name,
+        }
+        cached_count = content_cache.load_analysis_artifact(
+            "dataset_text_metric", key
+        )
+        if isinstance(cached_count, int) and cached_count >= 0:
+            result = cached_count
+        else:
+            result = int(raw_token_count(value))
+            content_cache.save_analysis_artifact(
+                "dataset_text_metric", key, result
+            )
+        token_counts[digest] = result
+        return result
 
     questions, documents, contracts, templates = set(), set(), set(), set()
     evaluable = non_evaluable = conflicts = missing_gold_tasks = 0
@@ -268,11 +295,37 @@ def audit_records(records: Iterable[Mapping[str, Any]], *, dataset: str, split: 
 
 
 def audit_huggingface_dataset(
-    *, dataset_id: str, dataset: str, split: str, revision: str | None = None
+    *, dataset_id: str, dataset: str, split: str, revision: str | None = None,
+    refresh: bool = False,
 ):
+    """Audit a pinned Hugging Face split with a persistent whole-report cache."""
     from datasets import load_dataset
-    loaded = load_dataset(dataset_id, dataset, split=split, revision=revision)
-    return audit_records(loaded, dataset=dataset, split=split)
+    from ragbench.storage import content_cache
+    from ragbench.config import RAGBENCH_REVISION
+
+    resolved_revision = revision or RAGBENCH_REVISION
+    cache_key = {
+        "dataset_id": dataset_id,
+        "dataset": dataset,
+        "split": split,
+        "revision": resolved_revision,
+        "audit_schema_version": 3,
+        "tokenizer_metric_version": 1,
+    }
+    if not refresh:
+        cached = content_cache.load_analysis_artifact("dataset_audit", cache_key)
+        if isinstance(cached, dict) and isinstance(cached.get("audit"), dict):
+            return dict(cached["audit"]), list(cached.get("canonical") or [])
+
+    loaded = load_dataset(
+        dataset_id, dataset, split=split, revision=resolved_revision
+    )
+    audit, canonical = audit_records(loaded, dataset=dataset, split=split)
+    content_cache.save_analysis_artifact(
+        "dataset_audit", cache_key,
+        {"audit": audit, "canonical": canonical},
+    )
+    return audit, canonical
 
 
 def write_audit_report(audit: Mapping[str, Any], output_dir: str | Path):
@@ -326,11 +379,34 @@ def write_audit_report(audit: Mapping[str, Any], output_dir: str | Path):
 
 
 def audit_cross_split_overlap(
-    splits: Mapping[str, Iterable[Mapping[str, Any]]], *, dataset: str
+    splits: Mapping[str, Iterable[Mapping[str, Any]]], *, dataset: str,
+    refresh: bool = False,
 ) -> dict[str, Any]:
+    from ragbench.storage import content_cache
+    from ragbench.datasets.content_identity import identity_hash
+
+    materialized = {
+        str(split_name): [dict(record) for record in records]
+        for split_name, records in splits.items()
+    }
+    cache_key = {
+        "dataset": dataset,
+        "split_records": {
+            split_name: [identity_hash(record) for record in records]
+            for split_name, records in sorted(materialized.items())
+        },
+        "cross_split_audit_version": 2,
+    }
+    if not refresh:
+        cached = content_cache.load_analysis_artifact(
+            "dataset_cross_split_audit", cache_key
+        )
+        if isinstance(cached, dict):
+            return cached
+
     fingerprints: dict[str, dict[str, set[str]]] = {}
     counts = {}
-    for split_name, records in splits.items():
+    for split_name, records in materialized.items():
         canonical, _ = canonicalize_task_records(records, dataset=dataset, split=split_name)
         counts[split_name] = len(canonical)
         tasks, docs, contracts, questions = set(), set(), set(), set()
@@ -353,9 +429,11 @@ def audit_cross_split_overlap(
             common = fingerprints[left][field] & fingerprints[right][field]
             record[field] = {"count": len(common), "examples": sorted(common)[:10]}
         pairwise.append(record)
-    return {
+    result = {
         "dataset": dataset,
         "split_task_counts": counts,
         "pairwise_overlaps": pairwise,
         "interpretation": "Shared document/contract content implies dependence even when task IDs differ.",
     }
+    content_cache.save_analysis_artifact("dataset_cross_split_audit", cache_key, result)
+    return result

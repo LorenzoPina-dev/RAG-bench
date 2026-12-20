@@ -23,6 +23,7 @@ DEFAULT_RESPONSE_CHUNK_CONFIGS = (
 )
 _TOKEN_CACHE_LOCK = threading.RLock()
 _TOKEN_CACHE_MEMORY: dict[str, dict[str, Any]] = {}
+PROFILE_CACHE_VERSION = 1
 
 
 @lru_cache(maxsize=2)
@@ -42,8 +43,84 @@ def _default_token_cache_dir() -> Path:
     configured = os.environ.get("RAGBENCH_TOKEN_CACHE_DIR")
     if configured:
         return Path(configured).expanduser().resolve()
+    from ragbench.storage.content_cache import cache_root
+    return cache_root() / "token_counts"
+
+
+def _legacy_token_cache_dir() -> Path:
     repo_root = Path(__file__).resolve().parents[3]
     return repo_root / "results" / "dataset_analysis" / "token_counts"
+
+
+def _token_cache_meta_file(cache_dir: Path, role: str, model_id: str) -> Path:
+    return _token_cache_file(cache_dir, role, model_id).with_suffix(".meta.json")
+
+
+def _write_token_cache_meta(
+    cache_dir: Path, role: str, model_id: str, revision: str | None
+) -> None:
+    from ragbench.storage.json import write_json
+
+    write_json(_token_cache_meta_file(cache_dir, role, model_id), {
+        "schema_version": 1,
+        "tokenizer": model_id,
+        "tokenizer_revision": revision,
+    })
+
+
+def _known_tokenizer_revision(cache_dir: Path, role: str, model_id: str) -> str | None:
+    """Read only a tiny tokenizer metadata sidecar; migrate older count files once."""
+    meta_path = _token_cache_meta_file(cache_dir, role, model_id)
+    try:
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        # Backward compatibility: old versions stored revision beside every
+        # token count. Read that large file at most once and create the sidecar.
+        path = _token_cache_file(cache_dir, role, model_id)
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if payload.get("schema_version") != 1 or payload.get("tokenizer") != model_id:
+            return None
+        revision = payload.get("tokenizer_revision")
+        _write_token_cache_meta(cache_dir, role, model_id, revision)
+        return str(revision) if revision else None
+    if payload.get("schema_version") != 1 or payload.get("tokenizer") != model_id:
+        return None
+    revision = payload.get("tokenizer_revision")
+    return str(revision) if revision else None
+
+
+def _profile_cache_key(
+    subset: str,
+    split: str,
+    sample_limit: int,
+    seed: int,
+    dataset_id: str,
+    revision: str,
+    cache_dir: Path,
+) -> dict[str, Any]:
+    return {
+        "profile_version": PROFILE_CACHE_VERSION,
+        "subset": str(subset),
+        "split": str(split),
+        "dataset_id": str(dataset_id),
+        "dataset_revision": str(revision),
+        "sample_limit": int(sample_limit),
+        "seed": int(seed),
+        "sampling": "seeded",
+        "canonical_tasks": True,
+        "embedding_tokenizer": EMBEDDING_TOKENIZER_ID,
+        "embedding_tokenizer_revision": _known_tokenizer_revision(
+            cache_dir, "embedding", EMBEDDING_TOKENIZER_ID
+        ),
+        "generation_tokenizer": GENERATION_TOKENIZER_ID,
+        "generation_tokenizer_revision": _known_tokenizer_revision(
+            cache_dir, "generation", GENERATION_TOKENIZER_ID
+        ),
+        "response_chunk_configs": list(_response_chunk_configs()),
+    }
 
 
 def _text_hash(text: str) -> str:
@@ -78,7 +155,8 @@ def _read_token_cache(path: Path, model_id: str, revision: str | None) -> dict[s
 
 
 def _write_token_cache(
-    path: Path, model_id: str, revision: str | None, counts: Mapping[str, int]
+    path: Path, model_id: str, revision: str | None,
+    counts: Mapping[str, int], *, role: str
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -102,6 +180,7 @@ def _write_token_cache(
         except OSError:
             pass
         raise
+    _write_token_cache_meta(path.parent, role, model_id, revision)
 
 
 def _persistent_token_counts(
@@ -124,6 +203,14 @@ def _persistent_token_counts(
         memory = _TOKEN_CACHE_MEMORY.get(memory_key)
         if memory is None or memory.get("revision") != revision:
             loaded = _read_token_cache(path, model_id, revision)
+            # Migrate token counts written by the previous dataset-profile
+            # cache into the shared content-addressed cache.
+            if not path.exists() and not loaded["counts"]:
+                legacy_path = _token_cache_file(_legacy_token_cache_dir(), role, model_id)
+                legacy = _read_token_cache(legacy_path, model_id, revision)
+                if legacy["counts"] and not legacy["reset"]:
+                    loaded = legacy
+                    _write_token_cache(path, model_id, revision, loaded["counts"], role=role)
             memory = {
                 "revision": revision,
                 "counts": loaded["counts"],
@@ -142,7 +229,7 @@ def _persistent_token_counts(
             counts[digest] = len(tokenizer.encode(text, add_special_tokens=False))
 
         if unique_texts or memory.get("reset"):
-            _write_token_cache(path, model_id, revision, counts)
+            _write_token_cache(path, model_id, revision, counts, role=role)
             memory["reset"] = False
 
         values = [counts[digest] if digest else 0 for digest in hashes]
@@ -458,6 +545,7 @@ def summarize_dataset_samples(
             }
             embedding_status = {
                 "model": EMBEDDING_TOKENIZER_ID, "available": True, "error": None,
+                "tokenizer_revision": embedding_cache_stats.get("tokenizer_revision"),
             }
         except Exception as exc:
             document_token_values = []
@@ -479,6 +567,7 @@ def summarize_dataset_samples(
             )
             generation_status = {
                 "model": GENERATION_TOKENIZER_ID, "available": True, "error": None,
+                "tokenizer_revision": generation_cache_stats.get("tokenizer_revision"),
             }
             for response, token_count in zip(all_responses, response_tokens):
                 response["tokens"] = token_count
@@ -628,6 +717,8 @@ def summarize_dataset_samples(
 
 def build_dataset_task_detail(sample: Any) -> dict[str, Any]:
     """Map each annotator's relevant keys to its own documents_sentences IDs."""
+    from ragbench.storage.content_cache import load_analysis_artifact, save_analysis_artifact
+    from ragbench.datasets.content_identity import identity_hash
     original_data = dict(getattr(sample, "original_data", {}) or {})
     task_metadata = dict(original_data.get("_ragbench_task") or {})
     variants = _sample_variants(sample)
@@ -644,6 +735,17 @@ def build_dataset_task_detail(sample: Any) -> dict[str, Any]:
             "documents_sentences": original_data.get("documents_sentences") or [],
             "all_relevant_sentence_keys": getattr(sample, "relevant_sentence_ids", None) or [],
         }]
+
+    task_detail_key = {
+        "task_id": str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")),
+        "question": str(getattr(sample, "question", "") or ""),
+        "annotation_conflict": bool(task_metadata.get("annotation_conflict", False)),
+        "annotation_conflict_fields": list(task_metadata.get("annotation_conflict_fields") or []),
+        "variants": variants,
+    }
+    cached_detail = load_analysis_artifact("dataset_task_detail", task_detail_key)
+    if isinstance(cached_detail, dict):
+        return cached_detail
 
     detailed_variants = []
     for index, variant in enumerate(variants):
@@ -691,13 +793,15 @@ def build_dataset_task_detail(sample: Any) -> dict[str, Any]:
             "documents": documents,
         })
 
-    return {
+    detail = {
         "task_id": str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")),
         "question": str(getattr(sample, "question", "") or ""),
         "annotation_conflict": bool(task_metadata.get("annotation_conflict", False)),
         "annotation_conflict_fields": list(task_metadata.get("annotation_conflict_fields") or []),
         "gold_variants": detailed_variants,
     }
+    save_analysis_artifact("dataset_task_detail", task_detail_key, detail)
+    return detail
 
 
 def load_dataset_profile(
@@ -708,13 +812,40 @@ def load_dataset_profile(
     seed: int = 42,
     dataset_id: str | None = None,
     revision: str | None = None,
+    token_cache_dir: str | Path | None = None,
+    refresh: bool = False,
 ) -> dict[str, Any]:
-    """Load a pinned split through the public RAGBench API and profile it."""
+    """Load a pinned split and return a durable cached dataset profile.
+
+    The report cache is checked before loading Hugging Face rows or tokenizer
+    assets. Dataset revision, cohort selection, analysis version, tokenizer
+    revision and response-chunk settings all participate in the cache key.
+    """
     from ragbench import config
     from ragbench.api import load_samples
+    from ragbench.storage.content_cache import (
+        load_analysis_artifact,
+        save_analysis_artifact,
+    )
 
     resolved_dataset_id = dataset_id or config.RAGBENCH_DATASET_ID
     resolved_revision = revision or config.RAGBENCH_REVISION
+    cache_dir = (
+        Path(token_cache_dir).expanduser().resolve()
+        if token_cache_dir
+        else _default_token_cache_dir()
+    )
+    cache_key = _profile_cache_key(
+        subset, split, sample_limit, seed,
+        resolved_dataset_id, resolved_revision, cache_dir,
+    )
+    if not refresh:
+        cached = load_analysis_artifact("dataset_profile", cache_key)
+        if isinstance(cached, dict):
+            result = dict(cached)
+            result["analysis_cache"] = {"hit": True, "category": "dataset_profile"}
+            return result
+
     samples = load_samples(
         subset,
         split=split,
@@ -725,13 +856,33 @@ def load_dataset_profile(
         dataset_id=resolved_dataset_id,
         revision=resolved_revision,
     )
-    return summarize_dataset_samples(
+    profile = summarize_dataset_samples(
         samples,
         subset=subset,
         split=split,
         dataset_id=resolved_dataset_id,
         revision=resolved_revision,
+        token_cache_dir=cache_dir,
     )
+    # Rebuild the signature after first tokenization: actual tokenizer revisions
+    # are now available from the persisted token-count cache metadata.
+    cache_key = _profile_cache_key(
+        subset, split, sample_limit, seed,
+        resolved_dataset_id, resolved_revision, cache_dir,
+    )
+    errors = [
+        str(status.get("error"))
+        for status in (profile.get("tokenizers") or {}).values()
+        if status.get("error")
+    ]
+    profile["analysis_cache"] = {
+        "hit": False,
+        "category": "dataset_profile",
+        "persisted": not bool(errors),
+    }
+    if not errors:
+        save_analysis_artifact("dataset_profile", cache_key, profile)
+    return profile
 
 
 __all__ = [

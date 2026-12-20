@@ -111,7 +111,8 @@ def test_conflicting_gold_is_not_double_counted_as_missing_gold():
     assert summary["evaluable_row_rate"] == 1.0
     assert summary["non_evaluable_row_rate"] == 0.0
     assert audit["task_records"][0]["gold_evaluable_variants"] == 2
-    assert canonical[0]["all_relevant_sentence_keys"] == ["0a"]
+    # A conflicting task must not expose one arbitrary annotator as canonical gold.
+    assert canonical[0]["all_relevant_sentence_keys"] == []
     variants = canonical[0]["_ragbench_task"]["annotation_variants"]
     assert [item["payload"]["all_relevant_sentence_keys"] for item in variants] == [["0a"], ["0b"]]
     assert canonical[0]["documents_sentences"][0][1][0] == "0b"
@@ -141,3 +142,65 @@ def test_annotated_rows_are_distinct_from_source_aligned_gold():
     assert summary["gold_source_aligned_rows"] == 0
     assert summary["gold_source_unaligned_rows"] == 1
     assert summary["gold_non_evaluable_tasks"] == 0
+
+
+
+def test_huggingface_dataset_audit_uses_persistent_revision_cache(
+    monkeypatch, tmp_path
+):
+    import datasets
+    from ragbench.datasets.validation import audit_huggingface_dataset
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    rows = [techqa_pair(1, "GPT"), techqa_pair(2, "Claude")]
+    calls = []
+
+    def fake_load_dataset(dataset_id, dataset, *, split, revision):
+        calls.append((dataset_id, dataset, split, revision))
+        return rows
+
+    monkeypatch.setattr(datasets, "load_dataset", fake_load_dataset)
+    first_audit, first_canonical = audit_huggingface_dataset(
+        dataset_id="dataset/repo", dataset="techqa", split="validation",
+        revision="pinned-rev",
+    )
+    assert len(calls) == 1
+
+    def fail_load(*_args, **_kwargs):
+        raise AssertionError("audit cache hit must not reload the Hugging Face split")
+
+    monkeypatch.setattr(datasets, "load_dataset", fail_load)
+    second_audit, second_canonical = audit_huggingface_dataset(
+        dataset_id="dataset/repo", dataset="techqa", split="validation",
+        revision="pinned-rev",
+    )
+    assert second_audit == first_audit
+    assert second_canonical == first_canonical
+
+
+
+def test_cross_split_audit_is_cached_from_exact_source_rows(monkeypatch, tmp_path):
+    import ragbench.datasets.validation as validation
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    splits = {
+        "train": [techqa_pair(1, "GPT")],
+        "validation": [techqa_pair(1, "Claude"), techqa_pair(2, "GPT")],
+    }
+    calls = []
+    real_canonicalize = validation.canonicalize_task_records
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs.get("split"))
+        return real_canonicalize(*args, **kwargs)
+
+    monkeypatch.setattr(validation, "canonicalize_task_records", counted)
+    first = validation.audit_cross_split_overlap(splits, dataset="techqa")
+    assert len(calls) == 2
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("cached cross-split report must not recanonicalize records")
+
+    monkeypatch.setattr(validation, "canonicalize_task_records", fail)
+    second = validation.audit_cross_split_overlap(splits, dataset="techqa")
+    assert second == first

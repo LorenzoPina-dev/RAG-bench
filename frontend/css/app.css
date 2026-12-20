@@ -1010,3 +1010,56 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
   .dataset-gold-comparison.is-comparison { grid-template-columns: minmax(0, 1fr); }
   .dataset-variant-scroll { max-height: 520px; }
 }
+
+
+/* Live results by pipeline phase */
+.phase-results-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 0 18px;
+}
+.phase-results-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  min-height: 84px;
+  padding: 13px 15px;
+  border: 1px solid var(--bench-line, #e8eef6);
+  border-radius: 12px;
+  background: var(--bench-panel, #fff);
+  color: var(--bench-ink, #172640);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+.phase-results-tab:hover { transform: translateY(-1px); border-color: #9db7f5; }
+.phase-results-tab.is-active { border-color: #234db8; box-shadow: inset 0 0 0 1px #234db8; }
+.phase-results-tab-label { font-weight: 700; font-size: 13px; }
+.phase-results-tab-status { font-size: 11px; color: var(--bench-muted, #70819b); }
+.phase-results-tab-count { margin-top: auto; font-size: 10px; color: var(--bench-muted, #70819b); }
+.phase-results-summary { margin-bottom: 18px; }
+.phase-results-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.phase-results-chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0 0 18px; }
+.phase-results-chart-panel { min-width: 0; overflow: hidden; }
+.phase-results-chart { width: 100%; min-height: 260px; }
+.phase-results-chart-panel .panel-head { align-items: flex-start; }
+.phase-results-metric-select { display: flex; flex-direction: column; gap: 5px; min-width: 170px; font-size: 10px; color: var(--bench-muted, #70819b); }
+.phase-results-metric-select select { max-width: 230px; padding: 7px 9px; border: 1px solid var(--bench-line, #e8eef6); border-radius: 8px; background: var(--bench-panel, #fff); color: var(--bench-ink, #172640); font: inherit; }
+.phase-results-table-panel { margin-top: 18px; }
+.phase-results-table td { vertical-align: top; }
+.phase-results-issue { max-width: 320px; color: var(--bench-muted, #70819b); font-size: 11px; }
+.phase-results-warning { border-color: #f0b4b4; }
+.phase-results-warning p { margin: 8px 0 0; color: var(--bench-muted, #70819b); }
+.phase-results-empty { margin-bottom: 18px; }
+
+@media (max-width: 1050px) {
+  .phase-results-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .phase-results-chart-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 680px) {
+  .phase-results-tabs { grid-template-columns: minmax(0, 1fr); }
+  .phase-results-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .phase-results-chart-panel .panel-head { flex-direction: column; }
+}

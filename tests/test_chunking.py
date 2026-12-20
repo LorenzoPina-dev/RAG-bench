@@ -363,3 +363,78 @@ def test_hierarchical_chunking_ignores_long_metadata_until_after_splitting():
     assert all(node.metadata["provenance_blob"] == long_metadata for node in nodes)
     assert all(count_tokens(node.get_content()) <= 64 for node in nodes)
 
+
+def test_same_chunk_text_can_have_different_gold_labels_per_question():
+    """A shared chunk's relevance must be recomputed against each task's gold."""
+    from llama_index.core.schema import TextNode
+    from ragbench.experiments.phase_engines import _annotate_gold_overlap
+
+    source = "Alpha evidence. Beta background."
+    documents_sentences = [[
+        ["0a", "Alpha evidence."],
+        ["0b", "Beta background."],
+    ]]
+    sample_alpha = normalizza_campione(
+        {
+            "id": "sample-alpha",
+            "question": "Which alpha evidence?",
+            "documents": [source],
+            "documents_sentences": documents_sentences,
+            "all_relevant_sentence_keys": ["0a"],
+        },
+        dataset="techqa",
+        split="validation",
+    )
+    sample_beta = normalizza_campione(
+        {
+            "id": "sample-beta",
+            "question": "Which beta evidence?",
+            "documents": [source],
+            "documents_sentences": documents_sentences,
+            "all_relevant_sentence_keys": ["0b"],
+        },
+        dataset="techqa",
+        split="validation",
+    )
+
+    shared_chunk_text = "Alpha evidence."
+    shared_chunk_hash = __import__(
+        "ragbench.datasets.content_identity", fromlist=["content_hash"]
+    ).content_hash(shared_chunk_text)
+    nodes = [
+        TextNode(
+            text=shared_chunk_text,
+            metadata={
+                "task_id": sample_alpha.task_id,
+                "question_id": 0,
+                "doc_idx": 0,
+                "document_hash": "shared-document-hash",
+                "chunk_hash": shared_chunk_hash,
+                "start_offset": 0,
+                "end_offset": len(shared_chunk_text),
+            },
+        ),
+        TextNode(
+            text=shared_chunk_text,
+            metadata={
+                "task_id": sample_beta.task_id,
+                "question_id": 1,
+                "doc_idx": 0,
+                "document_hash": "shared-document-hash",
+                "chunk_hash": shared_chunk_hash,
+                "start_offset": 0,
+                "end_offset": len(shared_chunk_text),
+            },
+        ),
+    ]
+
+    stats = _annotate_gold_overlap(nodes, [sample_alpha, sample_beta], threshold=0.05)
+
+    assert stats["chunks_labeled"] == 2
+    assert nodes[0].get_content() == nodes[1].get_content()
+    assert nodes[0].metadata["document_hash"] == nodes[1].metadata["document_hash"]
+    assert nodes[0].metadata["isGold"] is True
+    assert nodes[1].metadata["isGold"] is False
+    assert all(nodes[0].metadata["isGoldByVariant"].values())
+    assert not any(nodes[1].metadata["isGoldByVariant"].values())
+

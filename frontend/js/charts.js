@@ -300,6 +300,331 @@
     plot(el, traces, layout);
   }
 
+  const RESULT_STATUS_COLORS = {
+    completed: '#16a34a',
+    running: '#d97706',
+    failed: '#dc2626',
+    skipped: '#94a3b8',
+    pending: '#64748b',
+  };
+
+  function resultLabel(row) {
+    const branch = row.branch && row.branch !== 'root' ? ` · ${row.branch}` : '';
+    return `${row.label || row.configuration_id || 'Configurazione'}${branch}`;
+  }
+
+  function phaseRanking(el, rows) {
+    const availableRows = (rows || []).filter((row) => row.primary_metric != null);
+    if (!availableRows.length) {
+      if (el) el.innerHTML = '<div class="chart-empty">La metrica primaria comparirà quando saranno salvati i primi risultati della fase.</div>';
+      return;
+    }
+    const direction = availableRows[0].primary_metric_direction || 'max';
+    const sorted = [...availableRows].sort((a, b) =>
+      direction === 'min'
+        ? Number(a.primary_metric) - Number(b.primary_metric)
+        : Number(b.primary_metric) - Number(a.primary_metric)
+    );
+    const labels = sorted.map(resultLabel);
+    plot(el, [{
+      type: 'bar',
+      orientation: 'h',
+      y: labels.slice().reverse(),
+      x: sorted.map((row) => Number(row.primary_metric)).reverse(),
+      marker: {
+        color: sorted.map((row) =>
+          row.eligible === false ? '#94a3b8' : (RESULT_STATUS_COLORS[row.status] || BLUE_SOFT)
+        ).reverse(),
+      },
+      text: sorted.map((row) => Number(row.primary_metric).toFixed(4)).reverse(),
+      textposition: 'outside',
+      cliponaxis: false,
+      customdata: sorted.map((row) => [
+        row.status || 'pending',
+        row.task_count == null ? 0 : row.task_count,
+        row.configuration_id || '',
+        row.skip_reason || '',
+      ]).reverse(),
+      hovertemplate: '<b>%{y}</b><br>Valore: %{x:.4f}<br>Stato: %{customdata[0]}' +
+        '<br>Task con metriche: %{customdata[1]}<br>Config: %{customdata[2]}' +
+        '<br>%{customdata[3]}<extra></extra>',
+    }], baseLayout(Math.max(240, sorted.length * 38 + 72), {
+      margin: { l: 170, r: 44, t: 18, b: 42 },
+      xaxis: axis({ title: { text: availableRows[0].primary_metric_label || 'Metrica primaria', font: { size: 10 } } }),
+      yaxis: axis({ automargin: true, tickfont: { size: 10 } }),
+    }));
+  }
+
+  function phaseMetric(el, rows, metricKey) {
+    const selected = (rows || []).map((row) => ({
+      row,
+      summary: (row.metrics_summary || {})[metricKey],
+    })).filter((item) => item.summary && item.summary.mean != null);
+    if (!selected.length) {
+      if (el) el.innerHTML = '<div class="chart-empty">Nessun valore disponibile per questa metrica nelle configurazioni selezionate.</div>';
+      return;
+    }
+    const label = selected[0].summary.label || metricKey;
+    plot(el, [{
+      type: 'bar',
+      x: selected.map((item) => resultLabel(item.row)),
+      y: selected.map((item) => Number(item.summary.mean)),
+      marker: {
+        color: selected.map((item) => RESULT_STATUS_COLORS[item.row.status] || BLUE_SOFT),
+      },
+      error_y: {
+        type: 'data',
+        array: selected.map((item) => Number(item.summary.std || 0)),
+        visible: true,
+        thickness: 1.2,
+        width: 3,
+      },
+      text: selected.map((item) => Number(item.summary.mean).toFixed(3)),
+      textposition: 'outside',
+      cliponaxis: false,
+      customdata: selected.map((item) => [
+        item.summary.count || 0,
+        item.summary.total || item.row.task_count || 0,
+        item.summary.median,
+        item.summary.min,
+        item.summary.max,
+      ]),
+      hovertemplate: '<b>%{x}</b><br>' + label + ': %{y:.4f}' +
+        '<br>Task validi: %{customdata[0]}/%{customdata[1]}' +
+        '<br>Mediana: %{customdata[2]:.4f}<br>Min: %{customdata[3]:.4f}' +
+        '<br>Max: %{customdata[4]:.4f}<extra></extra>',
+    }], baseLayout(285, {
+      margin: { l: 48, r: 24, t: 18, b: 112 },
+      xaxis: axis({ tickangle: -25, automargin: true }),
+      yaxis: axis({ title: { text: label, font: { size: 10 } } }),
+    }));
+  }
+
+  function phaseDistribution(el, rows, metricKey) {
+    const selected = (rows || []).filter((row) => {
+      const summary = (row.metrics_summary || {})[metricKey];
+      return summary && Array.isArray(summary.values) && summary.values.length;
+    });
+    if (!selected.length) {
+      if (el) el.innerHTML = '<div class="chart-empty">Distribuzione per task non disponibile: la fase non ha ancora salvato osservazioni sufficienti.</div>';
+      return;
+    }
+    const label = ((selected[0].metrics_summary || {})[metricKey] || {}).label || metricKey;
+    const traces = selected.map((row) => {
+      const summary = row.metrics_summary[metricKey];
+      return {
+        type: 'box',
+        name: resultLabel(row),
+        y: summary.values.map(Number),
+        boxpoints: 'outliers',
+        jitter: 0.28,
+        pointpos: 0,
+        marker: { size: 3.5, color: RESULT_STATUS_COLORS[row.status] || BLUE_SOFT },
+        line: { color: RESULT_STATUS_COLORS[row.status] || BLUE, width: 1.5 },
+        fillcolor: 'rgba(35,77,184,0.12)',
+        customdata: summary.values.map((_value, index) => (summary.task_ids || [])[index] || ''),
+        hovertemplate: '<b>%{fullData.name}</b><br>' + label + ': %{y:.4f}' +
+          '<br>Task: %{customdata}<extra></extra>',
+      };
+    });
+    plot(el, traces, baseLayout(300, {
+      margin: { l: 48, r: 18, t: 18, b: 115 },
+      showlegend: false,
+      xaxis: axis({ tickangle: -22, automargin: true }),
+      yaxis: axis({ title: { text: label, font: { size: 10 } } }),
+    }));
+  }
+
+  function chunkingPreservation(el, rows) {
+    const annotators = [...new Set((rows || []).flatMap((row) =>
+      Object.keys(row.annotator_metrics || {})
+    ))].sort();
+    const metrics = [
+      ['gold_span_coverage', 'Copertura gold'],
+      ['gold_span_integrity', 'Integrità · unione chunk'],
+      ['gold_span_integrity_single_chunk', 'Integrità · singolo chunk'],
+    ];
+    const traces = [];
+    annotators.forEach((annotator, annotatorIndex) => {
+      metrics.forEach(([key, label], metricIndex) => {
+        const values = rows.map((row) =>
+          (row.annotator_metrics || {})[annotator]
+            ? (row.annotator_metrics[annotator][key] == null ? null : Number(row.annotator_metrics[annotator][key]))
+            : null
+        );
+        if (values.some((value) => value != null)) {
+          traces.push({
+            type: 'bar',
+            name: `${annotator} · ${label}`,
+            x: rows.map(resultLabel),
+            y: values,
+            offsetgroup: `${annotator}-${metricIndex}`,
+            hovertemplate: '%{x}<br>' + annotator + ' · ' + label + ': %{y:.3f}<extra></extra>',
+          });
+        }
+      });
+    });
+    if (!traces.length) {
+      if (el) el.innerHTML = '<div class="chart-empty">Le metriche gold per annotatore saranno mostrate quando saranno disponibili.</div>';
+      return;
+    }
+    plot(el, traces, baseLayout(325, {
+      barmode: 'group',
+      margin: { l: 48, r: 18, t: 18, b: 125 },
+      showlegend: true,
+      legend: { orientation: 'h', y: -0.42, font: { size: 9 } },
+      xaxis: axis({ tickangle: -25, automargin: true }),
+      yaxis: axis({ title: { text: 'Quota', font: { size: 10 } }, range: [0, 1] }),
+    }));
+  }
+
+  function chunkingFragmentation(el, rows) {
+    const annotators = [...new Set((rows || []).flatMap((row) =>
+      Object.keys(row.annotator_metrics || {})
+    ))].sort();
+    const metrics = [
+      ['gold_sentence_fragmentation_rate', 'Frammentazione'],
+      ['gold_boundary_break_rate', 'Tagli sui confini'],
+    ];
+    const traces = [];
+    annotators.forEach((annotator) => {
+      metrics.forEach(([key, label]) => {
+        const values = rows.map((row) =>
+          (row.annotator_metrics || {})[annotator]
+            ? (row.annotator_metrics[annotator][key] == null ? null : Number(row.annotator_metrics[annotator][key]))
+            : null
+        );
+        if (values.some((value) => value != null)) {
+          traces.push({
+            type: 'bar',
+            name: `${annotator} · ${label}`,
+            x: rows.map(resultLabel),
+            y: values,
+            hovertemplate: '%{x}<br>' + annotator + ' · ' + label + ': %{y:.3f}<extra></extra>',
+          });
+        }
+      });
+    });
+    if (!traces.length) {
+      if (el) el.innerHTML = '<div class="chart-empty">Metriche di frammentazione e confine non ancora disponibili.</div>';
+      return;
+    }
+    plot(el, traces, baseLayout(325, {
+      barmode: 'group',
+      margin: { l: 48, r: 18, t: 18, b: 125 },
+      showlegend: true,
+      legend: { orientation: 'h', y: -0.42, font: { size: 9 } },
+      xaxis: axis({ tickangle: -25, automargin: true }),
+      yaxis: axis({ title: { text: 'Tasso', font: { size: 10 } }, range: [0, 1] }),
+    }));
+  }
+
+  function chunkingStructure(el, rows) {
+    if (!rows || !rows.length) {
+      if (el) el.innerHTML = '<div class="chart-empty">Statistiche strutturali non ancora disponibili.</div>';
+      return;
+    }
+    plot(el, [
+      {
+        type: 'bar',
+        name: 'Chunk medi per task',
+        x: rows.map(resultLabel),
+        y: rows.map((row) => row.mean_chunks_per_task),
+        marker: { color: '#0f766e' },
+        hovertemplate: '%{x}<br>Chunk medi per task: %{y:.2f}<extra></extra>',
+      },
+      {
+        type: 'scatter',
+        mode: 'lines+markers',
+        name: 'Lunghezza media (token)',
+        x: rows.map(resultLabel),
+        y: rows.map((row) => row.mean_chunk_length),
+        yaxis: 'y2',
+        line: { color: '#d97706', width: 2 },
+        marker: { size: 6 },
+        hovertemplate: '%{x}<br>Lunghezza media: %{y:.2f} token<extra></extra>',
+      },
+    ], baseLayout(315, {
+      margin: { l: 48, r: 58, t: 18, b: 112 },
+      showlegend: true,
+      legend: { orientation: 'h', y: -0.32, font: { size: 9 } },
+      xaxis: axis({ tickangle: -25, automargin: true }),
+      yaxis: axis({ title: { text: 'Chunk medi / task', font: { size: 9 } } }),
+      yaxis2: axis({ title: { text: 'Token / chunk', font: { size: 9 } }, overlaying: 'y', side: 'right' }),
+    }));
+  }
+
+  function chunkingRedundancy(el, rows) {
+    const annotators = [...new Set((rows || []).flatMap((row) =>
+      Object.keys(row.annotator_metrics || {})
+    ))].sort();
+    const traces = [{
+      type: 'bar',
+      name: 'Duplicazione token sorgente',
+      x: rows.map(resultLabel),
+      y: rows.map((row) => row.token_duplication_rate),
+      marker: { color: '#64748b' },
+      hovertemplate: '%{x}<br>Duplicazione token sorgente: %{y:.3f}<extra></extra>',
+    }];
+    annotators.forEach((annotator) => {
+      const values = rows.map((row) => {
+        const metrics = (row.annotator_metrics || {})[annotator] || {};
+        return metrics.gold_duplicate_rate == null ? null : Number(metrics.gold_duplicate_rate);
+      });
+      if (values.some((value) => value != null)) {
+        traces.push({
+          type: 'bar',
+          name: 'Duplicazione gold · ' + annotator,
+          x: rows.map(resultLabel),
+          y: values,
+          hovertemplate: '%{x}<br>' + annotator + ' · duplicazione gold: %{y:.3f}<extra></extra>',
+        });
+      }
+    });
+    plot(el, traces, baseLayout(315, {
+      barmode: 'group',
+      margin: { l: 48, r: 18, t: 18, b: 115 },
+      showlegend: true,
+      legend: { orientation: 'h', y: -0.34, font: { size: 9 } },
+      xaxis: axis({ tickangle: -25, automargin: true }),
+      yaxis: axis({ title: { text: 'Tasso di duplicazione', font: { size: 10 } }, range: [0, 1] }),
+    }));
+  }
+
+  function phaseRuntime(el, rows, phase) {
+    if (!rows || !rows.length) {
+      if (el) el.innerHTML = '<div class="chart-empty">Nessuna durata disponibile.</div>';
+      return;
+    }
+    const value = (row) => row.chunking_elapsed_s != null
+      ? Number(row.chunking_elapsed_s)
+      : row.execution_time_total_s != null
+        ? Number(row.execution_time_total_s)
+        : row.execution_time_mean_s != null
+          ? Number(row.execution_time_mean_s)
+          : null;
+    const availableRows = rows.filter((row) => value(row) != null);
+    if (!availableRows.length) {
+      if (el) el.innerHTML = '<div class="chart-empty">I tempi compariranno quando saranno persistiti i relativi artefatti.</div>';
+      return;
+    }
+    plot(el, [{
+      type: 'bar',
+      x: availableRows.map(resultLabel),
+      y: availableRows.map(value),
+      marker: { color: availableRows.map((row) => RESULT_STATUS_COLORS[row.status] || BLUE_SOFT) },
+      text: availableRows.map((row) => value(row).toFixed(2) + ' s'),
+      textposition: 'outside',
+      customdata: availableRows.map((row) => [row.status || 'pending', row.task_count || 0]),
+      hovertemplate: '%{x}<br>Tempo: %{y:.2f} s<br>Stato: %{customdata[0]}' +
+        '<br>Task con metriche: %{customdata[1]}<extra></extra>',
+    }], baseLayout(265, {
+      margin: { l: 48, r: 24, t: 18, b: 112 },
+      xaxis: axis({ tickangle: -25, automargin: true }),
+      yaxis: axis({ title: { text: 'Secondi', font: { size: 10 } } }),
+    }));
+  }
+
   RB.charts = {
     available,
     plot,
@@ -308,6 +633,14 @@
     queryTrend,
     parallel,
     latencyBox,
+    phaseRanking,
+    phaseMetric,
+    phaseDistribution,
+    chunkingPreservation,
+    chunkingFragmentation,
+    chunkingStructure,
+    chunkingRedundancy,
+    phaseRuntime,
     rowKey,
     rowLabel,
   };

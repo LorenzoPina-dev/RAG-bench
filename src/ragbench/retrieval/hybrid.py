@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from llama_index.core.schema import NodeWithScore
@@ -80,26 +81,36 @@ def build_hybrid_retriever(
     fusion: str = "RRF",
     dense_weight: float = 0.5,
     weighted_fusion_method: str = "normalized_scores",
+    nodes: Sequence[Any] | None = None,
 ) -> Any:
+    if top_k < 1:
+        raise ValueError("top_k must be positive.")
+    if index is None:
+        raise ValueError(
+            "hybrid retrieval requires a vector index built from persisted embeddings."
+        )
+    if fusion.lower() not in {"rrf", "weighted"}:
+        raise ValueError("fusion must be 'RRF' or 'weighted'.")
+    dense_retriever = build_dense_retriever(index, top_k, filters)
+    sparse_retriever = build_sparse_retriever(
+        index,
+        sparse_top_k or top_k,
+        filters,
+        nodes=nodes,
+    )
     if fusion.lower() == "weighted":
         return WeightedHybridRetriever(
-            dense_retriever=build_dense_retriever(index, top_k, filters),
-            sparse_retriever=build_sparse_retriever(
-                index, sparse_top_k or top_k, filters
-            ),
+            dense_retriever=dense_retriever,
+            sparse_retriever=sparse_retriever,
             top_k=top_k,
             dense_weight=dense_weight,
             method=weighted_fusion_method,
         )
-    if fusion.lower() != "rrf":
-        raise ValueError("fusion must be 'RRF' or 'weighted'.")
-    from llama_index.core.retrievers import VectorIndexRetriever
-    from llama_index.core.vector_stores.types import VectorStoreQueryMode
-
-    return VectorIndexRetriever(
-        index=index,
-        similarity_top_k=top_k,
-        vector_store_query_mode=VectorStoreQueryMode.HYBRID,
-        sparse_top_k=sparse_top_k or top_k,
-        filters=filters,
+    # Runtime RRF uses balanced dense/BM25 weights and weighted RRF scores.
+    return WeightedHybridRetriever(
+        dense_retriever=dense_retriever,
+        sparse_retriever=sparse_retriever,
+        top_k=top_k,
+        dense_weight=0.5,
+        method="weighted_rrf",
     )

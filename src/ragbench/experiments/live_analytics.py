@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median, pstdev
 from typing import Any, Mapping, Sequence
 
 _STATUS_COLORS = {
@@ -28,6 +28,251 @@ _CHUNK_GOLD_METRICS = (
     "gold_duplicate_rate",
 )
 
+# Curated diagnostic metrics shown by the phase-results dashboard. Paths are
+# taken from the persisted metric contract; metrics with different units are
+# intentionally selected one at a time in the UI.
+_PHASE_DIAGNOSTIC_SPECS = {
+    "embedding": (
+        ("invalid_vector_rate", "Invalid vector rate", "min",
+         (("embedding_metrics", "invalid_vector_rate"), ("embedding", "invalid_vector_rate"))),
+        ("embedding_dimension", "Embedding dimension", None,
+         (("embedding_metrics", "embedding_dimension"), ("embedding", "embedding_dimension"))),
+        ("embedding_latency_s", "Embedding latency (s)", "min",
+         (("embedding_metrics", "embedding_latency_s"), ("embedding", "embedding_latency_s"))),
+        ("embedding_throughput", "Unique-text throughput (texts/s)", "max",
+         (("embedding_metrics", "embedding_throughput_unique_texts_s"), ("embedding", "embedding_throughput_unique_texts_s"))),
+        ("query_embedding_latency_s", "Query embedding latency (s)", "min",
+         (("embedding_metrics", "query_embedding_latency_s"), ("embedding", "query_embedding_latency_s"))),
+        ("input_token_count_mean", "Mean input tokens per chunk", None,
+         (("embedding_metrics", "input_token_count_mean"), ("embedding", "input_token_count_mean"))),
+        ("truncated_text_rate", "Estimated truncation rate", "min",
+         (("embedding_metrics", "truncated_text_rate"), ("embedding", "truncated_text_rate"))),
+        ("unique_texts_in_task", "Unique chunk texts per task", None,
+         (("embedding_metrics", "unique_texts_in_task"), ("embedding", "unique_texts_in_task"))),
+    ),
+    "query_processing": (
+        ("transform_success", "Transform success rate", "max",
+         (("query_processing_metrics", "transform_success"), ("query_processing", "transform_success"))),
+        ("transform_attempted", "Transform attempted", None,
+         (("query_processing_metrics", "transform_attempted"), ("query_processing", "transform_attempted"))),
+        ("transform_fallback_used", "Fallback rate", "min",
+         (("query_processing_metrics", "transform_fallback_used"), ("query_processing", "transform_fallback_used"))),
+        ("generated_query_count", "Generated query/document count", None,
+         (("query_processing_metrics", "generated_query_count"), ("query_processing", "generated_query_count"))),
+        ("query_expansion_ratio", "Query-string expansion ratio", None,
+         (("query_processing_metrics", "query_expansion_ratio"), ("query_processing", "query_expansion_ratio"))),
+        ("subquery_expansion_ratio", "Generated embedding-input expansion ratio", None,
+         (("query_processing_metrics", "subquery_expansion_ratio"), ("query_processing", "subquery_expansion_ratio"))),
+        ("number_generated_subqueries", "Distinct generated query/document count", None,
+         (("query_processing_metrics", "number_generated_subqueries"), ("query_processing", "number_generated_subqueries"))),
+        ("duplicate_subquery_rate", "Duplicate generated query rate", "min",
+         (("query_processing_metrics", "duplicate_subquery_rate"), ("query_processing", "duplicate_subquery_rate"))),
+        ("transform_latency_s", "Generation latency (s)", "min",
+         (("query_processing_metrics", "transform_latency_s"), ("query_processing", "transform_latency_s"))),
+        ("task_processing_latency_s", "Task processing latency (s)", "min",
+         (("query_processing_metrics", "task_processing_latency_s"), ("query_processing", "task_processing_latency_s"))),
+        ("transform_cache_hit", "Transform cache hit", None,
+         (("query_processing_metrics", "transform_cache_hit"), ("query_processing", "transform_cache_hit"))),
+    ),
+    "retrieval": (
+        ("sentence_ndcg", "Sentence nDCG@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "ndcg"), ("retrieval", "sentence_strict", "ndcg"))),
+        ("sentence_recall", "Sentence Recall@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "recall"), ("retrieval", "sentence_strict", "recall"))),
+        ("sentence_precision", "Sentence Precision@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "precision"), ("retrieval", "sentence_strict", "precision"))),
+        ("sentence_f1", "Sentence F1@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "f1"), ("retrieval", "sentence_strict", "f1"))),
+        ("sentence_mrr", "Sentence MRR@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "mrr"), ("retrieval", "sentence_strict", "mrr"))),
+        ("sentence_map", "Sentence MAP@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "map"), ("retrieval", "sentence_strict", "map"))),
+        ("sentence_hit_rate", "Sentence Hit Rate@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "hit_rate"), ("retrieval", "sentence_strict", "hit_rate"))),
+        ("chunk_ndcg", "Chunk nDCG@K (strict)", "max",
+         (("retrieval", "chunk_strict", "metrics", "ndcg"), ("retrieval", "chunk_strict", "ndcg"))),
+        ("chunk_recall", "Chunk Recall@K (strict)", "max",
+         (("retrieval", "chunk_strict", "metrics", "recall"), ("retrieval", "chunk_strict", "recall"))),
+        ("evidence_coverage", "Gold evidence coverage@K", "max",
+         (("evidence_diagnostics", "evidence_coverage_at_k"),)),
+        ("evidence_complete_recall", "Gold evidence complete recall@K", "max",
+         (("evidence_diagnostics", "evidence_complete_recall_at_k"),)),
+        ("duplicate_evidence_rate", "Duplicate evidence rate@K", "min",
+         (("evidence_diagnostics", "duplicate_evidence_rate_at_k"), ("evidence_diagnostics", "duplicate_evidence_rate"))),
+    ),
+    "reranking": (
+        ("sentence_ndcg", "Sentence nDCG@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "ndcg"), ("retrieval", "sentence_strict", "ndcg"))),
+        ("sentence_recall", "Sentence Recall@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "recall"), ("retrieval", "sentence_strict", "recall"))),
+        ("sentence_precision", "Sentence Precision@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "precision"), ("retrieval", "sentence_strict", "precision"))),
+        ("sentence_mrr", "Sentence MRR@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "mrr"), ("retrieval", "sentence_strict", "mrr"))),
+        ("sentence_map", "Sentence MAP@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "map"), ("retrieval", "sentence_strict", "map"))),
+        ("sentence_hit_rate", "Sentence Hit Rate@K (strict)", "max",
+         (("retrieval", "sentence_strict", "metrics", "hit_rate"), ("retrieval", "sentence_strict", "hit_rate"))),
+        ("evidence_coverage", "Gold evidence coverage@K", "max",
+         (("evidence_diagnostics", "evidence_coverage_at_k"),)),
+        ("duplicate_evidence_rate", "Duplicate evidence rate@K", "min",
+         (("evidence_diagnostics", "duplicate_evidence_rate_at_k"), ("evidence_diagnostics", "duplicate_evidence_rate"))),
+    ),
+    "prompting": (
+        ("token_f1", "Answer token F1", "max",
+         (("generation_metrics", "token_f1"), ("generation", "token_f1"))),
+        ("exact_match", "Exact match", "max",
+         (("generation_metrics", "exact_match"), ("generation", "exact_match"))),
+        ("faithfulness", "Faithfulness (LLM judge)", "max",
+         (("ragas", "faithfulness"),)),
+        ("answer_relevancy", "Answer relevancy (LLM judge)", "max",
+         (("ragas", "answer_relevancy"),)),
+        ("context_precision", "Context precision (LLM judge)", "max",
+         (("ragas", "context_precision"),)),
+        ("context_recall", "Context recall (LLM judge)", "max",
+         (("ragas", "context_recall"),)),
+    ),
+}
+
+
+def _phase_metric_summary(
+    phase: str,
+    records: Sequence[Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Summarize selected metrics and preserve task-level observations.
+
+    The raw values are retained (bounded to 2,000 observations per metric) so
+    the UI can plot distributions rather than relying only on macro averages.
+    """
+    summary: dict[str, dict[str, Any]] = {}
+    for key, label, direction, paths in _PHASE_DIAGNOSTIC_SPECS.get(phase, ()):
+        observations: list[tuple[str, float]] = []
+        for record in records:
+            metrics = record.get("metrics") or {}
+            value = _first_metric(metrics, paths)
+            if value is None:
+                continue
+            task_id = str(record.get("example_id") or record.get("task_id") or "")
+            observations.append((task_id, value))
+        numbers = [value for _, value in observations]
+        summary[key] = {
+            "label": label,
+            "direction": direction,
+            "mean": _mean(numbers),
+            "median": median(numbers) if numbers else None,
+            "std": pstdev(numbers) if len(numbers) > 1 else (0.0 if numbers else None),
+            "min": min(numbers) if numbers else None,
+            "max": max(numbers) if numbers else None,
+            "count": len(numbers),
+            "total": len(records),
+            "values": [value for _, value in observations[:2000]],
+            "task_ids": [task_id for task_id, _ in observations[:2000]],
+        }
+    return summary
+
+
+
+
+
+def _query_processing_diagnostics(
+    records: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Summarize transform outcomes and expose representative errors to the UI."""
+    attempted = 0
+    succeeded = 0
+    failed = 0
+    passthrough = 0
+    fallback = 0
+    cache_hits = 0
+    errors: list[dict[str, Any]] = []
+
+    for record in records:
+        metrics = record.get("metrics") or {}
+        block = (
+            metrics.get("query_processing")
+            or metrics.get("query_processing_metrics")
+            or {}
+        )
+        transform_status = str(block.get("transform_status") or "")
+        strategy = str(record.get("strategy") or block.get("strategy") or "").lower()
+        explicit_attempted = block.get("transform_attempted")
+        transform_success = block.get("transform_success")
+        try:
+            transform_succeeded = float(transform_success) == 1.0
+        except (TypeError, ValueError):
+            transform_succeeded = False
+
+        # Older artifacts did not persist transform_attempted/status. Recover
+        # their semantics from strategy + transform_success/error so opening an
+        # existing experiment does not mislabel every LLM failure as baseline.
+        if explicit_attempted is None:
+            is_attempted = (
+                strategy not in {"none", "baseline", ""}
+                and (
+                    transform_success is not None
+                    or bool(block.get("transform_error"))
+                )
+            )
+            is_passthrough = strategy in {"none", "baseline", ""}
+        else:
+            is_attempted = bool(explicit_attempted)
+            is_passthrough = transform_status == "passthrough"
+
+        attempted += int(is_attempted)
+        succeeded += int(is_attempted and transform_succeeded)
+        failed += int(
+            transform_status == "failed"
+            or record.get("status") == "failed"
+            or (is_attempted and not transform_succeeded)
+        )
+        passthrough += int(is_passthrough)
+        fallback += int(
+            bool(block.get("transform_fallback_used"))
+            or (is_attempted and not transform_succeeded)
+        )
+        cache_hits += int(bool(block.get("transform_cache_hit")))
+
+        error = block.get("transform_error")
+        if error and len(errors) < 5:
+            errors.append({
+                "task_id": str(record.get("example_id") or record.get("task_id") or ""),
+                "error_type": str(block.get("transform_error_type") or ""),
+                "message": str(error)[:400],
+            })
+
+    total = len(records)
+    if attempted:
+        summary = (
+            f"{succeeded}/{attempted} riuscite · {failed}/{attempted} fallite"
+            f" · {fallback} fallback · {cache_hits} cache hit"
+        )
+    else:
+        summary = f"Baseline passthrough · {passthrough}/{total} task"
+
+    first_error = errors[0] if errors else None
+    error_summary = None
+    if first_error:
+        prefix = (
+            f"{first_error['error_type']}: "
+            if first_error.get("error_type") else ""
+        )
+        error_summary = (
+            f"Task {first_error['task_id']}: {prefix}{first_error['message']}"
+        )
+
+    return {
+        "tasks": total,
+        "transform_attempts": attempted,
+        "successful_transforms": succeeded,
+        "failed_transforms": failed,
+        "transform_success_rate": succeeded / attempted if attempted else None,
+        "passthrough_tasks": passthrough,
+        "fallback_tasks": fallback,
+        "cache_hits": cache_hits,
+        "summary": summary,
+        "error_summary": error_summary,
+        "error_examples": errors,
+    }
 
 def _read_stage_records(root: Path, store_path: Path, stage: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Read an artifact or immutable parent reference without leaving results/."""
@@ -206,6 +451,119 @@ def _phase_primary(phase: str, metrics: Mapping[str, Any]) -> tuple[str, str, fl
     return label, direction, _first_metric(metrics, paths)
 
 
+def _configuration_metric_records(
+    root: Path,
+    store_path: Path,
+    stages: Mapping[str, Any],
+    node: Mapping[str, Any],
+    phase: str,
+    configuration_id: str,
+) -> tuple[list[dict[str, Any]], str | None, str | None]:
+    """Resolve per-task metrics with deterministic fallbacks and diagnostics."""
+    by_artifact = {
+        str(stage.get("artifact_id")): (str(name), stage)
+        for name, stage in stages.items()
+        if stage.get("artifact_id")
+    }
+    candidates: list[tuple[str, Mapping[str, Any]]] = []
+    pointer = str(node.get("metrics_artifact_id") or "")
+    if pointer and pointer in by_artifact:
+        candidates.append(by_artifact[pointer])
+
+    for artifact_id in node.get("output_artifact_ids") or []:
+        candidate = by_artifact.get(str(artifact_id))
+        if candidate and "metrics" in candidate[0].split("/", 1)[-1]:
+            candidates.append(candidate)
+
+    exact_name = f"{phase}/metrics_{configuration_id}"
+    exact_stage = stages.get(exact_name)
+    if isinstance(exact_stage, Mapping):
+        candidates.append((exact_name, exact_stage))
+
+    for name, stage in stages.items():
+        if (
+            str(name).startswith(f"{phase}/metrics_")
+            and isinstance(stage, Mapping)
+            and str(stage.get("configuration_id") or "") == configuration_id
+        ):
+            candidates.append((str(name), stage))
+
+    aggregate_name = f"{phase}/metrics"
+    aggregate_stage = stages.get(aggregate_name)
+    if isinstance(aggregate_stage, Mapping):
+        candidates.append((aggregate_name, aggregate_stage))
+
+    seen: set[tuple[str, str]] = set()
+    attempted: list[str] = []
+    errors: list[str] = []
+    for name, stage in candidates:
+        artifact_id = str(stage.get("artifact_id") or "")
+        identity = (name, artifact_id)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        attempted.append(name)
+        try:
+            records = _read_stage_records(root, store_path, stage)
+        except (OSError, ValueError, TypeError) as exc:
+            errors.append(f"{name}: {type(exc).__name__}: {exc}")
+            continue
+        if not records:
+            continue
+
+        tagged = [
+            record for record in records
+            if record.get("configuration_id") is not None
+        ]
+        if tagged:
+            selected = [
+                record for record in tagged
+                if str(record.get("configuration_id")) == configuration_id
+            ]
+        elif (
+            str(stage.get("configuration_id") or "") in {"", configuration_id}
+            or name == exact_name
+        ):
+            selected = records
+        else:
+            selected = []
+
+        if selected:
+            recovered = bool(pointer) and artifact_id != pointer
+            diagnostic = None
+            if recovered:
+                diagnostic = (
+                    f"Metriche recuperate da '{name}': il collegamento metrics_artifact_id "
+                    "del nodo era assente o non disponibile."
+                )
+            elif not pointer:
+                diagnostic = (
+                    f"Metriche recuperate da '{name}': il nodo non aveva "
+                    "metrics_artifact_id registrato."
+                )
+            return selected, name, diagnostic
+
+    if errors:
+        diagnostic = (
+            "Impossibile leggere gli artifact metrici registrati. "
+            + " | ".join(errors[:3])
+        )
+    elif not candidates:
+        diagnostic = (
+            "Nessun artifact metrico associato alla configurazione nel lineage "
+            "né nella fase aggregata."
+        )
+    elif attempted:
+        diagnostic = (
+            "Gli artifact metrici registrati sono stati trovati ma non contengono "
+            f"righe per configuration_id='{configuration_id}'. "
+            f"Artifact controllati: {', '.join(attempted)}."
+        )
+    else:
+        diagnostic = "Nessun artifact metrico leggibile per questa configurazione."
+    return [], None, diagnostic
+
+
 def build_live_analytics(
     root: str | Path,
     experiment_id: str,
@@ -234,12 +592,10 @@ def build_live_analytics(
             if phase not in {"chunking", "embedding", "query_processing", "retrieval", "reranking", "prompting"}:
                 continue
             config_id = str(node.get("configuration_id") or "")
-            metrics_name, metrics_stage = _stage_for_artifact(
-                stages, node.get("metrics_artifact_id")
-            )
-            metric_records = (
-                _read_stage_records(root_path, store_path, metrics_stage)
-                if metrics_stage else []
+            metric_records, metrics_name, metrics_diagnostic = (
+                _configuration_metric_records(
+                    root_path, store_path, stages, node, phase, config_id
+                )
             )
             execution = _mean([
                 record.get("execution_time") for record in metric_records
@@ -268,6 +624,7 @@ def build_live_analytics(
                 "task_count": len(metric_records),
                 "execution_time_mean_s": execution,
                 "metrics_artifact": metrics_name,
+                "metrics_diagnostic": metrics_diagnostic,
             }
 
             if phase == "chunking":
@@ -427,16 +784,33 @@ def build_live_analytics(
                 phase,
                 (metric_records[0].get("metrics") or {}) if metric_records else {},
             )
-            phase_rows.append({
+            phase_row = {
                 **row_base,
                 "primary_metric_label": metric_label,
                 "primary_metric_direction": direction,
                 "primary_metric": _mean(values),
+                "primary_metric_task_count": len(values),
                 "execution_time_total_s": sum(
                     number for record in metric_records
                     if (number := _number(record.get("execution_time"))) is not None
                 ) if metric_records else None,
-            })
+                "metrics_summary": _phase_metric_summary(phase, metric_records),
+            }
+            if metric_records and len(values) < len(metric_records):
+                partial_coverage = (
+                    f"{len(values)}/{len(metric_records)} task hanno un valore per "
+                    f"'{metric_label}'; gli altri non sono valutabili o non hanno "
+                    "un valore numerico persistito."
+                )
+                phase_row["metrics_diagnostic"] = " · ".join(
+                    item for item in (metrics_diagnostic, partial_coverage) if item
+                )
+            if phase == "query_processing":
+                query_diagnostics = _query_processing_diagnostics(metric_records)
+                phase_row["query_processing_diagnostics"] = query_diagnostics
+                if query_diagnostics["failed_transforms"]:
+                    phase_row["status"] = "failed"
+            phase_rows.append(phase_row)
 
     chunking_rows.sort(key=lambda row: (
         not bool(row.get("eligible")),

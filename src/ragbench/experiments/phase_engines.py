@@ -66,6 +66,44 @@ def _dataset_input_id(
     return "sha256:" + stable_hash(fingerprint, 64)
 
 
+_QUERY_PROCESSING_IMPLEMENTATION_VERSION = "ragbench-query-transform-v4"
+
+
+def _query_processing_runtime_identity(llm_model: str) -> dict[str, Any]:
+    """Serializable identity for the generation runtime used by query transforms."""
+    from ragbench import config as runtime_config
+
+    return {
+        "model": str(llm_model),
+        "base_url": str(runtime_config.LLM_BASE_URL),
+        "temperature": float(runtime_config.LLM_TEMPERATURE),
+        "context_window": int(runtime_config.LLM_CONTEXT_WINDOW),
+        "thinking": bool(runtime_config.LLM_THINKING),
+        "request_timeout_s": float(runtime_config.LLM_TIMEOUT),
+    }
+
+
+def _query_processing_input_id(
+    samples: Sequence[Any],
+    benchmark_config: Any,
+) -> str:
+    """Versioned query-processing identity shared with downstream consumers."""
+    source_input_id = _dataset_input_id(
+        samples,
+        dataset_id=benchmark_config.settings.dataset_id,
+        revision=benchmark_config.settings.revision,
+        phase="query_processing",
+        model_name=benchmark_config.settings.llm,
+    )
+    return "sha256:" + stable_hash({
+        "source_input_id": source_input_id,
+        "implementation": _QUERY_PROCESSING_IMPLEMENTATION_VERSION,
+        "llm_runtime": _query_processing_runtime_identity(
+            benchmark_config.settings.llm
+        ),
+    }, 64)
+
+
 def _phase_rows(benchmark_config: Any, phase: str,
                 configuration_ids: Sequence[str] | None) -> list[dict[str, Any]]:
     all_rows = generate_phase_configs(benchmark_config, phase)
@@ -115,8 +153,134 @@ def _node_record(node: Any, configuration_id: str) -> dict[str, Any]:
         "end_offset": metadata.get("end_offset"),
         "token_count": count_tokens(text),
         "sentence_ids": list(metadata.get("sentence_ids") or []),
+        "isGold": bool(metadata.get("isGold", False)),
+        "isGoldByVariant": dict(metadata.get("isGoldByVariant") or {}),
+        "goldOverlapByVariant": dict(metadata.get("goldOverlapByVariant") or {}),
+        "document_hash": metadata.get("document_hash"),
         "metadata": metadata,
     }
+
+
+def _gold_source_spans(sample: Any) -> dict[str, dict[int, list[tuple[int, int]]]]:
+    """Resolve relevant sentence keys to exact source character spans per gold variant."""
+    from ragbench.offsets import collapse_ws, locate_span, normalize_with_map, source_offsets
+
+    documents = list(getattr(sample, "documents", None) or [])
+    variants = list(
+        getattr(sample, "gold_variants", None)
+        or (getattr(sample, "metadata", None) or {}).get("gold_variants")
+        or []
+    )
+    if not variants:
+        variants = [{
+            "annotating_model_name": "canonical",
+            "relevant_sentence_ids": list(getattr(sample, "relevant_sentence_ids", None) or []),
+            "documents_sentences": (
+                getattr(sample, "original_data", {}) or {}
+            ).get("documents_sentences", []),
+            "source_record_ids": [getattr(sample, "sample_id", "")],
+        }]
+    result: dict[str, dict[int, list[tuple[int, int]]]] = {}
+    for variant_index, variant in enumerate(variants, start=1):
+        variant = dict(variant or {})
+        relevant = {
+            str(value) for value in (
+                variant.get("all_relevant_sentence_keys")
+                or variant.get("relevant_sentence_ids")
+                or []
+            ) if value not in (None, "")
+        }
+        annotator = str(variant.get("annotating_model_name") or f"variant_{variant_index}")
+        source_ids = list(variant.get("source_record_ids") or [])
+        variant_key = annotator + (
+            "|" + ",".join(str(value) for value in source_ids) if source_ids else ""
+        )
+        per_document: dict[int, list[tuple[int, int]]] = defaultdict(list)
+        sentence_rows = variant.get("documents_sentences") or []
+        for doc_idx, raw_sentences in enumerate(sentence_rows):
+            if doc_idx >= len(documents):
+                continue
+            source_text = str(documents[doc_idx] or "")
+            normalized_source, index_map = normalize_with_map(source_text)
+            cursor = 0
+            for sentence in raw_sentences or []:
+                if not isinstance(sentence, (list, tuple)) or len(sentence) < 2:
+                    continue
+                sentence_id, sentence_text = sentence[0], sentence[1]
+                if not isinstance(sentence_text, str) or not sentence_text.strip():
+                    continue
+                start_norm, end_norm, _mode = locate_span(
+                    normalized_source, collapse_ws(sentence_text), cursor
+                )
+                start, end = source_offsets(index_map, start_norm, end_norm)
+                if start_norm is not None:
+                    cursor = start_norm + 1
+                if str(sentence_id) in relevant and start is not None and end is not None:
+                    per_document[doc_idx].append((int(start), int(end)))
+        result[variant_key] = dict(per_document)
+    return result
+
+
+def _annotate_gold_overlap(nodes: Sequence[Any], samples: Sequence[Any], *, threshold: float = 0.05) -> dict[str, int]:
+    """Attach variant-specific gold overlap labels using exact chunk/source offsets.
+
+    isGold is an any-variant convenience flag only. Retrieval/evaluation continues
+    to use the independent annotator gold variants; conflicting labels are never
+    unioned into a single relevance target.
+    """
+    by_question: dict[int, list[Any]] = defaultdict(list)
+    for node in nodes:
+        metadata = dict(getattr(node, "metadata", {}) or {})
+        question_id = metadata.get("question_id")
+        try:
+            qid = int(question_id)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= qid < len(samples):
+            by_question[qid].append(node)
+
+    labeled = 0
+    total = 0
+    for question_id, sample in enumerate(samples):
+        spans_by_variant = _gold_source_spans(sample)
+        for node in by_question.get(question_id, []):
+            metadata = dict(getattr(node, "metadata", {}) or {})
+            doc_idx = int(metadata.get("doc_idx", 0) or 0)
+            start = metadata.get("start_offset")
+            end = metadata.get("end_offset")
+            try:
+                start, end = int(start), int(end)
+            except (TypeError, ValueError):
+                start, end = None, None
+            valid_offsets = start is not None and end is not None and end > start
+            by_variant: dict[str, bool] = {}
+            overlaps: dict[str, float] = {}
+            for variant_key, per_document in spans_by_variant.items():
+                # Score against the gold span. A chunk is positive for a gold
+                # variant when it covers at least threshold of any relevant
+                # sentence span, even when that span is a small part of a long chunk.
+                ratios = []
+                if valid_offsets:
+                    for span_start, span_end in per_document.get(doc_idx, []):
+                        span_length = span_end - span_start
+                        if span_length <= 0:
+                            continue
+                        overlap = max(
+                            0,
+                            min(end, span_end) - max(start, span_start),
+                        )
+                        ratios.append(overlap / span_length)
+                ratio = max(ratios, default=0.0)
+                by_variant[variant_key] = ratio >= threshold
+                overlaps[variant_key] = ratio
+            metadata["isGoldByVariant"] = by_variant
+            metadata["goldOverlapByVariant"] = overlaps
+            metadata["isGold"] = any(by_variant.values())
+            metadata["gold_overlap_threshold"] = threshold
+            node.metadata = metadata
+            total += 1
+            labeled += int(metadata["isGold"])
+    return {"chunks_labeled": total, "gold_chunks_any_variant": labeled}
 
 
 def _chunk_documents_cached(
@@ -126,36 +290,70 @@ def _chunk_documents_cached(
     strategy: str,
     params: Mapping[str, Any],
     cache_model_key: str,
-) -> tuple[list[Any], dict[str, int]]:
-    """Chunk each unique source document once, restoring per-task provenance.
-
-    Only chunk texts and source offsets are cached here. No corpus vectors are
-    generated; semantic chunkers may still use their own internal sentence
-    embeddings through the supplied splitter.
-    """
-    import ragbench.storage.chunk_cache as chunk_cache
+) -> tuple[list[Any], dict[str, Any]]:
+    """Chunk each unique document once and restore each task/document occurrence."""
+    import ragbench.storage.chunk_cache as legacy_cache
+    import ragbench.storage.content_cache as content_cache
+    from ragbench.datasets.content_identity import content_hash
     from llama_index.core.schema import TextNode
 
     excluded_occurrence_keys = {
         "question_id", "doc_idx", "sample_id", "corpus_id", "num_source_docs",
         "document_id", "task_id", "contract_id", "question_template_id",
+        "document_hash",
     }
+    # Relevance labels and sentence mappings belong to a task/annotator, never
+    # to the reusable document -> chunk cache. Recompute them after restoring
+    # each document occurrence against its own question's annotations.
+    task_annotation_keys = {
+        "isGold", "isGoldByVariant", "goldOverlapByVariant",
+        "gold_overlap_threshold", "sentence_ids",
+        "gold_variants", "documents_sentences",
+        "all_relevant_sentence_keys", "all_utilized_sentence_keys",
+        "annotating_model_name",
+    }
+    cache_excluded_keys = excluded_occurrence_keys | task_annotation_keys
     groups: dict[str, dict[str, Any]] = {}
     for document in documents:
         source_text = document.get_content()
+        document_hash = content_hash(source_text)
         group = groups.setdefault(
-            source_text,
-            {"document": document, "occurrences": []},
+            document_hash,
+            {"text": source_text, "document": document, "occurrences": []},
         )
+        if group["text"] != source_text:
+            raise ValueError(f"SHA-256 collision for document {document_hash}.")
         group["occurrences"].append(dict(document.metadata or {}))
 
     nodes: list[Any] = []
+    active_splitter = (
+        splitter if hasattr(splitter, "get_nodes_from_documents") else None
+    )
+    splitter_factory = splitter if active_splitter is None else None
     cache_hits = 0
     unique_documents_chunked = 0
-    for source_text, group in groups.items():
-        cached = chunk_cache.carica(
-            source_text, strategy, dict(params), cache_model_key
+    legacy_cache_hits = 0
+    cache_paths: list[str] = []
+    semantic_model = str(cache_model_key) if strategy == "semantic" else "none"
+    for document_hash, group in groups.items():
+        cached = content_cache.load_document_chunks(
+            group["text"], strategy, dict(params), semantic_model
         )
+        if cached is None:
+            legacy = legacy_cache.carica(
+                group["text"], strategy, dict(params), cache_model_key
+            )
+            if (
+                legacy
+                and isinstance(legacy.get("texts"), list)
+                and isinstance(legacy.get("metadatas"), list)
+                and len(legacy["texts"]) == len(legacy["metadatas"])
+            ):
+                cached = {
+                    "texts": list(legacy["texts"]),
+                    "metadatas": [dict(value or {}) for value in legacy["metadatas"]],
+                }
+                legacy_cache_hits += 1
         cached_texts = list((cached or {}).get("texts") or [])
         cached_metadata = (cached or {}).get("metadatas")
         cache_is_valid = (
@@ -165,18 +363,39 @@ def _chunk_documents_cached(
         )
         if cache_is_valid:
             chunk_texts = [str(value) for value in cached_texts]
-            chunk_metadata = [dict(value or {}) for value in cached_metadata]
+            # Sanitize older cache entries as well as future ones: cache only
+            # document/chunk-native metadata, not first-task provenance/gold.
+            chunk_metadata = [
+                {
+                    key: value
+                    for key, value in dict(metadata or {}).items()
+                    if key not in cache_excluded_keys
+                }
+                for metadata in cached_metadata
+            ]
             cache_hits += 1
         else:
+            if active_splitter is None:
+                if not callable(splitter_factory):
+                    raise TypeError(
+                        "splitter must expose get_nodes_from_documents or be a factory."
+                    )
+                active_splitter = splitter_factory()
+                if not hasattr(active_splitter, "get_nodes_from_documents"):
+                    raise TypeError("Splitter factory returned an invalid object.")
             split_nodes = list(
-                splitter.get_nodes_from_documents(
+                active_splitter.get_nodes_from_documents(
                     [group["document"]], show_progress=False
                 )
             )
             chunk_texts = [node.get_content() for node in split_nodes]
             chunk_metadata = [
                 {
-                    **dict(node.metadata or {}),
+                    **{
+                        key: value
+                        for key, value in dict(node.metadata or {}).items()
+                        if key not in cache_excluded_keys
+                    },
                     "_source_start_char_idx": getattr(node, "start_char_idx", None),
                     "_source_end_char_idx": getattr(node, "end_char_idx", None),
                 }
@@ -184,36 +403,32 @@ def _chunk_documents_cached(
             ]
             if not chunk_texts:
                 raise ValueError("A source document produced no chunks.")
-            cached_embeddings = (cached or {}).get("embeddings")
-            reusable_embeddings = (
-                cached_embeddings
-                if list((cached or {}).get("texts") or []) == chunk_texts
-                and isinstance(cached_embeddings, list)
-                and len(cached_embeddings) == len(chunk_texts)
-                else None
-            )
-            chunk_cache.salva(
-                source_text,
-                strategy,
-                dict(params),
-                cache_model_key,
-                chunk_texts,
-                metadatas=chunk_metadata,
-                embeddings=reusable_embeddings,
-            )
             unique_documents_chunked += 1
+        cache_paths.append(content_cache.save_document_chunks(
+            group["text"], strategy, dict(params), semantic_model,
+            chunk_texts, chunk_metadata,
+        ))
 
         for occurrence in group["occurrences"]:
             for chunk_text, base_metadata in zip(chunk_texts, chunk_metadata):
                 clean_metadata = {
                     key: value
                     for key, value in base_metadata.items()
-                    if key not in excluded_occurrence_keys
+                    if key not in cache_excluded_keys
+                }
+                clean_occurrence = {
+                    key: value
+                    for key, value in occurrence.items()
+                    if key not in task_annotation_keys
                 }
                 nodes.append(
                     TextNode(
                         text=chunk_text,
-                        metadata={**clean_metadata, **occurrence},
+                        metadata={
+                            **clean_metadata,
+                            **clean_occurrence,
+                            "document_hash": document_hash,
+                        },
                     )
                 )
 
@@ -221,6 +436,19 @@ def _chunk_documents_cached(
         "unique_source_documents": len(groups),
         "unique_source_documents_chunked": unique_documents_chunked,
         "unique_source_documents_cache_hits": cache_hits,
+        "legacy_document_cache_hits_migrated": legacy_cache_hits,
+        "content_cache_entries": len(cache_paths),
+        # The splitter is lazily instantiated, so all-cache-hit invocations
+        # legitimately report zero internal semantic embedding work.
+        "semantic_internal_embedding_s": float(
+            getattr(active_splitter, "embedding_inference_time_s", 0.0) or 0.0
+        ),
+        "semantic_internal_embedding_batch_calls": int(
+            getattr(active_splitter, "embedding_batch_calls", 0) or 0
+        ),
+        "semantic_internal_embeddings_created": int(
+            getattr(active_splitter, "embeddings_created", 0) or 0
+        ),
     }
 
 
@@ -465,7 +693,7 @@ def run_chunking_phase(
         model_name=benchmark_config.settings.embedding_model,
     )
     config_fingerprint = _artifact_fingerprint(rows)
-    artifact_names = ("eligibility", "chunks", "configuration_summary", "metrics")
+    artifact_names = ("eligibility", "chunks", "configuration_summary", "corpus_metrics", "metrics")
     if resume:
         reusable = _reusable(store, "chunking", artifact_names, config_fingerprint, [input_id])
         if reusable:
@@ -477,7 +705,7 @@ def run_chunking_phase(
                 input_artifact_ids=[input_id],
                 artifact_records={
                     name: store.read_parquet("chunking", name)
-                    for name in ("eligibility", "chunks", "configuration_summary")
+                    for name in ("eligibility", "chunks", "configuration_summary", "corpus_metrics")
                 },
                 metrics_records=store.read_parquet("chunking", "metrics"),
             )
@@ -496,18 +724,12 @@ def run_chunking_phase(
         raise ValueError("The selected cohort contains no source documents.")
     engine = GroundTruthAlignmentEngine(samples)
     semantic_model = None
-    if any(row["strategy"] == "semantic" for row in rows):
-        model_name = str(benchmark_config.settings.embedding_model)
-        if model_name == runtime.EMBED_MODEL:
-            semantic_model = get_embed_model()
-        else:
-            from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-            semantic_model = HuggingFaceEmbedding(model_name=model_name)
 
     all_chunks: list[dict[str, Any]] = []
     all_metrics: list[dict[str, Any]] = []
     eligibility: list[dict[str, Any]] = []
     configuration_summaries: list[dict[str, Any]] = []
+    all_corpus_metrics: list[dict[str, Any]] = []
     min_chunks = int(benchmark_config.settings.minimum_chunks_per_question)
 
     from .lineage import record_configuration_node, start_configuration_node
@@ -518,6 +740,7 @@ def run_chunking_phase(
             "eligibility": f"eligibility_{configuration_id}",
             "chunks": f"chunks_{configuration_id}",
             "configuration_summary": f"summary_{configuration_id}",
+            "corpus_metrics": f"corpus_metrics_{configuration_id}",
             "metrics": f"metrics_{configuration_id}",
         }
         if resume:
@@ -536,6 +759,9 @@ def run_chunking_phase(
                 configuration_summaries.extend(
                     store.read_parquet("chunking", per_config_names["configuration_summary"])
                 )
+                all_corpus_metrics.extend(
+                    store.read_parquet("chunking", per_config_names["corpus_metrics"])
+                )
                 all_metrics.extend(store.read_parquet("chunking", per_config_names["metrics"]))
                 store.update_phase_progress(
                     "chunking", status="running", total_configurations=len(rows),
@@ -551,15 +777,25 @@ def run_chunking_phase(
         )
         strategy = str(row["strategy"])
         params = dict(row["configuration"])
-        splitter = crea_splitter(
-            strategy,
-            embed_model=semantic_model if strategy == "semantic" else None,
-            **params,
-        )
+        def build_splitter():
+            nonlocal semantic_model
+            if strategy == "semantic" and semantic_model is None:
+                model_name = str(benchmark_config.settings.embedding_model)
+                if model_name == runtime.EMBED_MODEL:
+                    semantic_model = get_embed_model()
+                else:
+                    from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+                    semantic_model = HuggingFaceEmbedding(model_name=model_name)
+            return crea_splitter(
+                strategy,
+                embed_model=semantic_model if strategy == "semantic" else None,
+                **params,
+            )
+
         config_started = time.perf_counter()
         nodes, chunk_cache_stats = _chunk_documents_cached(
             documents,
-            splitter,
+            build_splitter,
             strategy=strategy,
             params=params,
             cache_model_key=str(benchmark_config.settings.embedding_model),
@@ -576,6 +812,7 @@ def run_chunking_phase(
         alignment_engine, _ = _annota_provenienza(
             nodes, strategy, params, samples
         )
+        gold_overlap_stats = _annotate_gold_overlap(nodes, samples, threshold=0.05)
         by_question: dict[int, list[Any]] = defaultdict(list)
         for node in nodes:
             question_id = int((getattr(node, "metadata", {}) or {}).get("question_id", -1))
@@ -656,6 +893,52 @@ def run_chunking_phase(
             )
             task_rows.append(metric_record)
 
+        from ragbench.datasets.content_identity import content_hash, identity_hash
+        config_corpus_metrics: list[dict[str, Any]] = []
+        for question_id, sample in enumerate(samples):
+            source_documents = [
+                str(value or "") for value in (getattr(sample, "documents", None) or [])
+            ]
+            document_hashes = [content_hash(value) for value in source_documents]
+            task_nodes = by_question.get(question_id, [])
+            chunk_texts = [str(node.get_content() or "") for node in task_nodes]
+            gold_counts: dict[str, int] = defaultdict(int)
+            for node in task_nodes:
+                for variant_key, is_gold in dict(
+                    (getattr(node, "metadata", {}) or {}).get("isGoldByVariant") or {}
+                ).items():
+                    gold_counts[str(variant_key)] += int(bool(is_gold))
+            source_characters = sum(len(value) for value in source_documents)
+            chunk_characters = sum(len(value) for value in chunk_texts)
+            config_corpus_metrics.append({
+                "configuration_id": configuration_id,
+                "task_id": _task_id(sample),
+                "question_id": question_id,
+                "corpus_hash": identity_hash({
+                    "ordered_document_hashes": document_hashes,
+                }),
+                "document_hashes": document_hashes,
+                "source_document_count": len(source_documents),
+                "unique_source_document_count": len(set(document_hashes)),
+                "source_character_count": source_characters,
+                "source_utf8_byte_count": sum(
+                    len(value.encode("utf-8")) for value in source_documents
+                ),
+                "source_word_count": sum(len(value.split()) for value in source_documents),
+                "chunk_count": len(chunk_texts),
+                "unique_chunk_count": len(set(chunk_texts)),
+                "chunk_character_count": chunk_characters,
+                "mean_chunk_character_count": (
+                    chunk_characters / len(chunk_texts) if chunk_texts else None
+                ),
+                "gold_chunk_count_any_variant": sum(
+                    bool((getattr(node, "metadata", {}) or {}).get("isGold"))
+                    for node in task_nodes
+                ),
+                "gold_chunk_count_by_variant": dict(gold_counts),
+                "gold_overlap_threshold": 0.05,
+            })
+
         configuration_elapsed = time.perf_counter() - config_started
         eligible_config = (
             len(task_chunk_counts) == len(samples)
@@ -705,6 +988,15 @@ def run_chunking_phase(
             "tasks": len(task_rows),
             "total_chunks": sum(task_chunk_counts),
             **chunk_cache_stats,
+            **gold_overlap_stats,
+            "gold_overlap_threshold": 0.05,
+            "corpora": len(config_corpus_metrics),
+            "total_source_characters": sum(
+                int(item["source_character_count"]) for item in config_corpus_metrics
+            ),
+            "total_corpus_chunks": sum(
+                int(item["chunk_count"]) for item in config_corpus_metrics
+            ),
             "mean_chunks_per_task": (
                 mean(task_chunk_counts) if task_chunk_counts else None
             ),
@@ -722,15 +1014,15 @@ def run_chunking_phase(
                        for value in gold_sections) else None
             ),
             "chunking_elapsed_s": configuration_elapsed,
-            "semantic_internal_embedding_s": float(
-                getattr(splitter, "embedding_inference_time_s", 0.0)
-            ),
-            "semantic_internal_embedding_batch_calls": int(
-                getattr(splitter, "embedding_batch_calls", 0)
-            ),
-            "semantic_internal_embeddings_created": int(
-                getattr(splitter, "embeddings_created", 0)
-            ),
+            "semantic_internal_embedding_s": chunk_cache_stats[
+                "semantic_internal_embedding_s"
+            ],
+            "semantic_internal_embedding_batch_calls": chunk_cache_stats[
+                "semantic_internal_embedding_batch_calls"
+            ],
+            "semantic_internal_embeddings_created": chunk_cache_stats[
+                "semantic_internal_embeddings_created"
+            ],
         }
         # Persist every configuration independently before phase aggregation.
         # A resumed run can skip finished chunkers without recomputing them.
@@ -745,6 +1037,10 @@ def run_chunking_phase(
             ),
             store.write_parquet(
                 "chunking", per_config_names["configuration_summary"], [config_summary],
+                configuration_id=configuration_id, input_artifact_ids=[input_id],
+            ),
+            store.write_parquet(
+                "chunking", per_config_names["corpus_metrics"], config_corpus_metrics,
                 configuration_id=configuration_id, input_artifact_ids=[input_id],
             ),
             store.write_parquet(
@@ -769,6 +1065,7 @@ def run_chunking_phase(
         )
         all_chunks.extend(config_chunk_records)
         all_metrics.extend(task_rows)
+        all_corpus_metrics.extend(config_corpus_metrics)
         configuration_summaries.append(config_summary)
 
     metrics_id = _write_phase(
@@ -777,6 +1074,7 @@ def run_chunking_phase(
             "eligibility": eligibility,
             "chunks": all_chunks,
             "configuration_summary": configuration_summaries,
+            "corpus_metrics": all_corpus_metrics,
         },
         all_metrics,
         {
@@ -803,6 +1101,8 @@ def run_embedding_phase(
     from ragbench.integrations.llamaindex.models import get_embed_model
     import ragbench.config as runtime
     import ragbench.storage.chunk_cache as chunk_cache
+    import ragbench.storage.content_cache as content_cache
+    from ragbench.datasets.content_identity import content_hash
 
     samples = list(samples)
     chunks = [dict(row) for row in chunk_records]
@@ -947,6 +1247,8 @@ def run_embedding_phase(
         return model
 
     cache_hits = 0
+    document_cache_hits = 0
+    query_cache_hits = 0
     missing: list[str] = []
     batch_records: list[dict[str, Any]] = []
     model_diagnostics: dict[str, Any] = {}
@@ -994,10 +1296,72 @@ def run_embedding_phase(
         if isinstance(batches_stage, Mapping) and batches_stage.get("status") == "completed":
             batch_records = store.read_parquet("embedding", "batches")
     else:
-        model = load_embedding_model()
-        model_diagnostics, token_diagnostics_by_text = _inspect_embedding_model(
-            model, model_name, unique_texts
-        )
+        vectors_by_text: dict[str, list[float]] = {}
+        # Load complete document-specific vector caches first, then fall back
+        # to the cross-document chunk-text/model cache.
+        chunks_by_document: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for chunk in chunks:
+            metadata = dict(chunk.get("metadata") or {})
+            document_hash = str(
+                chunk.get("document_hash") or metadata.get("document_hash") or ""
+            )
+            if document_hash:
+                chunks_by_document[document_hash].append(chunk)
+        for document_hash, document_chunks in chunks_by_document.items():
+            first_metadata = dict(document_chunks[0].get("metadata") or {})
+            document_embeddings = content_cache.load_document_embeddings(
+                document_hash,
+                str(first_metadata.get("chunker") or ""),
+                dict(first_metadata.get("chunker_params") or {}),
+                model_name,
+            )
+            if not document_embeddings:
+                continue
+            cached_entries = {
+                str(entry.get("text") or ""): [float(value) for value in entry.get("vector") or []]
+                for entry in (document_embeddings.get("entries") or [])
+                if entry.get("text") and entry.get("vector")
+            }
+            expected_document_texts = {
+                str(chunk.get("text") or "") for chunk in document_chunks
+                if str(chunk.get("text") or "").strip()
+            }
+            if not expected_document_texts.issubset(cached_entries):
+                continue
+            for text_value in expected_document_texts:
+                vectors_by_text.setdefault(text_value, cached_entries[text_value])
+            document_cache_hits += 1
+
+        for text_value in unique_texts:
+            if text_value in vectors_by_text:
+                cache_hits += 1
+                continue
+            cached = chunk_cache.carica_embedding(text_value, model_name)
+            if cached is None:
+                missing.append(text_value)
+            else:
+                vectors_by_text[text_value] = [float(value) for value in cached]
+                cache_hits += 1
+
+        # Do not load a potentially large embedding model when all chunk vectors
+        # are already cached. Token/truncation diagnostics are then explicitly
+        # marked as not evaluated for this cache-only pass.
+        if missing:
+            model = load_embedding_model()
+            model_diagnostics, token_diagnostics_by_text = _inspect_embedding_model(
+                model, model_name, unique_texts
+            )
+        else:
+            model_diagnostics = {
+                "embedding_model": model_name,
+                "model_identifier": model_name,
+                "model_revision": None,
+                "model_revision_status": "not_loaded_all_chunk_vectors_cached",
+                "device": "not_loaded_all_chunk_vectors_cached",
+                "tokenizer_available": False,
+                "max_input_tokens": None,
+                "truncation_diagnostic_status": "not_evaluated_all_chunk_vectors_cached",
+            }
         embedding_config_hash = stable_hash({
             "model": model_name,
             "revision": model_diagnostics.get("model_revision"),
@@ -1007,14 +1371,6 @@ def run_embedding_phase(
                 "truncation_diagnostic_status"
             ),
         }, 64)
-        vectors_by_text: dict[str, list[float]] = {}
-        for text_value in unique_texts:
-            cached = chunk_cache.carica_embedding(text_value, model_name)
-            if cached is None:
-                missing.append(text_value)
-            else:
-                vectors_by_text[text_value] = [float(value) for value in cached]
-                cache_hits += 1
 
         embedding_started = time.perf_counter()
         if missing:
@@ -1031,7 +1387,6 @@ def run_embedding_phase(
                     raise ValueError(
                         "Embedding model returned an unexpected number of vectors."
                     )
-                # Persist every completed batch; interruptions resume from this cache.
                 for text_value, vector in zip(batch_texts, batch_vectors):
                     values = [float(value) for value in vector]
                     vectors_by_text[text_value] = values
@@ -1055,6 +1410,24 @@ def run_embedding_phase(
                 })
         embedding_elapsed = time.perf_counter() - embedding_started
 
+        # Persist an independent document -> chunk embeddings artifact. The
+        # shared text/model cache remains useful across different documents.
+        for document_hash, document_chunks in chunks_by_document.items():
+            entries = []
+            for chunk in document_chunks:
+                text_value = str(chunk.get("text") or "")
+                vector = vectors_by_text.get(text_value)
+                if vector:
+                    entries.append({"text": text_value, "vector": vector})
+            if entries:
+                metadata = dict(document_chunks[0].get("metadata") or {})
+                content_cache.save_document_embeddings(
+                    document_hash,
+                    str(metadata.get("chunker") or ""),
+                    dict(metadata.get("chunker_params") or {}),
+                    model_name,
+                    entries,
+                )
         vector_records = []
         for chunk in chunks:
             text_value = str(chunk.get("text") or "")
@@ -1063,11 +1436,18 @@ def run_embedding_phase(
                 raise ValueError(
                     f"Missing vector for persisted chunk {chunk.get('chunk_id')!r}."
                 )
+            chunk_metadata = dict(chunk.get("metadata") or {})
             vector_records.append({
                 "configuration_id": row["configuration_id"],
                 "chunk_id": str(chunk["chunk_id"]),
                 "task_id": str(chunk["task_id"]),
                 "question_id": chunk.get("question_id"),
+                "document_hash": chunk.get("document_hash") or chunk_metadata.get("document_hash"),
+                "chunk_hash": content_hash(text_value),
+                "isGold": bool(chunk.get("isGold", chunk_metadata.get("isGold", False))),
+                "isGoldByVariant": dict(chunk.get("isGoldByVariant", chunk_metadata.get("isGoldByVariant") or {})),
+                "goldOverlapByVariant": dict(chunk.get("goldOverlapByVariant", chunk_metadata.get("goldOverlapByVariant") or {})),
+                "gold_overlap_threshold": chunk_metadata.get("gold_overlap_threshold", 0.05),
                 "embedding_model": model_name,
                 "embedding_model_revision": model_diagnostics.get("model_revision"),
                 "embedding_config_hash": embedding_config_hash,
@@ -1094,54 +1474,73 @@ def run_embedding_phase(
         query_embedding_elapsed_s = float(
             saved_summary.get("query_embedding_elapsed_s") or 0.0
         )
+        query_cache_hits = sum(bool(item.get("cache_hit")) for item in query_vector_records)
     else:
-        query_model = load_embedding_model()
-        _, query_token_diagnostics = _inspect_embedding_model(
-            query_model,
-            model_name,
-            [str(getattr(sample, "question", "") or "") for sample in samples],
-        )
-        if not model_diagnostics:
-            model_diagnostics, inspected_tokens = _inspect_embedding_model(
-                query_model, model_name, unique_texts
-            )
-            if not token_diagnostics_by_text:
-                token_diagnostics_by_text = inspected_tokens
         query_vector_records = []
         query_embedding_started = time.perf_counter()
-        query_methods = [
-            ("get_query_embedding", getattr(query_model, "get_query_embedding", None)),
-            ("get_text_embedding", getattr(query_model, "get_text_embedding", None)),
-        ]
+        query_vectors_by_hash: dict[str, tuple[list[float] | None, str | None, str | None]] = {}
+        query_token_diagnostics: dict[str, dict[str, Any]] = {}
+        query_model = None
+        query_methods = None
         for sample in samples:
             task = _task_id(sample)
             question = str(getattr(sample, "question", "") or "")
+            query_hash = content_hash(question)
             query_vector = None
             query_method = None
             query_error = None
+            query_cache_hit = False
             query_started = time.perf_counter()
-            if question.strip():
-                for method_name_candidate, method in query_methods:
+            cached_query = content_cache.load_query_embedding(question, model_name)
+            if cached_query is not None:
+                query_vector = [float(value) for value in cached_query["vector"]]
+                query_method = str(cached_query.get("method") or "content_cache")
+                query_cache_hit = True
+            elif query_hash in query_vectors_by_hash:
+                cached_vector, cached_method, cached_error = query_vectors_by_hash[query_hash]
+                query_vector = list(cached_vector) if cached_vector else None
+                query_method = cached_method
+                query_error = cached_error
+                query_cache_hit = True
+            elif question.strip():
+                if query_model is None:
+                    query_model = load_embedding_model()
+                    query_methods = [
+                        ("get_query_embedding", getattr(query_model, "get_query_embedding", None)),
+                        ("get_text_embedding", getattr(query_model, "get_text_embedding", None)),
+                    ]
+                _, query_diagnostics = _inspect_embedding_model(
+                    query_model, model_name, [question]
+                )
+                query_token_diagnostics.update(query_diagnostics)
+                for method_name_candidate, method in (query_methods or []):
                     if not callable(method):
                         continue
                     try:
-                        query_vector = [
-                            float(value) for value in method(question)
-                        ]
+                        query_vector = [float(value) for value in method(question)]
                         query_method = method_name_candidate
                         break
                     except Exception as exc:
                         query_error = f"{type(exc).__name__}: {exc}"
+                if query_vector:
+                    content_cache.save_query_embedding(
+                        question, model_name, query_vector, query_method or "unknown"
+                    )
+                query_vectors_by_hash[query_hash] = (
+                    list(query_vector) if query_vector else None,
+                    query_method,
+                    query_error,
+                )
+            query_cache_hits += int(query_cache_hit)
             query_elapsed = time.perf_counter() - query_started
-            query_status = (
-                "completed" if query_vector
-                else "unavailable"
-            )
+            query_status = "completed" if query_vector else "unavailable"
             query_vector_records.append({
                 "configuration_id": row["configuration_id"],
                 "task_id": task,
                 "question_id": sample_indexes.get(task),
                 "query_text": question,
+                "query_hash": query_hash,
+                "cache_hit": query_cache_hit,
                 "embedding_model": model_name,
                 "embedding_model_revision": model_diagnostics.get("model_revision"),
                 "embedding_config_hash": embedding_config_hash,
@@ -1162,6 +1561,7 @@ def run_embedding_phase(
                     if query_vector else None
                 ),
             })
+
         query_embedding_elapsed_s = time.perf_counter() - query_embedding_started
 
     query_vectors_by_task = {
@@ -1452,6 +1852,8 @@ def run_embedding_phase(
         "unique_texts": len(unique_texts),
         "computed_unique_texts": len(missing),
         "cache_hits": cache_hits,
+        "document_embedding_cache_hits": document_cache_hits,
+        "query_embedding_cache_hits": query_cache_hits,
         "embedding_elapsed_s": embedding_elapsed,
         "throughput_unique_texts_s": len(missing) / embedding_elapsed if embedding_elapsed > 0 else None,
         "embedding_dimensions": dimension_values,
@@ -1499,6 +1901,8 @@ def run_embedding_phase(
         {
             "tasks": len(samples), "chunks_embedded": len(vector_records),
             "unique_texts": len(unique_texts), "cache_hits": cache_hits,
+            "document_embedding_cache_hits": document_cache_hits,
+            "query_embedding_cache_hits": query_cache_hits,
             "computed_unique_texts": len(missing),
             "embedding_model": model_name,
             "embedding_model_revision": model_diagnostics.get("model_revision"),
@@ -1521,28 +1925,48 @@ def run_query_processing_phase(
     configuration_ids: Sequence[str] | None = None,
     store: ExperimentStore, resume: bool = False,
 ) -> dict[str, Any]:
-    """Transform questions only; do not build an index or invoke retrieval."""
+    """Transform questions only; record failures explicitly and never fake success."""
     from llama_index.core import QueryBundle
     from ragbench.integrations.llamaindex.models import get_llm
     from ragbench.query_processing.factory import costruisci_query_transform
+    import ragbench.storage.content_cache as content_cache
+    from ragbench.datasets.content_identity import content_hash
 
+    implementation_version = _QUERY_PROCESSING_IMPLEMENTATION_VERSION
+    passthrough_strategies = {"none", "baseline", ""}
     samples = list(samples)
     rows = _phase_rows(benchmark_config, "query_processing", configuration_ids)
+    # Versioned identity invalidates artifacts/checkpoints created with the old
+    # transform-success semantics and is shared by the downstream runner.
+    input_id = _query_processing_input_id(samples, benchmark_config)
+    config_fingerprint = _artifact_fingerprint(rows)
+    artifact_names = ("transformed_queries", "configuration_summary", "metrics")
+    existing_metrics_stage = store.metadata.get("stages", {}).get(
+        "query_processing/metrics"
+    )
+    if existing_metrics_stage:
+        existing_inputs = list(existing_metrics_stage.get("input_artifact_ids") or [])
+        if existing_inputs != [input_id]:
+            raise ValueError(
+                "This experiment already contains query-processing artifacts from "
+                "an older transform implementation/protocol. Those immutable results "
+                "cannot be overwritten or resumed with the new semantics; start a new "
+                "experiment to rerun query processing."
+            )
+        if not resume:
+            raise ValueError(
+                "This experiment already contains query-processing results. Use "
+                "resume=True to reuse the matching immutable artifacts, or start a "
+                "new experiment for a fresh execution."
+            )
     store.update_phase_progress(
         "query_processing", status="running", total_configurations=len(rows),
         completed_configuration_ids=[],
     )
-    input_id = _dataset_input_id(
-        samples,
-        dataset_id=benchmark_config.settings.dataset_id,
-        revision=benchmark_config.settings.revision,
-        phase="query_processing",
-        model_name=benchmark_config.settings.llm,
-    )
-    config_fingerprint = _artifact_fingerprint(rows)
-    artifact_names = ("transformed_queries", "configuration_summary", "metrics")
     if resume:
-        reusable = _reusable(store, "query_processing", artifact_names, config_fingerprint, [input_id])
+        reusable = _reusable(
+            store, "query_processing", artifact_names, config_fingerprint, [input_id]
+        )
         if reusable:
             from .lineage import record_phase_configuration_nodes
             record_phase_configuration_nodes(
@@ -1579,11 +2003,13 @@ def run_query_processing_phase(
             row=row,
             input_artifact_ids=[input_id],
         )
-        strategy = str(row["strategy"])
+        strategy = str(row["strategy"] or "none").strip().lower()
         params = dict(row["configuration"])
-        checkpoint_fingerprint = stable_hash(
-            {"input_artifact_id": input_id, "configuration_id": configuration_id}, 64
-        )
+        checkpoint_fingerprint = stable_hash({
+            "input_artifact_id": input_id,
+            "configuration_id": configuration_id,
+            "implementation": implementation_version,
+        }, 64)
         checkpoint = (
             store.read_checkpoint(
                 "query_processing", configuration_id, checkpoint_fingerprint
@@ -1596,70 +2022,248 @@ def run_query_processing_phase(
             str(item.get("example_id") or "")
             for item in config_transformed_rows
         }
-        # Do not initialize (or load) the LLM transform for a configuration
-        # whose tasks have all been restored from the checkpoint.
-        transform = (
-            costruisci_query_transform(strategy, get_llm, **params)
-            if len(completed_tasks) < len(samples)
-            else None
-        )
-        # Reconstitute the phase aggregate from the checkpoint before processing
-        # only the tasks not already completed.
+
+        transform = None
+        transform_initialized = False
+        # Identical question strings share one inference within a configuration.
+        transformed_by_query_hash: dict[str, dict[str, Any]] = {}
         transformed_rows.extend(config_transformed_rows)
         metrics.extend(config_metric_rows)
-        config_started = time.perf_counter()
-        successful = sum(bool(item.get("transform_success")) for item in config_transformed_rows)
-        config_latencies = [
-            float((item.get("metrics") or {}).get("query_processing", {}).get("transform_latency_s") or 0.0)
+
+        successful = sum(
+            bool(item.get("transform_success"))
+            for item in config_transformed_rows
+        )
+        failed = sum(
+            str(item.get("transform_status") or "") == "failed"
+            or (
+                item.get("transform_success") is False
+                and strategy not in passthrough_strategies
+            )
+            for item in config_transformed_rows
+        )
+        attempts = 0 if strategy in passthrough_strategies else len(config_transformed_rows)
+        cache_hits = sum(bool(item.get("cache_hit")) for item in config_transformed_rows)
+        task_latencies = [
+            float((item.get("metrics") or {}).get("query_processing", {}).get(
+                "task_processing_latency_s", item.get("execution_time", 0.0)
+            ) or 0.0)
             for item in config_metric_rows
         ]
+        generation_latency_by_hash: dict[str, float] = {}
+        for item in config_transformed_rows:
+            query_hash = str(item.get("query_hash") or "")
+            if query_hash and query_hash not in generation_latency_by_hash:
+                generation_latency_by_hash[query_hash] = float(
+                    (item.get("transform_generation_latency_s") or 0.0)
+                )
+
         pending_since_checkpoint = 0
         for sample in samples:
             task = _task_id(sample)
             if task in completed_tasks:
                 continue
+
             question = str(getattr(sample, "question", "") or "")
-            started = time.perf_counter()
-            error = None
+            query_hash = content_hash(question)
+            task_started = time.perf_counter()
+            cache_lookup_elapsed = 0.0
+            error: str | None = None
+            error_type: str | None = None
             subquestions: list[str] = []
             transformed = question
-            try:
-                if transform is not None:
-                    bundle = transform.run(QueryBundle(query_str=question))
-                    transformed = str(bundle.query_str or question)
-                    subquestions = list(getattr(transform, "last_subquestions", None) or [])
-                success = bool(transformed.strip())
-                if not success:
+            cache_hit = False
+            cache_source = "none"
+            generation_latency = 0.0
+
+            if strategy in passthrough_strategies:
+                # The baseline intentionally does not call an LLM. It is not a
+                # successful transformation and is excluded from success-rate
+                # denominators.
+                success: bool | None = None
+                transform_status = "passthrough"
+            else:
+                cache_started = time.perf_counter()
+                cached_transform = content_cache.load_query_transform(
+                    question, strategy, params, str(benchmark_config.settings.llm)
+                )
+                cache_lookup_elapsed = time.perf_counter() - cache_started
+                shared_result = cached_transform
+                if shared_result is None:
+                    shared_result = transformed_by_query_hash.get(query_hash)
+                    if shared_result is not None:
+                        cache_source = "in_run"
+                else:
+                    cache_source = "persistent"
+
+                if shared_result is not None:
+                    cache_hit = True
+                    transformed = str(shared_result.get("transformed_query") or question)
+                    subquestions = [
+                        str(value).strip()
+                        for value in (shared_result.get("subquestions") or [])
+                        if str(value).strip()
+                    ]
+                    success = bool(shared_result.get("success", False))
+                    error = shared_result.get("error")
+                    generation_latency = float(
+                        shared_result.get(
+                            "generation_latency_s",
+                            shared_result.get("elapsed_s", 0.0),
+                        ) or 0.0
+                    )
+                    if success and (
+                        not transformed.strip()
+                        or not subquestions
+                        or any(not value for value in subquestions)
+                    ):
+                        success = False
+                        error = "Cached transform is missing a non-empty query/output list."
+                        error_type = "InvalidCachedTransform"
+                else:
+                    cache_source = "inference"
+                    inference_started = time.perf_counter()
+                    try:
+                        if not transform_initialized:
+                            transform = costruisci_query_transform(strategy, get_llm, **params)
+                            transform_initialized = True
+                        if transform is None:
+                            raise ValueError(
+                                f"Strategy {strategy!r} did not create a query transform."
+                            )
+                        bundle = transform.run(QueryBundle(query_str=question))
+                        transformed = str(bundle.query_str or "").strip()
+                        subquestions = [
+                            str(value).strip()
+                            for value in (getattr(transform, "last_subquestions", None) or [])
+                            if str(value).strip()
+                        ]
+                        if not transformed:
+                            raise ValueError("Query transform returned an empty query_str.")
+                        if not subquestions:
+                            raise ValueError(
+                                "Query transform returned no generated query/document strings."
+                            )
+                        embedding_inputs = [
+                            str(value).strip()
+                            for value in (getattr(bundle, "embedding_strs", None) or [])
+                            if str(value).strip()
+                        ]
+                        if not embedding_inputs:
+                            raise ValueError(
+                                "Query transform returned no embedding strings for retrieval."
+                            )
+                        expected_count = {
+                            "rewriting": int(params.get("num_rewrites", 1)),
+                            "expansion": int(params.get("num_expansions", 1)),
+                            "hyde": int(params.get("hypothetical_document_count", 1)),
+
+                        }.get(strategy)
+                        if expected_count is not None and len(subquestions) < expected_count:
+                            raise ValueError(
+                                f"Expected {expected_count} generated item(s), "
+                                f"received {len(subquestions)}."
+                            )
+                        if embedding_inputs != subquestions:
+                            raise ValueError(
+                                "QueryBundle embedding inputs differ from the generated "
+                                "query/document strings recorded for downstream retrieval."
+                            )
+                        success = True
+                    except Exception as exc:
+                        success = False
+                        error_type = type(exc).__name__
+                        error = f"{error_type}: {exc}"
+                        transformed = question
+                        subquestions = []
+                    generation_latency = time.perf_counter() - inference_started
+
+                    shared_result = {
+                        "transformed_query": transformed,
+                        "subquestions": list(subquestions),
+                        "success": bool(success),
+                        "error": error,
+                        "generation_latency_s": generation_latency,
+                    }
+                    transformed_by_query_hash[query_hash] = shared_result
+
+                    # Cache only successful results. Transient errors must be
+                    # retried by a fresh experiment, not made sticky in cache.
+                    if success:
+                        content_cache.save_query_transform(
+                            question,
+                            strategy,
+                            params,
+                            str(benchmark_config.settings.llm),
+                            transformed_query=transformed,
+                            subquestions=subquestions,
+                            success=True,
+                            error=None,
+                            elapsed_s=generation_latency,
+                        )
+
+                if success is None:
+                    transform_status = "passthrough"
+                elif success:
+                    transform_status = "succeeded"
+                else:
+                    transform_status = "failed"
                     transformed = question
-                    error = "empty_transformed_query"
-            except Exception as exc:
-                success = False
-                error = f"{type(exc).__name__}: {exc}"
-                transformed = question
-                subquestions = []
-            elapsed = time.perf_counter() - started
-            config_latencies.append(elapsed)
-            successful += int(success)
+                    subquestions = []
+
+            task_elapsed = time.perf_counter() - task_started
+            attempts += int(strategy not in passthrough_strategies)
+            successful += int(success is True)
+            failed += int(success is False)
+            cache_hits += int(cache_hit)
+            task_latencies.append(task_elapsed)
+            if query_hash not in generation_latency_by_hash:
+                generation_latency_by_hash[query_hash] = generation_latency
+
             diagnostic = calcola_metriche_query_processing(
                 question, transformed, subquestions, []
             )
             diagnostic.update({
-                "transform_success": 1.0 if success else 0.0,
-                "transform_latency_s": elapsed,
+                "transform_success": (
+                    None if success is None else (1.0 if success else 0.0)
+                ),
+                "transform_attempted": (
+                    0.0 if strategy in passthrough_strategies else 1.0
+                ),
+                "transform_status": transform_status,
+                "transform_fallback_used": 1.0 if success is False else 0.0,
                 "transform_error": error,
+                "transform_error_type": error_type or (
+                    error.split(":", 1)[0] if error and ":" in error else None
+                ),
+                "transform_latency_s": generation_latency,
+                "transform_generation_latency_s": generation_latency,
+                "task_processing_latency_s": task_elapsed,
+                "cache_lookup_latency_s": cache_lookup_elapsed,
+                "transform_cache_hit": 1.0 if cache_hit else 0.0,
+                "transform_cache_source": cache_source,
+                "generated_query_count": len(subquestions),
                 "strategy": strategy,
             })
             transformed_record = {
                 "configuration_id": configuration_id,
                 "example_id": task,
                 "original_query": question,
+                "query_hash": query_hash,
+                "cache_hit": cache_hit,
+                "cache_source": cache_source,
                 "transformed_query": transformed,
                 "subquestions": subquestions,
                 "transform_success": success,
+                "transform_status": transform_status,
+                "transform_fallback_used": success is False,
                 "transform_error": error,
+                "transform_error_type": diagnostic["transform_error_type"],
+                "transform_generation_latency_s": generation_latency,
             }
             transformed_rows.append(transformed_record)
             config_transformed_rows.append(transformed_record)
+
             metric_record = make_result_record(
                 experiment_id=store.experiment_id,
                 example_id=task,
@@ -1669,55 +2273,128 @@ def run_query_processing_phase(
                 configuration=params,
                 input_artifact_id=input_id,
                 output_artifact_id="sha256:" + stable_hash(
-                    {"phase": "query_processing", "config": row["configuration_id"],
-                     "task": task, "transformed_query": transformed,
-                     "subquestions": subquestions}, 64
+                    {
+                        "phase": "query_processing",
+                        "implementation": implementation_version,
+                        "config": configuration_id,
+                        "task": task,
+                        "transformed_query": transformed,
+                        "subquestions": subquestions,
+                        "transform_success": success,
+                        "transform_error": error,
+                    }, 64
                 ),
-                metrics={"query_processing": diagnostic,
-                          "query_processing_metrics": diagnostic},
-                execution_time=elapsed,
+                metrics={
+                    "query_processing": diagnostic,
+                    "query_processing_metrics": diagnostic,
+                },
+                execution_time=task_elapsed,
                 model_name=benchmark_config.settings.llm,
                 model_version="configured",
-                status="completed",
+                # Failed LLM transforms are failed task executions, even though
+                # their fallback query is retained for post-mortem inspection.
+                status="failed" if success is False else "completed",
             )
             metrics.append(metric_record)
             config_metric_rows.append(metric_record)
             completed_tasks.add(task)
             pending_since_checkpoint += 1
+
             if pending_since_checkpoint >= 25:
                 store.write_checkpoint(
-                    "query_processing", configuration_id, checkpoint_fingerprint,
+                    "query_processing",
+                    configuration_id,
+                    checkpoint_fingerprint,
                     {
                         "transformed_queries": config_transformed_rows,
                         "metrics": config_metric_rows,
                     },
                 )
                 pending_since_checkpoint = 0
+
         store.write_checkpoint(
-            "query_processing", configuration_id, checkpoint_fingerprint,
+            "query_processing",
+            configuration_id,
+            checkpoint_fingerprint,
             {
                 "transformed_queries": config_transformed_rows,
                 "metrics": config_metric_rows,
             },
         )
-        config_elapsed = sum(config_latencies)
+
+        unique_generation_latencies = list(generation_latency_by_hash.values())
+        # Derive elapsed time only from persisted per-task measurements so a
+        # resumed run writes byte-for-byte identical summary artifacts.
+        configuration_elapsed = sum(task_latencies)
+        failed_records = [
+            item for item in config_transformed_rows
+            if item.get("transform_status") == "failed"
+        ]
+        first_failure = failed_records[0] if failed_records else None
+        failure_reason = None
+        if failed_records:
+            first_error = str(
+                first_failure.get("transform_error") or "Unknown transform error"
+            )
+            failure_reason = (
+                f"{len(failed_records)}/{attempts} query transformations failed. "
+                f"First failure on task {first_failure.get('example_id')}: "
+                f"{first_error[:400]}"
+            )
+
         store.update_phase_progress(
-            "query_processing", status="running", total_configurations=len(rows),
+            "query_processing",
+            status="running",
+            total_configurations=len(rows),
             completed_configuration_ids=[
                 str(item["configuration_id"]) for item in summaries
             ] + [configuration_id],
         )
         config_summary = {
-            "configuration_id": row["configuration_id"],
+            "configuration_id": configuration_id,
             "strategy": strategy,
-            "tasks": len(samples),
+            "transform_mode": (
+                "passthrough" if strategy in passthrough_strategies else "llm"
+            ),
+            "tasks": len(config_transformed_rows),
+            "unique_queries": len({
+                str(item.get("query_hash") or "")
+                for item in config_transformed_rows
+            }),
+            "transform_attempts": attempts,
             "successful_transforms": successful,
-            "transform_success_rate": successful / len(samples) if samples else None,
-            "mean_transform_latency_s": mean(config_latencies) if config_latencies else None,
-            "total_transform_latency_s": sum(config_latencies),
-            "configuration_elapsed_s": config_elapsed,
+            "failed_transforms": failed,
+            "fallback_tasks": failed,
+            "passthrough_tasks": (
+                len(config_transformed_rows)
+                if strategy in passthrough_strategies else 0
+            ),
+            "query_transform_cache_hits": cache_hits,
+            "transform_success_rate": (
+                successful / attempts if attempts else None
+            ),
+            "task_transform_success_rate": (
+                successful / len(config_transformed_rows)
+                if attempts and config_transformed_rows else None
+            ),
+            "mean_transform_latency_s": (
+                mean(unique_generation_latencies)
+                if unique_generation_latencies and strategy not in passthrough_strategies
+                else None
+            ),
+            "total_transform_latency_s": (
+                sum(unique_generation_latencies)
+                if strategy not in passthrough_strategies else 0.0
+            ),
+            "mean_task_processing_latency_s": (
+                mean(task_latencies) if task_latencies else None
+            ),
+            "configuration_elapsed_s": configuration_elapsed,
+            "status": "failed" if failed else "completed",
+            "failure_reason": failure_reason,
         }
         summaries.append(config_summary)
+
         per_config_artifact_ids = [
             store.write_parquet(
                 "query_processing",
@@ -1750,25 +2427,44 @@ def run_query_processing_phase(
             input_artifact_ids=[input_id],
             output_artifact_ids=per_config_artifact_ids,
             metrics_artifact_id=per_config_artifact_ids[-1],
-            status="completed",
+            status="failed" if failed else "completed",
+            failure_reason=failure_reason,
         )
 
     metrics_id = _write_phase(
-        store, "query_processing", rows, [input_id],
-        {"transformed_queries": transformed_rows, "configuration_summary": summaries},
+        store,
+        "query_processing",
+        rows,
+        [input_id],
+        {
+            "transformed_queries": transformed_rows,
+            "configuration_summary": summaries,
+        },
         metrics,
         {
             "tasks": len(samples),
             "configurations": len(rows),
-            "metrics_scope": "query_transformation_only_no_retrieval_reranking_or_generation",
-            "selection_note": "Transform success and latency are operational metrics; semantic quality is measured downstream in retrieval.",
+            "implementation": implementation_version,
+            "llm_runtime": _query_processing_runtime_identity(
+                benchmark_config.settings.llm
+            ),
+            "metrics_scope": (
+                "query_transformation_only_no_retrieval_reranking_or_generation"
+            ),
+            "selection_note": (
+                "Transform success and latency are operational metrics; semantic "
+                "quality is measured downstream in retrieval. Baseline passthrough "
+                "is not counted as a successful transform."
+            ),
         },
     )
     return {
-        "experiment_id": store.experiment_id, "phase": "query_processing",
-        "results": [], "artifact_id": metrics_id, "directory": str(store.root),
+        "experiment_id": store.experiment_id,
+        "phase": "query_processing",
+        "results": [],
+        "artifact_id": metrics_id,
+        "directory": str(store.root),
     }
-
 
 def prepare_embedding_input(
     store: ExperimentStore, samples: Sequence[Any],

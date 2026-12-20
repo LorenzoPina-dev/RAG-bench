@@ -75,7 +75,24 @@ class RetrievalRuntime:
         ]
         if not chunk_ids or not all(chunk_ids):
             return None
-        digest = stable_hash({"chunk_ids": chunk_ids}, 16)
+        entries = []
+        for node, chunk_id in zip(scoped_nodes, chunk_ids):
+            getter = getattr(node, "get_content", None)
+            if callable(getter):
+                try:
+                    text = getter()
+                except TypeError:
+                    text = getter()
+            else:
+                text = getattr(node, "text", "") or ""
+            entries.append(
+                {
+                    "chunk_id": chunk_id,
+                    "text": str(text or ""),
+                    "metadata": dict(getattr(node, "metadata", {}) or {}),
+                }
+            )
+        digest = stable_hash({"nodes": entries}, 16)
         return Path(config.RESULTS_DIR) / ".bm25-cache" / digest
 
     def _build(self, *, filters=None, index=None, nodes=None):

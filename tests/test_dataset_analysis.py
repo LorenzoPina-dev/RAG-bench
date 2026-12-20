@@ -184,3 +184,254 @@ def test_raccomandazione_senza_gold():
     rec = raccomanda(summary, chunk_sizes=[64, 512], top_ks=[5])
     assert rec["quality"] == "no_gold"
     assert "no_gold" in rec["flags"]
+
+
+
+def test_partition_report_and_per_task_metrics_are_reused_independently(
+    monkeypatch, tmp_path
+):
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    rows = [_record()]
+    dataset_loads = []
+    profile_calls = []
+    real_profile = dataset_analysis.profilo_domanda
+
+    def fake_load_dataset(dataset_id, config, *, split, revision=None):
+        dataset_loads.append((dataset_id, config, split, revision))
+        return list(rows)
+
+    def counting_profile(*args, **kwargs):
+        profile_calls.append(kwargs.get("sample_id"))
+        return real_profile(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_analysis, "load_dataset", fake_load_dataset)
+    monkeypatch.setattr(dataset_analysis, "profilo_domanda", counting_profile)
+    cache_dir = tmp_path / "partition_reports"
+
+    first, _ = dataset_analysis.analizza_partizione(
+        config="techqa", split="validation", dataset_id="dataset/repo",
+        max_questions=None, seed=42, strategy="seeded",
+        chunk_sizes=[64, 128], top_ks=[5], overlap_ratio=0.25,
+        token_estimator="approx", reference_chunk_size=64,
+        cache_dir=cache_dir, save_details=False, refresh=False, quiet=True,
+        dataset_revision="pinned-rev",
+    )
+    # A report-level setting changes the aggregate but not the per-task profile.
+    second, _ = dataset_analysis.analizza_partizione(
+        config="techqa", split="validation", dataset_id="dataset/repo",
+        max_questions=None, seed=42, strategy="seeded",
+        chunk_sizes=[64, 128], top_ks=[5], overlap_ratio=0.25,
+        token_estimator="approx", reference_chunk_size=128,
+        cache_dir=cache_dir, save_details=False, refresh=False, quiet=True,
+        dataset_revision="pinned-rev",
+    )
+    assert first["n_questions"] == second["n_questions"] == 1
+    assert len(dataset_loads) == 2  # signature changed, so the source split was checked again
+    assert profile_calls == ["42"]  # its content-derived metrics were reused
+
+    def fail_load(*_args, **_kwargs):
+        raise AssertionError("an exact partition cache hit must not load Hugging Face")
+
+    monkeypatch.setattr(dataset_analysis, "load_dataset", fail_load)
+    third, _ = dataset_analysis.analizza_partizione(
+        config="techqa", split="validation", dataset_id="dataset/repo",
+        max_questions=None, seed=42, strategy="seeded",
+        chunk_sizes=[64, 128], top_ks=[5], overlap_ratio=0.25,
+        token_estimator="approx", reference_chunk_size=128,
+        cache_dir=cache_dir, save_details=False, refresh=False, quiet=True,
+        dataset_revision="pinned-rev",
+    )
+    assert third == second
+
+
+def test_partition_cache_signature_includes_dataset_revision():
+    from ragbench.experiments.dataset_analysis import _cache_signature
+
+    common = dict(
+        dataset_id="dataset/repo", config="techqa", split="validation",
+        max_questions=None, seed=42, strategy="seeded",
+        chunk_sizes=[64, 128], top_ks=[5], overlap_ratio=0.25,
+        token_estimator="approx", reference_chunk_size=128,
+    )
+    first = _cache_signature(**common, dataset_revision="commit-a")
+    second = _cache_signature(**common, dataset_revision="commit-b")
+    assert first != second
+
+
+
+def test_tiktoken_text_metric_cache_is_shared_by_dataset_analysis_calls(
+    monkeypatch, tmp_path
+):
+    import ragbench.chunking as chunking
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    dataset_analysis._TEXT_METRIC_MEMORY.clear()
+    calls = []
+
+    def fake_count(text):
+        calls.append(text)
+        return len(str(text).split()) * 3
+
+    monkeypatch.setattr(chunking, "conta_token", fake_count)
+    first = dataset_analysis.conta_token_stimati(
+        "Repeated sentence for the report.", "tiktoken"
+    )
+    dataset_analysis._TEXT_METRIC_MEMORY.clear()
+    second = dataset_analysis.conta_token_stimati(
+        "Repeated sentence for the report.", "tiktoken"
+    )
+
+    assert first == second == 15
+    assert calls == ["Repeated sentence for the report."]
+
+
+
+def test_recursive_chunk_count_cache_deduplicates_documents_and_reuses_cohort(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    samples = [
+        SimpleNamespace(task_id="task-1", documents=["Shared contract.", "Unique clause A."]),
+        SimpleNamespace(task_id="task-2", documents=["Shared contract.", "Unique clause B."]),
+    ]
+    calls = []
+
+    class FakeNode:
+        pass
+
+    class FakeSplitter:
+        def __init__(self, size, overlap):
+            self.size = size
+            self.overlap = overlap
+
+        def get_nodes_from_documents(self, documents):
+            text = documents[0].text
+            calls.append((text, self.size, self.overlap))
+            if not text.strip():
+                return []
+            stride = max(1, self.size - self.overlap)
+            n_chunks = 1 if len(text) <= self.size else 1 + (
+                (len(text) - self.size + stride - 1) // stride
+            )
+            return [FakeNode() for _ in range(n_chunks)]
+
+    monkeypatch.setattr(
+        "ragbench.chunking.crea_splitter",
+        lambda strategy, chunk_size, chunk_overlap: FakeSplitter(
+            chunk_size, chunk_overlap
+        ),
+    )
+    first, first_stats = dataset_analysis.cached_recursive_chunk_counts(
+        samples, [8], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert len(calls) == 3  # three unique source documents, not four task occurrences
+    assert first_stats["cohort_cache_hit"] is False
+    assert first_stats["by_chunk_size"]["8"]["document_cache_misses"] == 3
+    assert set(first["8"]) == {"task-1", "task-2"}
+
+    def fail_splitter(*_args, **_kwargs):
+        raise AssertionError("an exact cached cohort must not create a splitter")
+
+    monkeypatch.setattr("ragbench.chunking.crea_splitter", fail_splitter)
+    second, second_stats = dataset_analysis.cached_recursive_chunk_counts(
+        samples, [8], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert second == first
+    assert second_stats["cohort_cache_hit"] is True
+    assert second_stats["documents_chunked_this_call"] == 0
+
+
+def test_recursive_chunk_count_reuses_document_cache_for_a_changed_cohort(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    calls = []
+
+    class FakeSplitter:
+        def get_nodes_from_documents(self, documents):
+            calls.append(documents[0].text)
+            return [object()]
+
+    monkeypatch.setattr(
+        "ragbench.chunking.crea_splitter",
+        lambda *_args, **_kwargs: FakeSplitter(),
+    )
+    first_samples = [
+        SimpleNamespace(task_id="task-1", documents=["Shared source."])
+    ]
+    dataset_analysis.cached_recursive_chunk_counts(
+        first_samples, [64], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert calls == ["Shared source."]
+
+    # Cohort identity changes, but source-document chunk counts remain reusable.
+    second_samples = [
+        SimpleNamespace(task_id="task-1", documents=["Shared source."]),
+        SimpleNamespace(task_id="task-2", documents=["Shared source."]),
+    ]
+
+    def fail_splitter(*_args, **_kwargs):
+        raise AssertionError("shared source document should come from document cache")
+
+    monkeypatch.setattr("ragbench.chunking.crea_splitter", fail_splitter)
+    counts, stats = dataset_analysis.cached_recursive_chunk_counts(
+        second_samples, [64], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert counts["64"] == {"task-1": 1, "task-2": 1}
+    assert stats["cohort_cache_hit"] is False
+    assert stats["by_chunk_size"]["64"]["document_cache_hits"] == 1
+    assert stats["documents_chunked_this_call"] == 0
+
+
+
+def test_recursive_chunk_count_warm_cohort_hit_does_not_read_document_text(
+    monkeypatch, tmp_path
+):
+    from types import SimpleNamespace
+
+    import ragbench.experiments.dataset_analysis as dataset_analysis
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    samples = [
+        SimpleNamespace(task_id="task-1", documents=["Shared contract."]),
+    ]
+    real_splitter = dataset_analysis.cached_recursive_chunk_counts
+    first, _ = real_splitter(
+        samples, [64], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+
+    class TaskWithoutDocuments:
+        task_id = "task-1"
+
+        @property
+        def documents(self):
+            raise AssertionError("warm cohort cache must not touch document payloads")
+
+    second, stats = real_splitter(
+        [TaskWithoutDocuments()], [64], overlap_ratio=0.20,
+        dataset_id="dataset/repo", dataset="cuad",
+        split="validation", revision="pinned-rev",
+    )
+    assert second == first
+    assert stats["cohort_cache_hit"] is True
