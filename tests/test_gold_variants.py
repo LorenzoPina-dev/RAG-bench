@@ -110,7 +110,7 @@ def test_gold_present_but_not_mapped_to_any_chunk_is_scored_as_zero_not_excluded
     assert result["sentence_strict"]["metrics"]["recall"] == 0.0
 
 
-def test_identical_gold_repeated_for_two_generators_is_one_annotator_variant_even_with_duplicate_ids():
+def test_identical_gold_repeated_for_two_generators_stays_two_generator_variants_even_with_duplicate_ids():
     first = _record("duplicate-source-id", "gpt-4-turbo-2024-04-09", "0a")
     second = _record("duplicate-source-id", "gpt-4-turbo-2024-04-09", "0a")
     first["generation_model_name"] = "gpt-4"
@@ -124,18 +124,24 @@ def test_identical_gold_repeated_for_two_generators_is_one_annotator_variant_eve
     sample = normalizza_campione(canonical[0], dataset="techqa", split="validation")
     task = canonical[0]["_ragbench_task"]
 
-    assert len(sample.gold_variants) == 1
-    assert sample.gold_variants[0]["annotating_model_name"] == "gpt-4-turbo-2024-04-09"
-    assert {
-        item["generation_model_name"]
-        for item in sample.gold_variants[0]["source_generators"]
-    } == {"gpt-4", "claude-3-haiku"}
+    assert len(sample.gold_variants) == 2
+    variants_by_generator = {
+        variant["generation_model_name"]: variant
+        for variant in sample.gold_variants
+    }
+    assert set(variants_by_generator) == {"GPT", "Claude"}
+    for variant in sample.gold_variants:
+        assert variant["annotating_model_name"] == "gpt-4-turbo-2024-04-09"
+        assert len(variant["source_generators"]) == 1
+        assert variant["source_generators"][0]["generation_model_name"] in {
+            "gpt-4", "claude-3-haiku"
+        }
+        assert variant["all_relevant_sentence_keys"] == ["0a"]
     detail = build_dataset_task_detail(sample)
-    assert {
-        item["generation_model_name"]
-        for item in detail["gold_variants"][0]["source_generators"]
-    } == {"gpt-4", "claude-3-haiku"}
-    task["gold_variant_count"] == 1
+    assert {variant["generation_model_name"] for variant in detail["gold_variants"]} == {
+        "GPT", "Claude"
+    }
+    assert task["gold_variant_count"] == 2
     assert len(task["response_variants"]) == 2
     assert {v["generation_model_name"] for v in task["response_variants"]} == {
         "gpt-4", "claude-3-haiku"
