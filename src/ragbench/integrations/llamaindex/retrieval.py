@@ -13,7 +13,6 @@ from llama_index.core.tools import QueryEngineTool, ToolMetadata
 from ragbench.integrations.llamaindex.models import get_llm
 from ragbench.reranking import costruisci_postprocessors
 from ragbench.retrieval import WeightedHybridRetriever
-from ragbench.retrieval.bm25 import build_bm25_retriever, nodes_for_question
 from ragbench.retrieval.factory import build_retriever
 from ragbench.retrieval.filters import question_filter
 
@@ -28,8 +27,9 @@ def costruisci_retriever(
     dense_weight: float = 0.5,
     weighted_fusion_method: str = "normalized_scores",
 ) -> Any:
+    nodes = getattr(indice, "nodes", None)
     return build_retriever(
-        indice.index,
+        getattr(indice, "index", None),
         strategy=strategy,
         top_k=top_k,
         sparse_top_k=sparse_top_k,
@@ -37,6 +37,7 @@ def costruisci_retriever(
         fusion=fusion,
         dense_weight=dense_weight,
         weighted_fusion_method=weighted_fusion_method,
+        nodes=list(nodes) if nodes is not None else None,
     )
 
 
@@ -49,17 +50,13 @@ def costruisci_subquestion_engine(
     question_id: int | None = None,
 ) -> SubQuestionQueryEngine:
     filters = question_filter(question_id) if question_id is not None else None
-    if retrieval == "sparse" and question_id is not None:
-        nodes = nodes_for_question(indice.nodes, question_id)
-        retriever = build_bm25_retriever(nodes, top_k)
-    else:
-        retriever = costruisci_retriever(
-            indice,
-            strategy=retrieval,
-            top_k=top_k,
-            sparse_top_k=sparse_top_k,
-            filters=filters,
-        )
+    retriever = costruisci_retriever(
+        indice,
+        strategy=retrieval,
+        top_k=top_k,
+        sparse_top_k=sparse_top_k,
+        filters=filters,
+    )
     base_engine = RetrieverQueryEngine.from_args(
         retriever=retriever,
         node_postprocessors=postprocessors,

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import time
 from typing import Any, Dict, List, Mapping, Optional
 
 from llama_index.core import QueryBundle, get_response_synthesizer
 from llama_index.core.response_synthesizers.type import ResponseMode
-from llama_index.core.schema import NodeWithScore
+from llama_index.core.schema import MetadataMode, NodeWithScore, TextNode
 from llama_index.core.vector_stores import ExactMatchFilter, MetadataFilters
 from llama_index.retrievers.bm25 import BM25Retriever
 
@@ -33,6 +34,64 @@ from ragbench.pipeline.evidence import diagnostiche_evidenza
 from ragbench.pipeline.types import ConfigEsperimento, EsitoPipeline
 from ragbench.pipeline.prompt_capture import PromptCaptureHandler
 from ragbench.retrieval import RetrievedChunk, normalizza_risultati
+
+
+def _prompt_requires_numbered_context(prompt: Any) -> bool:
+    template = getattr(prompt, "template", None)
+    if not isinstance(template, str):
+        getter = getattr(prompt, "get_template", None)
+        if callable(getter):
+            try:
+                template = getter()
+            except Exception:
+                template = None
+    return (
+        isinstance(template, str)
+        and "numbered context passages" in template.lower()
+    )
+
+
+def _numbered_context_nodes(nodes: List[Any]) -> List[Any]:
+    """Number LLM-visible passage copies while leaving stored nodes untouched."""
+    numbered: List[Any] = []
+    for rank, item in enumerate(nodes, start=1):
+        node = getattr(item, "node", item)
+        content: Any = None
+        if hasattr(node, "get_content"):
+            try:
+                content = node.get_content(metadata_mode=MetadataMode.LLM)
+            except TypeError:
+                try:
+                    content = node.get_content()
+                except Exception:
+                    content = None
+        if content is None:
+            content = getattr(node, "text", str(node))
+        text = f"[{rank}] {content}"
+        try:
+            numbered_node = node.model_copy(deep=True)
+        except AttributeError:
+            numbered_node = copy.deepcopy(node)
+        if hasattr(numbered_node, "text"):
+            numbered_node.text = text
+        elif hasattr(numbered_node, "set_content"):
+            numbered_node.set_content(text)
+        else:
+            metadata = dict(getattr(node, "metadata", {}) or {})
+            numbered_node = TextNode(text=text, metadata=metadata)
+            numbered_node.excluded_embed_metadata_keys = list(metadata)
+            numbered_node.excluded_llm_metadata_keys = list(metadata)
+        if hasattr(numbered_node, "excluded_llm_metadata_keys"):
+            numbered_node.excluded_llm_metadata_keys = list(
+                (getattr(numbered_node, "metadata", None) or {}).keys()
+            )
+        numbered.append(
+            NodeWithScore(
+                node=numbered_node,
+                score=getattr(item, "score", None),
+            )
+        )
+    return numbered
 
 
 class PipelineRAG:
@@ -661,8 +720,15 @@ class PipelineRAG:
                     except (AttributeError, TypeError, ValueError):
                         continue
             t0 = time.perf_counter()
+            synthesis_nodes = (
+                _numbered_context_nodes(selezionati)
+                if _prompt_requires_numbered_context(getattr(self, "prompt", None))
+                else selezionati
+            )
             try:
-                response = self.synthesizer.synthesize(original_bundle, nodes=selezionati)
+                response = self.synthesizer.synthesize(
+                    original_bundle, nodes=synthesis_nodes
+                )
             finally:
                 timings["generation_s"] = time.perf_counter() - t0
                 if handler is not None:

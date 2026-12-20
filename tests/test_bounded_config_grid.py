@@ -7,9 +7,9 @@ def test_default_screening_grids_are_bounded_and_cover_each_supported_strategy()
     expected_counts = {
         "chunking": 7,
         "query_processing": 4,
-        "retrieval": 9,
-        "reranking": 2,
-        "prompting": 3,
+        "retrieval": 8,
+        "reranking": 3,
+        "prompting": 4,
     }
     for phase, expected in expected_counts.items():
         rows = generate_phase_configs(config, phase)
@@ -23,7 +23,7 @@ def test_default_screening_grids_are_bounded_and_cover_each_supported_strategy()
         "dense", "sparse", "hybrid",
     }
     assert {row["strategy"] for row in generate_phase_configs(config, "reranking")} == {
-        "cross_encoder", "llm",
+        "none", "cross_encoder", "llm",
     }
 
 
