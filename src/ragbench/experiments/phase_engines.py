@@ -19,7 +19,10 @@ from ragbench.evaluation.metrics.chunking import (
     calcola_metriche_chunking_comune,
     calcola_metriche_chunking_gold,
 )
-from ragbench.evaluation.metrics.embedding import calcola_metriche_embedding
+from ragbench.evaluation.metrics.embedding import (
+    calcola_metriche_embedding_comune,
+    calcola_metriche_embedding_gold,
+)
 from ragbench.evaluation.metrics.query_processing import calcola_metriche_query_processing
 from ragbench.storage.manager import ExperimentStore, make_result_record
 from ragbench.utils.hashing import stable_hash
@@ -1681,6 +1684,11 @@ def run_embedding_phase(
             or (getattr(sample, "metadata", None) or {}).get("gold_variants")
             or []
         )
+        common_embedding_metrics, expected_embedding_dim = calcola_metriche_embedding_comune(
+            vectors,
+            n_input_texts=len(vectors),
+            nodes=alignment_nodes,
+        )
         by_annotator: dict[str, Any] = {}
         alignments_by_annotator: dict[str, Any] = {}
         if variants:
@@ -1688,9 +1696,11 @@ def run_embedding_phase(
                 alignment = alignment_engine.align_index(
                     sample_index, alignment_nodes, gold_variant=variant
                 )
-                variant_metrics = calcola_metriche_embedding(
-                    vectors, n_input_texts=len(vectors),
-                    nodes=alignment_nodes, alignment=alignment,
+                variant_metrics = calcola_metriche_embedding_gold(
+                    vectors,
+                    nodes=alignment_nodes,
+                    alignment=alignment,
+                    expected_dim=expected_embedding_dim,
                 )
                 annotator = str(variant.get("annotating_model_name") or "").strip()
                 key = annotator or f"variant_{variant_index}"
@@ -1700,9 +1710,11 @@ def run_embedding_phase(
                 alignments_by_annotator[key] = alignment
         else:
             alignment = alignment_engine.align_index(sample_index, alignment_nodes)
-            by_annotator["canonical"] = calcola_metriche_embedding(
-                vectors, n_input_texts=len(vectors),
-                nodes=alignment_nodes, alignment=alignment,
+            by_annotator["canonical"] = calcola_metriche_embedding_gold(
+                vectors,
+                nodes=alignment_nodes,
+                alignment=alignment,
+                expected_dim=expected_embedding_dim,
             )
             alignments_by_annotator["canonical"] = alignment
         query_vector = query_vectors_by_task.get(task)
@@ -1774,35 +1786,10 @@ def run_embedding_phase(
             query_gold_by_annotator[annotator] = query_gold
             by_annotator[annotator]["query_gold_similarity"] = query_gold
 
-        diagnostic = dict(next(iter(by_annotator.values()))) if by_annotator else (
-            calcola_metriche_embedding(vectors, n_input_texts=len(vectors))
-        )
-        if len(by_annotator) > 1:
-            # Keep vector-health diagnostics common, but never let the first
-            # annotator leak into the canonical embedding metric block.
-            for gold_key in (
-                "positive_non_gold_similarity_gap",
-                "mean_positive_similarity",
-                "mean_non_gold_pair_similarity",
-                "n_positive_pairs",
-                "n_non_gold_pairs",
-                "n_negative_pairs",
-                "positive_negative_margin",
-                "mean_negative_similarity",
-                "positive_non_gold_similarity_gap_reason",
-                "positive_negative_margin_reason",
-                "n_vectors_without_chunk_alignment",
-                "n_total_candidate_pairs",
-                "n_sampled_candidate_pairs",
-                "n_valid_cosine_pairs",
-                "pair_sampling_fraction",
-                "pair_sampling_seed",
-                "pair_sampling_strategy",
-                "similarity_scope",
-                "similarity_interpretation",
-                "query_gold_similarity",
-            ):
-                diagnostic.pop(gold_key, None)
+        diagnostic = dict(common_embedding_metrics)
+        if len(by_annotator) == 1:
+            # Preserve the legacy common block for a single gold annotation.
+            diagnostic.update(next(iter(by_annotator.values())))
         task_unique_texts = sorted(unique_texts_by_task.get(task, set()))
         token_rows = [
             token_diagnostics_by_text.get(text_value, {})
