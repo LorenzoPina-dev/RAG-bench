@@ -6,6 +6,7 @@ read-only from downstream branches, avoiding duplicated files.
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import re
@@ -39,11 +40,14 @@ _SELECTABLE_PHASES = (
 
 def _copy_completed_prefix(source: ExperimentStore, child_id: str, output_dir: str,
                            *, branch_metadata: Mapping[str, Any], resume: bool) -> ExperimentStore:
-    inherited = {
+    # Branches must own their mutable metadata. A shallow copy here shares
+    # nested lineage_nodes with the parent and sibling branches, mixing nodes
+    # from independent executions into the same manifest.
+    inherited = copy.deepcopy({
         key: value for key, value in source.metadata.items()
         if key not in {"schema_version", "experiment_id", "created_at", "status",
                        "stages", "completed_at", "branch_experiments"}
-    }
+    })
     inherited.update(dict(branch_metadata))
     child = ExperimentStore(output_dir, child_id, metadata=inherited, resume=resume)
     for stage_key, stage in sorted(source.metadata.get("stages", {}).items()):
