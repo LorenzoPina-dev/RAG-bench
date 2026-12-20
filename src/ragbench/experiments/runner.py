@@ -272,6 +272,48 @@ def _phase_records(
     return records, rankings
 
 
+def _validate_phase_task_coverage(
+    phase: str,
+    configuration_id: str,
+    result: Mapping[str, Any],
+    samples: Sequence[Any],
+) -> None:
+    """Reject completed phase results unless every selected task has one detail row."""
+    details = result.get("dettagli")
+    expected_count = len(samples)
+    if not isinstance(details, list):
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: per-task details "
+            f"are missing (expected {expected_count} rows)."
+        )
+    if len(details) != expected_count:
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: expected "
+            f"{expected_count} per-task metric rows, received {len(details)}. "
+            "The configuration result/checkpoint is incomplete."
+        )
+
+    expected_ids = [
+        str(getattr(sample, "task_id", None) or getattr(sample, "sample_id", None) or "")
+        for sample in samples
+    ]
+    actual_ids = [
+        str(detail.get("task_id") or detail.get("sample_id") or "")
+        if isinstance(detail, Mapping) else ""
+        for detail in details
+    ]
+    if all(expected_ids) and actual_ids != expected_ids:
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: per-task result IDs "
+            "do not match the selected cohort in the expected order."
+        )
+    if any(not task_id for task_id in actual_ids):
+        raise ValueError(
+            f"{phase}/{configuration_id} cannot be completed: at least one task "
+            "metric row has no task_id/sample_id."
+        )
+
+
 def _write_stage(
     store: ExperimentStore,
     phase: str,
