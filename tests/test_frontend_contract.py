@@ -60,3 +60,14 @@ def test_embedding_phase_results_are_grouped_by_chunker_and_show_metric_details(
     assert "phase-results-group-row" in phase_results
     assert "Mediana" in phase_results
     assert "Copertura" in phase_results
+
+
+
+def test_embedding_coverage_exposes_failed_branch_reasons() -> None:
+    phase_results = (
+        FRONTEND_JS / "pages" / "phase-results.js"
+    ).read_text(encoding="utf-8")
+    assert "embedding_status" in phase_results
+    assert "failure_reason" in phase_results
+    assert "failure_type" in phase_results
+    assert "branch embedding non creato" in phase_results
