@@ -981,6 +981,23 @@ def test_grid_search_runs_embedding_once_per_selected_chunker(tmp_path, monkeypa
             configuration_id="embedding-grid",
             input_artifact_ids=[input_artifact_id],
         )
+        summary_artifact_id = store.write_parquet(
+            "embedding",
+            "configuration_summary",
+            [{
+                "configuration_id": embedding_row["configuration_id"],
+                "chunks": 1,
+                "unique_texts": 1,
+                "computed_unique_texts": 0,
+                "cache_hits": 1,
+                "batch_count": 0,
+                "resource_measurement_status": (
+                    "no_embedding_batches_executed_cache_only"
+                ),
+            }],
+            configuration_id="embedding-grid",
+            input_artifact_ids=[input_artifact_id],
+        )
         record_configuration_node(
             store,
             phase="embedding",
@@ -988,7 +1005,7 @@ def test_grid_search_runs_embedding_once_per_selected_chunker(tmp_path, monkeypa
             configuration=embedding_row["configuration"],
             strategy="embedding",
             input_artifact_ids=[input_artifact_id],
-            output_artifact_ids=[metrics_artifact_id],
+            output_artifact_ids=[metrics_artifact_id, summary_artifact_id],
             metrics_artifact_id=metrics_artifact_id,
             status="completed",
         )
@@ -1049,6 +1066,10 @@ def test_grid_search_runs_embedding_once_per_selected_chunker(tmp_path, monkeypa
     assert {
         row["configuration_id"] for row in embedding_rows
     } == {str(embedding_row["configuration_id"])}
+    assert all(
+        "Cache-only" in row["metrics_diagnostic"]
+        for row in embedding_rows
+    )
 
 
 def test_explicit_query_processing_selection_rejects_partial_transform_failure(tmp_path):
