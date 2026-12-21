@@ -2577,8 +2577,58 @@ def prepare_embedding_input(
         configuration_id=configuration_id,
         input_artifact_ids=[str(stage["artifact_id"]), chunk_artifact_id],
     )
+
+    # Query vectors are optional for backwards compatibility, but when
+    # available they are selected and validated with the same task cohort.
+    # They are passed to the retriever as QueryBundle embeddings, never stored
+    # as Qdrant corpus points.
+    query_stage = store.metadata.get("stages", {}).get("embedding/query_vectors")
+    query_records: list[dict[str, Any]] = []
+    query_artifact_id = None
+    if (
+        query_stage
+        and query_stage.get("status") == "completed"
+        and chunk_artifact_id in (query_stage.get("input_artifact_ids") or [])
+    ):
+        query_records = [
+            row for row in store.read_parquet("embedding", "query_vectors")
+            if str(row.get("configuration_id") or "") == configuration_id
+        ]
+        expected_task_order = [_task_id(sample) for sample in samples]
+        actual_task_order = [
+            str(row.get("task_id") or "") for row in query_records
+        ]
+        if (
+            len(actual_task_order) != len(expected_task_order)
+            or actual_task_order != expected_task_order
+        ):
+            raise ValueError(
+                "Persisted query embeddings do not contain exactly one ordered "
+                "record for every selected task."
+            )
+        if any(
+            str(row.get("embedding_model") or "") != str(
+                records[0].get("embedding_model") or ""
+            )
+            for row in query_records
+        ):
+            raise ValueError(
+                "Chunk and query embeddings use different embedding models."
+            )
+        query_artifact_id = store.write_parquet(
+            "embedding", f"selected_query_vectors_{configuration_id}",
+            query_records,
+            configuration_id=configuration_id,
+            input_artifact_ids=[
+                str(query_stage["artifact_id"]),
+                chunk_artifact_id,
+            ],
+        )
+
     return {
         "configuration_id": configuration_id,
         "artifact_id": artifact_id,
         "records": records,
+        "query_artifact_id": query_artifact_id,
+        "query_records": query_records,
     }
