@@ -2245,11 +2245,25 @@ def run_benchmark(
             or row["configuration_id"] in set((configuration_ids or {}).get("retrieval") or [])
         )
     ]
-    if (
+    retrieval_needs_embeddings = (
         "retrieval" in requested
         and any(row["strategy"] in {"dense", "hybrid"} for row in retrieval_rows)
-        and "embedding" not in requested
-    ):
+    )
+    prompting_rows = [
+        row for row in generate_phase_configs(benchmark, "prompting")
+        if row.get("runnable")
+        and (
+            not (configuration_ids or {}).get("prompting")
+            or row["configuration_id"] in set((configuration_ids or {}).get("prompting") or [])
+        )
+    ]
+    prompting_needs_embeddings = (
+        "prompting" in requested
+        and any(row["strategy"] == "query_decomposition" for row in prompting_rows)
+    )
+    if (
+        retrieval_needs_embeddings or prompting_needs_embeddings
+    ) and "embedding" not in requested:
         requested = ordered_phases(tuple((*requested, "embedding")), benchmark.default_phases)
     if subset not in benchmark.settings.subsets:
         raise ValueError(f"Unsupported subset {subset!r}.")
@@ -2404,11 +2418,13 @@ def run_benchmark(
                 upstream_configuration_ids,
             )
             embedding_input = None
-            if phase == "retrieval" and any(
-                row["strategy"] in {"dense", "hybrid"} for row in retrieval_rows
-            ):
+            phase_needs_embeddings = (
+                (phase == "retrieval" and retrieval_needs_embeddings)
+                or (phase == "prompting" and prompting_needs_embeddings)
+            )
+            if phase_needs_embeddings:
                 if chunk_input is None:
-                    raise ValueError("Vector retrieval requires completed chunking artifacts.")
+                    raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
                 from .phase_engines import prepare_embedding_input
                 embedding_input = prepare_embedding_input(
                     store, samples, chunk_input,
