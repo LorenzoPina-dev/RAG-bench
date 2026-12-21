@@ -46,7 +46,7 @@ def _copy_completed_prefix(source: ExperimentStore, child_id: str, output_dir: s
     inherited = copy.deepcopy({
         key: value for key, value in source.metadata.items()
         if key not in {"schema_version", "experiment_id", "created_at", "status",
-                       "stages", "completed_at", "branch_experiments"}
+                       "stages", "completed_at", "branch_experiments", "branch_failures"}
     })
     inherited.update(dict(branch_metadata))
     child = ExperimentStore(output_dir, child_id, metadata=inherited, resume=resume)
