@@ -8,6 +8,7 @@ from ragbench.experiments.live_analytics import (
     phase_progress_figure,
 )
 from ragbench.experiments.lineage import record_configuration_node
+from ragbench.experiments.multiphase import _copy_completed_prefix
 from ragbench.storage.manager import ExperimentStore
 
 
@@ -112,6 +113,94 @@ def _add_chunking_node(store, configuration_id, *, eligible, strategy, metrics):
             "minimum_chunks_per_question_not_met: observed minimum 17, required 20"
         ),
     )
+
+
+def _add_embedding_branch(root, configuration_id, *, invalid_rate):
+    branch_id = f"{root.experiment_id}__chunking__{configuration_id}"
+    branch = _copy_completed_prefix(
+        root,
+        branch_id,
+        str(root.root.parent),
+        branch_metadata={
+            "parent_experiment_id": root.experiment_id,
+            "branch_from_phase": "chunking",
+            "branch_configuration_id": configuration_id,
+        },
+        resume=False,
+    )
+    chunk_stage = root.metadata["stages"][f"chunking/chunks_{configuration_id}"]
+    chunk_artifact_id = str(chunk_stage["artifact_id"])
+    embedding_configuration_id = "embedding-bge-small"
+    embedding_configuration = {
+        "model": "BAAI/bge-small-en-v1.5",
+        "batch_size": 64,
+    }
+    metrics = [{
+        "configuration_id": embedding_configuration_id,
+        "example_id": "task-1",
+        "phase": "embedding",
+        "strategy": "embedding",
+        "status": "completed",
+        "execution_time": 0.0,
+        "metrics": {
+            "embedding": {
+                "invalid_vector_rate": invalid_rate,
+                "embedding_dimension": 384,
+                "valid_embedding_coverage_rate": 1.0 - invalid_rate,
+                "n_valid_vectors": 24,
+                "n_invalid_vectors": 0,
+                "n_vectors": 24,
+                "zero_vector_rate": 0.0,
+                "n_zero_vectors": 0,
+            }
+        },
+    }]
+    metrics_id = branch.write_parquet(
+        "embedding",
+        "metrics",
+        metrics,
+        configuration_id=embedding_configuration_id,
+        input_artifact_ids=[chunk_artifact_id],
+    )
+    summary_id = branch.write_parquet(
+        "embedding",
+        "configuration_summary",
+        [{
+            "configuration_id": embedding_configuration_id,
+            "embedding_model": "BAAI/bge-small-en-v1.5",
+            "chunks": 24,
+            "unique_texts": 24,
+            "computed_unique_texts": 0,
+            "cache_hits": 24,
+            "document_embedding_cache_hits": 1,
+            "query_embedding_cache_hits": 1,
+            "query_embeddings": 1,
+            "batch_count": 0,
+            "resource_measurement_status": "no_embedding_batches_executed_cache_only",
+        }],
+        configuration_id=embedding_configuration_id,
+        input_artifact_ids=[chunk_artifact_id],
+    )
+    record_configuration_node(
+        branch,
+        phase="embedding",
+        configuration_id=embedding_configuration_id,
+        configuration=embedding_configuration,
+        strategy="embedding",
+        input_artifact_ids=[chunk_artifact_id],
+        output_artifact_ids=[metrics_id, summary_id],
+        metrics_artifact_id=metrics_id,
+        status="completed",
+    )
+    branch.finish()
+    root.metadata["branch_experiments"] = list(
+        dict.fromkeys([
+            *(root.metadata.get("branch_experiments") or []),
+            branch_id,
+        ])
+    )
+    root._save_metadata()
+    return branch_id
 
 
 def test_live_analytics_explains_skipped_chunking_and_keeps_gold_variants_separate(tmp_path):
@@ -408,6 +497,51 @@ def test_live_analytics_ignores_sibling_nodes_before_deduplicating_lineage(tmp_p
     assert row["experiment_id"] == owner.experiment_id
     assert row["task_count"] == 1
     assert row["primary_metric"] == 0.75
+
+
+def test_embedding_analytics_groups_metrics_by_upstream_chunker_and_reports_gaps(tmp_path):
+    from ragbench.experiments.runtime import _stores
+
+    root = ExperimentStore(tmp_path, "embedding-chunker-breakdown")
+    _add_chunking_node(
+        root, "fixed-64", eligible=True, strategy="fixed",
+        metrics={"chunk_size": 64, "primary": 0.85, "runtime": 1.2},
+    )
+    _add_chunking_node(
+        root, "recursive-128", eligible=True, strategy="recursive",
+        metrics={"chunk_size": 128, "primary": 0.82, "runtime": 1.4},
+    )
+    _add_chunking_node(
+        root, "sentence-2", eligible=True, strategy="sentence",
+        metrics={"chunk_size": 2, "primary": 0.78, "runtime": 1.1},
+    )
+    _add_embedding_branch(root, "fixed-64", invalid_rate=0.0)
+    _add_embedding_branch(root, "recursive-128", invalid_rate=0.01)
+
+    analytics = build_live_analytics(
+        tmp_path,
+        root.experiment_id,
+        _stores(tmp_path, root.experiment_id),
+    )
+    rows = [
+        row for row in analytics["phases"]
+        if row["phase"] == "embedding"
+    ]
+    coverage = analytics["embedding_chunker_coverage"]
+
+    assert len(rows) == 2
+    assert {
+        row["upstream_chunker_strategy"] for row in rows
+    } == {"fixed", "recursive"}
+    assert {
+        row["upstream_chunker_configuration_id"] for row in rows
+    } == {"fixed-64", "recursive-128"}
+    assert all(row["primary_metric"] is not None for row in rows)
+    assert all("Cache-only" in row["metrics_diagnostic"] for row in rows)
+    assert all(row["embedding_unique_texts"] == 24 for row in rows)
+    assert coverage["expected"] == 3
+    assert coverage["embedded"] == 2
+    assert [item["configuration_id"] for item in coverage["missing"]] == ["sentence-2"]
 
 
 def test_live_analytics_explains_completed_node_without_metric_artifacts(tmp_path):
