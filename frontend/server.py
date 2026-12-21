@@ -1093,7 +1093,7 @@ def create_app(
         response_variants = list(task_snapshot.get("response_variants") or [])
         documents = [str(value or "") for value in (task_snapshot.get("documents") or [])]
 
-        # Resolve one metric record plus linked phase artifacts for this task.        # Resolve one metric record plus linked phase artifacts for this task.
+        # Resolve one metric record plus linked phase artifacts for this task.
         phase_records: dict[str, dict[str, Any] | None] = {}
         for phase in _FLOW_PHASE_ORDER:
             current_node_id = selected_sequence["node_ids"].get(phase)
