@@ -533,7 +533,7 @@ def _worker(args: dict[str, Any]) -> None:
         from ragbench.experiments.multiphase import run_benchmark_candidates
         policies = {
             phase: SelectionPolicy(
-                mode=args["selection_modes"][phase],
+                mode=(args.get("selection_modes") or {}).get(phase, "all"),
                 k=args["selection_k"],
                 metric_weights=args["chunking_metric_weights"],
                 pareto=args["chunking_pareto"],
