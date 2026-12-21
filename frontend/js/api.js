@@ -52,10 +52,10 @@
     getContext: () => request('/api/context'),
     getOverview: (experiment) => request('/api/overview' + query({ experiment })),
     getStudio: () => request('/api/studio'),
-    getDatasetAnalysis: (subset, role, samples) =>
-      request('/api/dataset-analysis' + query({ subset, role, samples }), {}, 180000),
-    getDatasetTask: (subset, role, samples, taskId) =>
-      request('/api/dataset-task' + query({ subset, role, samples, task_id: taskId }), {}, 45000),
+    getDatasetAnalysis: (experiment) =>
+      request('/api/dataset-analysis' + query({ experiment }), {}, 30000),
+    getDatasetTask: (experiment, taskId) =>
+      request('/api/dataset-task' + query({ experiment, task_id: taskId }), {}, 30000),
     getValidation: (experiment, metric) => request('/api/validation' + query({ experiment, metric })),
     getTestResults: () => request('/api/test-results'),
     getLineage: (experiment) => request('/api/lineage' + query({ experiment })),
