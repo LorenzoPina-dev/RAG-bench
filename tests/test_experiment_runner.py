@@ -698,3 +698,33 @@ def test_phase_task_coverage_accepts_one_row_per_selected_task():
         {"dettagli": [{"task_id": "task-1"}, {"task_id": "task-2"}]},
         samples,
     )
+
+
+
+def test_chunking_phase_forwards_grid_search_ineligible_policy(tmp_path, monkeypatch):
+    benchmark = load_benchmark_config()
+    sample = SimpleNamespace(task_id="task-1", sample_id="task-1")
+    store = ExperimentStore(tmp_path, "grid-search-ineligible")
+    observed = {}
+
+    def fake_chunking(
+        samples, *, benchmark_config, configuration_ids, store,
+        input_artifact_id=None, resume=False, include_ineligible=False,
+    ):
+        observed["include_ineligible"] = include_ineligible
+        return {"phase": "chunking", "results": []}
+
+    monkeypatch.setattr(
+        "ragbench.experiments.phase_engines.run_chunking_phase",
+        fake_chunking,
+    )
+
+    runner.run_benchmark_phase(
+        "chunking",
+        [sample],
+        benchmark_config=benchmark,
+        store=store,
+        include_ineligible_chunkers=True,
+    )
+
+    assert observed["include_ineligible"] is True
