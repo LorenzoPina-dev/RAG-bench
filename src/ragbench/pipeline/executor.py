@@ -398,6 +398,7 @@ class PipelineRAG:
                 task_ids=getattr(self, "_task_ids", {}),
                 alignments=getattr(self, "_alignments", {}),
                 alignment_engine=getattr(self, "_engine", None),
+                shared_retriever_cache=getattr(self, "_shared_retriever_cache", {}),
             )
             self._retrieval_runtime = rt
             self._retrievers = rt._retrievers
