@@ -531,6 +531,10 @@ def _worker(args: dict[str, Any]) -> None:
                 k=args["selection_k"],
                 metric_weights=args["chunking_metric_weights"],
                 pareto=args["chunking_pareto"],
+                include_ineligible=(
+                    phase == "chunking"
+                    and bool(args.get("include_ineligible_chunking", False))
+                ),
             )
             for phase in _SELECTION_PHASES
         }
