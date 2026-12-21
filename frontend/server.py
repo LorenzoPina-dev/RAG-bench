@@ -744,6 +744,9 @@ def create_app(
             "live_results": {
                 "chunking": chunking_rows,
                 "phases": phase_rows,
+                "embedding_chunker_coverage": analytics.get(
+                    "embedding_chunker_coverage"
+                ) or {"expected": 0, "embedded": 0, "missing": [], "chunkers": []},
                 "analytics_error": analytics_error,
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             },
