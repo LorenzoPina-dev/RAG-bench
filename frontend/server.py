@@ -1168,7 +1168,7 @@ def create_app(
                     if isinstance(item, (list, tuple)) and len(item) >= 2
                 )
 
-        chunks = []        chunks = []
+        chunks = []
         chunk_gold_by_id: dict[str, list[str]] = {}
         for index, item in enumerate(chunk_records, start=1):
             chunk_id = str(item.get("chunk_id") or "")
