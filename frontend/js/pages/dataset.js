@@ -285,11 +285,11 @@
       actions: '<span class="mini-tag">SNAPSHOT LOCALE</span>'
     }) +
     '<section class="bench-panel"><div class="dataset-filter-bar">' +
-      '<label class="control-group"><span class="control-label">Subset</span><select id="dataset-subset" class="param-input" disabled>' +
+      '<label class="control-group"><span class="control-label">Subset della run</span><select id="dataset-subset" class="param-input" disabled>' +
       data.subsets.map((value) => '<option value="' + dom.attr(value) + '"' +
         (value === data.subset ? ' selected' : '') + '>' + dom.esc(value) + '</option>').join('') +
-      '</select></label><label class="control-group"><span class="control-label">Partizione</span><select id="dataset-role" class="param-input" disabled>' +
-      roleOptions(data.split_options, data.role) + '</select></label><label class="control-group"><span class="control-label">Campioni (0 = tutti)</span>' +
+      '</select></label><label class="control-group"><span class="control-label">Partizione della run</span><select id="dataset-role" class="param-input" disabled>' +
+      roleOptions(data.split_options, data.role) + '</select></label><label class="control-group"><span class="control-label">Campioni nella run</span>' +
       '<input id="dataset-samples" type="number" min="0" max="50000" step="1" class="param-input" value="' +
       dom.attr(data.sample_limit) + '" disabled></label><span class="toolbar-meta">' +
       fmt(data.sample_count, 0) + ' task persistiti · Seed ' +
