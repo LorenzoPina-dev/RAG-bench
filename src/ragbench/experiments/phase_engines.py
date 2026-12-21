@@ -235,6 +235,10 @@ def _gold_source_spans(sample: Any) -> dict[str, dict[int, list[tuple[int, int]]
                 if str(sentence_id) in relevant and start is not None and end is not None:
                     per_document[doc_idx].append((int(start), int(end)))
         result[variant_key] = dict(per_document)
+    try:
+        setattr(sample, "_ragbench_gold_source_spans_cache", result)
+    except (AttributeError, TypeError):
+        pass
     return result
 
 
