@@ -224,7 +224,7 @@ def _phase_status(nodes: list[Mapping[str, Any]]) -> str:
     return "pending"
 
 
-_FLOW_PHASE_ORDER =_FLOW_PHASE_ORDER = (
+_FLOW_PHASE_ORDER = (
     "chunking",
     "embedding",
     "query_processing",
