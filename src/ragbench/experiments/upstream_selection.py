@@ -41,6 +41,7 @@ class SelectionPolicy:
     k: int = 3
     metric_weights: Mapping[str, float] = field(default_factory=lambda: dict(DEFAULT_CHUNKING_WEIGHTS))
     pareto: bool = True
+    include_ineligible: bool = False
 
     def __post_init__(self) -> None:
         if self.mode not in {"top", "best_k", "per_strategy", "all"}:
@@ -411,9 +412,32 @@ def select_upstream_configurations(
             k=int(policy.get("k", 3)),
             metric_weights=dict(policy.get("metric_weights") or DEFAULT_CHUNKING_WEIGHTS),
             pareto=bool(policy.get("pareto", True)),
+            include_ineligible=bool(policy.get("include_ineligible", False)),
         )
+    ranking_records = records
+    if phase == "chunking" and not resolved.include_ineligible:
+        # Grid runs can explicitly retain chunkers below the recommended
+        # minimum pool size. Ordinary selection/validation must still exclude
+        # them even though their per-task chunking diagnostics were completed.
+        ineligible_ids = {
+            str(record.get("configuration_id") or "")
+            for record in records
+            if (
+                (record.get("metrics") or {})
+                .get("chunking_eligibility", {})
+                .get("eligible") is False
+            )
+        }
+        if ineligible_ids:
+            ranking_records = [
+                record for record in records
+                if str(record.get("configuration_id") or "") not in ineligible_ids
+            ]
     ranked = rank_upstream_configurations(
-        records, phase, metric_weights=resolved.metric_weights, pareto=resolved.pareto
+        ranking_records,
+        phase,
+        metric_weights=resolved.metric_weights,
+        pareto=resolved.pareto,
     )
     if not ranked and phase == "prompting":
         # Datasets without verified reference answers cannot produce token_f1;
