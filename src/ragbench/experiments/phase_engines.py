@@ -169,7 +169,14 @@ def _node_record(node: Any, configuration_id: str) -> dict[str, Any]:
 
 
 def _gold_source_spans(sample: Any) -> dict[str, dict[int, list[tuple[int, int]]]]:
-    """Resolve relevant sentence keys to exact source character spans per gold variant."""
+    """Resolve relevant sentence keys to exact source character spans per gold variant.
+
+    The same source offsets are needed by snapshot persistence and chunk labeling.
+    Keep the result on the in-memory sample so the run computes the mapping once.
+    """
+    cached = getattr(sample, "_ragbench_gold_source_spans_cache", None)
+    if isinstance(cached, dict):
+        return cached
     from ragbench.offsets import collapse_ws, locate_span, normalize_with_map, source_offsets
 
     documents = list(getattr(sample, "documents", None) or [])
