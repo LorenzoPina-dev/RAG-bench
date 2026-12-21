@@ -105,8 +105,14 @@ class PipelineRAG:
         scrivi_artefatti: bool = True,
         esperimento: str = "",
         shared_components: Optional[Mapping[str, Any]] = None,
+        shared_retriever_cache: Optional[Dict[str, Any]] = None,
+        disable_artifact_cache: bool = False,
     ):
         self.indice = indice
+        self._disable_artifact_cache = bool(disable_artifact_cache)
+        self._shared_retriever_cache = (
+            shared_retriever_cache if shared_retriever_cache is not None else {}
+        )
         self.cfg = cfg
         self.samples = samples or []
         self._stage_inputs = {}
@@ -158,6 +164,7 @@ class PipelineRAG:
             task_ids=self._task_ids,
             alignments=self._alignments,
             alignment_engine=self._engine,
+            shared_retriever_cache=self._shared_retriever_cache,
         )
         # Backward-compat aliases (internal state owned by runtime).
         self._retrievers = self._retrieval_runtime._retrievers
@@ -174,13 +181,19 @@ class PipelineRAG:
         self._prompt_capture_handler = components.get("prompt_capture_handler")
 
 
-        self._artefatti = Artefatti(scrivi=scrivi_artefatti)
+        self._artefatti = Artefatti(scrivi=(scrivi_artefatti and not self._disable_artifact_cache))
         self._artifact_adapter = StageArtifactAdapter(self._artefatti)
-        self._chiavi = self._chiavi_livelli()
-        self._righe = {
-            livello: self._artifact_adapter.load_rows(livello, chiave)
-            for livello, chiave in self._chiavi.items()
-        }
+        if self._disable_artifact_cache:
+            # Staged runs consume their explicit immutable stage inputs. Do not
+            # reopen legacy per-question artifacts for every technique/task.
+            self._chiavi = {}
+            self._righe = {}
+        else:
+            self._chiavi = self._chiavi_livelli()
+            self._righe = {
+                livello: self._artifact_adapter.load_rows(livello, chiave)
+                for livello, chiave in self._chiavi.items()
+            }
 
     @staticmethod
     def build_shared_components(cfg: ConfigEsperimento) -> Dict[str, Any]:
@@ -311,7 +324,7 @@ class PipelineRAG:
 
     def _riga(self, livello: str, sample_id: Optional[str]) -> Optional[Dict[str, Any]]:
         """Riga salvata del livello per un campione, se disponibile."""
-        if not sample_id:
+        if self._disable_artifact_cache or not sample_id:
             return None
         righe = getattr(self, "_righe", None) or {}
         return (righe.get(livello) or {}).get(sample_id)
@@ -346,6 +359,8 @@ class PipelineRAG:
         contenuto: Dict[str, Any],
     ) -> None:
         """Salva la riga del livello e la tiene in memoria per i riusi successivi."""
+        if self._disable_artifact_cache:
+            return
         righe = getattr(self, "_righe", None)
         if not sample_id or righe is None:
             return
