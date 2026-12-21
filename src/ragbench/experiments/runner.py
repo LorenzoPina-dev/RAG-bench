@@ -1073,6 +1073,7 @@ def _run_question_major_phase(
 
     alignment_engine.per_question_index_build_observations = index_build_observations
     results: list[dict[str, Any]] = []
+    task_metric_cache: dict[str, Any] = {}
     for cfg in configs:
         evaluator = _PrecomputedPipeline(cfg)
         result = valuta_su_dataset(
@@ -1083,6 +1084,7 @@ def _run_question_major_phase(
             esegui_ragas=esegui_ragas,
             dataset_config=subset,
             alignment_cache=alignment_cache,
+            task_metric_cache=task_metric_cache,
         )
         result["question_major_execution"] = {
             "execution_order": "question_then_configuration",
