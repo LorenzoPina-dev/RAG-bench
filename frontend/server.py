@@ -1931,6 +1931,13 @@ def create_app(
                 "retrieval": "all",
                 "reranking": "all",
             },
+            # Studio grid searches include chunkers below the recommended
+            # 20-chunk threshold when they still produce at least one chunk
+            # for every task. Their reduced candidate availability is exposed
+            # in the chunking diagnostics instead of silently pruning them.
+            "include_ineligible_chunking": bool(
+                payload.get("include_ineligible_chunking", False)
+            ),
             "selection_k": 1,
             "chunking_metric_weights": metric_weights,
             "chunking_pareto": False,
