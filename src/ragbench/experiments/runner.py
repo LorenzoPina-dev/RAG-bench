@@ -851,7 +851,11 @@ def _run_question_major_phase(
         for cfg in configs
     }
 
+    from ragbench.integrations.llamaindex.models import get_embed_model
+    shared_embedding_model = get_embed_model() if vector_similarity_count else None
+
     for question_id, sample in enumerate(samples):
+        task_started = time.perf_counter()
         task_id = str(
             getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
         )
@@ -1001,6 +1005,7 @@ def _run_question_major_phase(
                     alignment_engine=None,
                     alignments=None,
                     vector_similarity=similarity,
+                    embedding_model=shared_embedding_model,
                 )
                 index.alignment_engine = alignment_engine
                 index.alignments = {}
