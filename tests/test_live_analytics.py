@@ -542,6 +542,7 @@ def test_embedding_analytics_groups_metrics_by_upstream_chunker_and_reports_gaps
     assert coverage["expected"] == 3
     assert coverage["embedded"] == 2
     assert [item["configuration_id"] for item in coverage["missing"]] == ["sentence-2"]
+    assert coverage["missing"][0]["embedding_status"] == "not_created"
 
 
 def test_live_analytics_explains_completed_node_without_metric_artifacts(tmp_path):
