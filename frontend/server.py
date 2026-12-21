@@ -747,6 +747,7 @@ def create_app(
                 "embedding_chunker_coverage": analytics.get(
                     "embedding_chunker_coverage"
                 ) or {"expected": 0, "embedded": 0, "missing": [], "chunkers": []},
+                "branch_failures": analytics.get("branch_failures") or [],
                 "analytics_error": analytics_error,
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             },
