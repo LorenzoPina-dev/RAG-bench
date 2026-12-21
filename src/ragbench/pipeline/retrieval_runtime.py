@@ -30,6 +30,7 @@ class RetrievalRuntime:
         task_ids: Dict[int, str],
         alignments: Dict[int, Any],
         alignment_engine: Any = None,
+        shared_retriever_cache: Dict[str, Any] | None = None,
     ):
         self.indice = indice
         self.cfg = cfg
@@ -39,6 +40,11 @@ class RetrievalRuntime:
         self._engine = alignment_engine
         self._retrievers: Dict[Any, Any] = {}
         self._temp_indices: Dict[int, Any] = {}
+        self._shared_retriever_cache = (
+            shared_retriever_cache
+            if shared_retriever_cache is not None
+            else {}
+        )
 
     def filters(self, question_id: int):
         return MetadataFilters(filters=[ExactMatchFilter(key="question_id", value=question_id)])
@@ -95,15 +101,44 @@ class RetrievalRuntime:
         digest = stable_hash({"nodes": entries}, 16)
         return Path(config.RESULTS_DIR) / ".bm25-cache" / digest
 
+    def _shared_bm25_retriever(self, scoped_nodes: List[Any], top_k: int):
+        """Reuse one task-local BM25 index across compatible technique configs."""
+        persist_dir = self._bm25_persist_dir(scoped_nodes)
+        cache_key = (
+            str(persist_dir)
+            if persist_dir is not None
+            else stable_hash([
+                {
+                    "chunk_id": str((getattr(node, "metadata", {}) or {}).get("chunk_id") or ""),
+                    "text": (
+                        node.get_content()
+                        if callable(getattr(node, "get_content", None))
+                        else str(getattr(node, "text", "") or "")
+                    ),
+                }
+                for node in scoped_nodes
+            ], 32)
+        )
+        retriever = self._shared_retriever_cache.get(cache_key)
+        if retriever is None:
+            retriever = build_bm25_retriever(
+                scoped_nodes,
+                top_k,
+                persist_dir=persist_dir,
+            )
+            self._shared_retriever_cache[cache_key] = retriever
+        else:
+            retriever.similarity_top_k = top_k
+        return retriever
+
     def _build(self, *, filters=None, index=None, nodes=None):
         """Build a retriever from the strategy's actual, explicitly scoped inputs."""
         target = index or self.indice
         scoped_nodes = list(nodes if nodes is not None else getattr(target, "nodes", []))
         if self.cfg.retrieval == "sparse":
-            return build_bm25_retriever(
+            return self._shared_bm25_retriever(
                 scoped_nodes,
                 self.cfg.pool_size,
-                persist_dir=self._bm25_persist_dir(scoped_nodes),
             )
         if target is None or getattr(target, "index", None) is None:
             raise ValueError(
@@ -113,10 +148,9 @@ class RetrievalRuntime:
         if self.cfg.retrieval == "dense":
             return dense
         if self.cfg.retrieval == "hybrid":
-            sparse = build_bm25_retriever(
+            sparse = self._shared_bm25_retriever(
                 scoped_nodes,
                 self.cfg.sparse_top_k or self.cfg.pool_size,
-                persist_dir=self._bm25_persist_dir(scoped_nodes),
             )
             use_rrf = str(self.cfg.hybrid_fusion).lower() == "rrf"
             return WeightedHybridRetriever(
