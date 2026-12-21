@@ -164,7 +164,7 @@ def persist_dataset_snapshot(
     token_cache_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Materialize UI inputs once during a run, reusing the snapshot on resume."""
-    from ragbench.datasets.profile import build_dataset_task_detail, summarize_dataset_samples
+    from ragbench.datasets.profile import build_dataset_task_detail, load_dataset_profile
     from ragbench.experiments.phase_engines import _gold_source_spans
 
     experiment_root = Path(experiment_root).resolve()
@@ -189,12 +189,14 @@ def persist_dataset_snapshot(
         except (OSError, ValueError, TypeError):
             pass
 
-    profile = summarize_dataset_samples(
-        samples,
-        subset=str(normalized_identity.get("subset") or ""),
-        split=str(normalized_identity.get("split") or ""),
+    profile = load_dataset_profile(
+        str(normalized_identity.get("subset") or ""),
+        str(normalized_identity.get("split") or ""),
+        sample_limit=int(normalized_identity.get("sample_limit") or 0),
+        seed=int(normalized_identity.get("seed") or 42),
         dataset_id=str(normalized_identity.get("dataset_id") or ""),
         revision=str(normalized_identity.get("dataset_revision") or ""),
+        samples=samples,
         token_cache_dir=token_cache_dir,
     )
     records: list[dict[str, Any]] = []
