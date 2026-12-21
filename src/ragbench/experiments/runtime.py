@@ -15,7 +15,13 @@ from ragbench.storage.manager import ExperimentStore
 
 _ACTIVE: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
-_SELECTION_PHASES = ("chunking", "query_processing", "retrieval", "reranking")
+_SELECTION_PHASES = (
+    "chunking",
+    "query_processing",
+    "retrieval",
+    "reranking",
+    "prompting",
+)
 
 
 def validate_phase_dependencies(phases: Sequence[str]) -> tuple[str, ...]:
