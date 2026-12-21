@@ -154,3 +154,96 @@ def test_copy_completed_prefix_keeps_lineage_nodes_isolated_between_siblings(tmp
     assert sibling_node["node_id"] in child_a.metadata["lineage_nodes"]
     assert sibling_node["node_id"] not in child_b.metadata["lineage_nodes"]
     assert sibling_node["node_id"] not in source.metadata["lineage_nodes"]
+
+
+
+def test_grid_search_lineage_keeps_executable_below_threshold_chunker_completed(tmp_path):
+    from ragbench.experiments.lineage import record_phase_configuration_nodes
+
+    store = ExperimentStore(tmp_path, "grid-chunker-lineage")
+    row = {
+        "configuration_id": "chunk-small",
+        "strategy": "fixed",
+        "configuration": {"chunk_size": 64, "chunk_overlap": 12},
+    }
+    eligibility = [{
+        "configuration_id": "chunk-small",
+        "eligible": False,
+        "execution_eligible": True,
+        "minimum_chunks_per_question": 8,
+        "required_minimum": 20,
+        "reason": "minimum_chunks_per_question_not_met",
+    }]
+    chunks = [{
+        "configuration_id": "chunk-small",
+        "chunk_id": "chunk-1",
+        "task_id": "task-1",
+        "text": "source chunk",
+    }]
+    metrics = [{
+        "configuration_id": "chunk-small",
+        "example_id": "task-1",
+        "status": "completed",
+        "metrics": {
+            "chunking_eligibility": {
+                "eligible": False,
+                "execution_eligible": True,
+                "included_below_threshold_for_grid_search": True,
+            }
+        },
+    }]
+
+    nodes = record_phase_configuration_nodes(
+        store,
+        phase="chunking",
+        rows=[row],
+        input_artifact_ids=["dataset-input"],
+        artifact_records={"eligibility": eligibility, "chunks": chunks},
+        metrics_records=metrics,
+    )
+
+    assert nodes[0]["status"] == "completed"
+    assert nodes[0].get("skip_reason") is None
+
+
+def test_non_grid_lineage_still_skips_below_threshold_chunker(tmp_path):
+    from ragbench.experiments.lineage import record_phase_configuration_nodes
+
+    store = ExperimentStore(tmp_path, "ordinary-chunker-lineage")
+    row = {
+        "configuration_id": "chunk-small",
+        "strategy": "fixed",
+        "configuration": {"chunk_size": 64, "chunk_overlap": 12},
+    }
+    eligibility = [{
+        "configuration_id": "chunk-small",
+        "eligible": False,
+        "execution_eligible": True,
+        "minimum_chunks_per_question": 8,
+        "required_minimum": 20,
+        "reason": "minimum_chunks_per_question_not_met",
+    }]
+    metrics = [{
+        "configuration_id": "chunk-small",
+        "example_id": "task-1",
+        "status": "skipped",
+        "metrics": {
+            "chunking_eligibility": {
+                "eligible": False,
+                "execution_eligible": True,
+                "included_below_threshold_for_grid_search": False,
+            }
+        },
+    }]
+
+    nodes = record_phase_configuration_nodes(
+        store,
+        phase="chunking",
+        rows=[row],
+        input_artifact_ids=["dataset-input"],
+        artifact_records={"eligibility": eligibility},
+        metrics_records=metrics,
+    )
+
+    assert nodes[0]["status"] == "skipped"
+    assert "minimum observed=8, required=20" in nodes[0]["skip_reason"]
