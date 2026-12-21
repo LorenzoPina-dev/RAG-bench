@@ -1044,6 +1044,7 @@ def run_chunking_phase(
             "configuration_id": row["configuration_id"],
             "strategy": strategy,
             "eligible": eligible_config,
+            "execution_eligible": has_chunks_for_every_task,
             "minimum_chunks_per_question": minimum_observed,
             "chunk_counts_by_question": task_chunk_counts,
             "under_minimum_tasks": under_minimum_tasks,
@@ -1177,7 +1178,7 @@ def run_chunking_phase(
             "eligible_configurations": sum(bool(item["eligible"]) for item in eligibility),
             "ineligible_configurations": sum(not bool(item["eligible"]) for item in eligibility),
             "execution_eligible_configurations": sum(
-                bool(item["minimum_chunks_per_question"] > 0)
+                bool(item.get("execution_eligible"))
                 for item in eligibility
             ),
             "grid_search_includes_below_minimum": bool(include_ineligible),
@@ -1192,12 +1193,12 @@ def run_chunking_phase(
         "execution_eligible_configurations": [
             x["configuration_id"]
             for x in eligibility
-            if x["minimum_chunks_per_question"] > 0
+            if x.get("execution_eligible")
         ],
         "included_below_threshold_configurations": [
             x["configuration_id"]
             for x in eligibility
-            if include_ineligible and x["minimum_chunks_per_question"] > 0 and not x["eligible"]
+            if include_ineligible and x.get("execution_eligible") and not x["eligible"]
         ],
     }
 
