@@ -1126,6 +1126,10 @@ def test_grid_search_runs_embedding_once_per_selected_chunker(
         assert [
             item["strategy"] for item in analytics["embedding_chunker_coverage"]["missing"]
         ] == [fail_chunker_strategy]
+        missing = analytics["embedding_chunker_coverage"]["missing"][0]
+        assert missing["embedding_status"] == "failed"
+        assert "synthetic failure" in missing["failure_reason"]
+        assert missing["failure_type"] == "RuntimeError"
     else:
         assert not failed_rows
         assert analytics["embedding_chunker_coverage"]["embedded"] == 4
