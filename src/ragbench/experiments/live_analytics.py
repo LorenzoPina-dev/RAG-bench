@@ -1539,7 +1539,13 @@ def build_live_analytics(
                     "un valore numerico persistito."
                 )
                 phase_row["metrics_diagnostic"] = " · ".join(
-                    item for item in (metrics_diagnostic, partial_coverage) if item
+                    dict.fromkeys(
+                        item for item in (
+                            phase_row.get("metrics_diagnostic"),
+                            metrics_diagnostic,
+                            partial_coverage,
+                        ) if item
+                    )
                 )
             if phase == "query_processing":
                 query_diagnostics = _query_processing_diagnostics(metric_records)
