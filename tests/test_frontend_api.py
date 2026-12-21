@@ -401,26 +401,87 @@ def test_run_endpoint_adds_embeddings_only_for_selected_vector_retrievers(
         runtime._ACTIVE.pop(response.json()["experiment_id"], None)
 
 
-def test_dataset_analysis_rejects_unknown_split_role(client: TestClient) -> None:
-    response = client.get("/api/dataset-analysis", params={"role": "unknown"})
-    assert response.status_code == 400
-    assert "Split role non valido" in response.json()["detail"]
+def test_dataset_analysis_rejects_mismatched_split_role(tmp_path) -> None:
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+    from ragbench.storage.manager import ExperimentStore
+
+    output_root = tmp_path / "experiments"
+    experiment_id = "dataset-role-snapshot"
+    store = ExperimentStore(output_root, experiment_id, metadata={})
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 42,
+            "sample_limit": 0,
+        },
+        tasks=[],
+        profile={"summary": {}, "tasks": []},
+    )
+    with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as isolated_client:
+        response = isolated_client.get(
+            "/api/dataset-analysis",
+            params={"experiment": experiment_id, "role": "unknown"},
+        )
+    assert response.status_code == 409
+    assert "partizione selezionata" in response.json()["detail"]
 
 
-def test_dataset_analysis_returns_a_capped_task_preview(client: TestClient, monkeypatch) -> None:
-    def fake_profile(subset, split, sample_limit, seed, dataset_id, revision):
-        return {
-            "dataset": subset,
-            "split": split,
-            "dataset_id": dataset_id,
-            "revision": revision,
-            "summary": {"tasks": 205, "unique_tasks": 205},
-            "distributions": {"document_words": [], "documents_per_task": [], "sentences_per_task": []},
-            "tasks": [{"task_id": str(index)} for index in range(205)],
+def test_dataset_analysis_returns_a_capped_task_preview(tmp_path) -> None:
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+    from ragbench.storage.manager import ExperimentStore
+
+    output_root = tmp_path / "experiments"
+    experiment_id = "dataset-profile-preview"
+    store = ExperimentStore(output_root, experiment_id, metadata={})
+    tasks = [
+        {
+            "task_id": str(index),
+            "question": f"Question {index}",
+            "gold_models": ["GPT"],
+            "gold_variant_count": 1,
+            "documents": [],
+            "response_variants": [],
+            "gold_source_spans": {},
+            "task_detail": {},
         }
-
-    monkeypatch.setattr(frontend_server, "_cached_dataset_profile", fake_profile)
-    response = client.get("/api/dataset-analysis", params={"subset": "techqa", "role": "comparison", "samples": 0})
+        for index in range(205)
+    ]
+    profile_tasks = [
+        {"task_id": str(index), "question": f"Question {index}"}
+        for index in range(205)
+    ]
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 42,
+            "sample_limit": 205,
+        },
+        tasks=tasks,
+        profile={
+            "dataset": "techqa",
+            "split": "validation",
+            "summary": {"tasks": 205, "unique_tasks": 205},
+            "distributions": {},
+            "tokenizers": {},
+            "token_cache": {},
+            "response_chunk_configs": [],
+            "tasks": profile_tasks,
+        },
+    )
+    with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as isolated_client:
+        response = isolated_client.get(
+            "/api/dataset-analysis", params={"experiment": experiment_id}
+        )
     assert response.status_code == 200
     profile = response.json()["profile"]
     assert profile["tasks_total"] == 205
