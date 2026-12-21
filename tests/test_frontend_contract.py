@@ -47,3 +47,16 @@ def test_studio_run_flow_uses_the_current_shell_contract() -> None:
     assert "RB.api.runExperiment(" not in studio
     assert "RB.app.refreshContext(" not in studio
     assert '<option value="confirmation"' not in studio
+
+
+
+def test_embedding_phase_results_are_grouped_by_chunker_and_show_metric_details() -> None:
+    phase_results = (
+        FRONTEND_JS / "pages" / "phase-results.js"
+    ).read_text(encoding="utf-8")
+    assert "embeddingCoverageHtml" in phase_results
+    assert "embeddingMetricDetails" in phase_results
+    assert "upstream_chunker_strategy" in phase_results
+    assert "phase-results-group-row" in phase_results
+    assert "Mediana" in phase_results
+    assert "Copertura" in phase_results
