@@ -789,6 +789,7 @@ def _run_question_major_phase(
     configs: Sequence[ConfigEsperimento],
     selected_chunks: Sequence[Mapping[str, Any]],
     embedding_records: Sequence[Mapping[str, Any]] | None,
+    query_embedding_records: Sequence[Mapping[str, Any]] | None,
     chunker: str,
     chunker_kwargs: Mapping[str, Any],
     stage_inputs: Mapping[int, Mapping[str, Any]] | None,
@@ -830,6 +831,11 @@ def _run_question_major_phase(
         str(record.get("chunk_id") or ""): dict(record)
         for record in (embedding_records or [])
         if record.get("chunk_id")
+    }
+    query_vectors_by_task = {
+        str(record.get("task_id") or ""): dict(record)
+        for record in (query_embedding_records or [])
+        if record.get("task_id")
     }
     outcomes_by_config: dict[str, dict[int, Any]] = {
         cfg.nome: {} for cfg in configs
@@ -1037,9 +1043,54 @@ def _run_question_major_phase(
 
             # All per-question indices now exist. Execute every requested
             # configuration before moving on to the next task.
-            task_stage_input = (stage_inputs or {}).get(question_id)
+            task_stage_input = dict((stage_inputs or {}).get(question_id) or {})
+            if phase == "retrieval" and vector_similarity_count:
+                # The original-query vector from the embedding artifact is
+                # reused only when the effective retrieval text is identical.
+                # Rewritten queries/subqueries are embedded once here and then
+                # shared by Dense and Hybrid configurations for this task.
+                sample_query = str(getattr(sample, "question", "") or "")
+                raw_subquestions = task_stage_input.get("subquestions")
+                if isinstance(raw_subquestions, str):
+                    effective_query_texts = [raw_subquestions] if raw_subquestions.strip() else []
+                elif raw_subquestions:
+                    effective_query_texts = [
+                        str(value) for value in raw_subquestions if str(value).strip()
+                    ]
+                else:
+                    effective_query_texts = [
+                        str(task_stage_input.get("transformed_query") or sample_query)
+                    ]
+                query_embedding_map: dict[str, list[float]] = {}
+                query_record = query_vectors_by_task.get(task_id)
+                if (
+                    query_record
+                    and str(query_record.get("query_text") or "") == sample_query
+                    and query_record.get("status") == "completed"
+                    and query_record.get("vector")
+                ):
+                    query_embedding_map[sample_query] = [
+                        float(value) for value in query_record["vector"]
+                    ]
+                for query_text in dict.fromkeys(effective_query_texts):
+                    if query_text in query_embedding_map:
+                        continue
+                    vector = None
+                    for method_name in ("get_query_embedding", "get_text_embedding"):
+                        method = getattr(shared_embedding_model, method_name, None)
+                        if not callable(method):
+                            continue
+                        try:
+                            vector = [float(value) for value in method(query_text)]
+                            break
+                        except Exception:
+                            continue
+                    if vector:
+                        query_embedding_map[query_text] = vector
+                if query_embedding_map:
+                    task_stage_input["precomputed_query_embeddings"] = query_embedding_map
             local_stage_inputs = (
-                {0: dict(task_stage_input)} if task_stage_input else {}
+                {0: task_stage_input} if task_stage_input else {}
             )
             # One BM25 object per task is shared by Sparse and Hybrid configs;
             # only similarity_top_k changes between sequential technique calls.
@@ -1192,6 +1243,8 @@ def run_benchmark_phase(
     chunk_configuration_id: str | None = None,
     embedding_records: Sequence[Mapping[str, Any]] | None = None,
     embedding_artifact_id: str | None = None,
+    query_embedding_records: Sequence[Mapping[str, Any]] | None = None,
+    query_embedding_artifact_id: str | None = None,
     stage_inputs: Mapping[int, Mapping[str, Any]] | None = None,
     stage_input_artifact_ids: Sequence[str] = (),
     upstream_configuration_id: str | None = None,
@@ -1349,6 +1402,7 @@ def run_benchmark_phase(
     artifact_input_ids = list(dict.fromkeys([
         input_id,
         *([embedding_artifact_id] if embedding_artifact_id else []),
+        *([query_embedding_artifact_id] if query_embedding_artifact_id else []),
         *stage_input_artifact_ids,
     ]))
     configuration_fingerprint = stable_hash({
@@ -1607,6 +1661,7 @@ def run_benchmark_phase(
                     configs=remaining_configs,
                     selected_chunks=selected_chunks,
                     embedding_records=embedding_records,
+                    query_embedding_records=query_embedding_records,
                     chunker=selected_chunker or "recursive",
                     chunker_kwargs=selected_chunker_kwargs or {},
                     stage_inputs=stage_inputs,
