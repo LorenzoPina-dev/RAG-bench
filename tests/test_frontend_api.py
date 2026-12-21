@@ -690,15 +690,38 @@ def test_flow_api_returns_real_chunks_and_exact_generator_gold_offsets(tmp_path,
         }],
         metadata={},
     )
-    monkeypatch.setattr(
-        frontend_server,
-        "_cached_dataset_samples",
-        lambda *_args: (sample,),
-    )
-    monkeypatch.setattr(
-        phase_engines,
-        "_gold_source_spans",
-        lambda _sample: {"GPT|source-row": {0: [(6, 12)]}},
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 7,
+            "sample_limit": 1,
+        },
+        tasks=[{
+            "task_id": "task-1",
+            "question": "Which word is highlighted?",
+            "documents": [source_text],
+            "gold_models": ["GPT"],
+            "gold_variant_count": 1,
+            "response_variants": [{
+                "source_record_id": "source-row",
+                "generation_model_name": "gpt-4.1",
+                "response": "TARGET",
+            }],
+            "gold_source_spans": {"GPT|source-row": {"0": [[6, 12]]}},
+            "task_detail": {
+                "task_id": "task-1",
+                "question": "Which word is highlighted?",
+                "gold_variants": [],
+            },
+        }],
+        profile={},
     )
 
     with TestClient(create_app(str(root), str(CONFIG_DIR))) as flow_client:
@@ -979,12 +1002,40 @@ def test_flow_api_reconstructs_all_stages_from_one_persisted_lineage_path(tmp_pa
         }],
         metadata={},
     )
-    monkeypatch.setattr(
-        frontend_server, "_cached_dataset_samples", lambda *_args: (sample,)
-    )
-    monkeypatch.setattr(
-        phase_engines, "_gold_source_spans",
-        lambda _sample: {"GPT|source-row": {0: [(0, len("Gold evidence"))]}},
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 11,
+            "sample_limit": 1,
+        },
+        tasks=[{
+            "task_id": task_id,
+            "question": "Where is the gold evidence?",
+            "documents": [source_text],
+            "gold_models": ["GPT"],
+            "gold_variant_count": 1,
+            "response_variants": [{
+                "source_record_id": "source-row",
+                "generation_model_name": "gpt-4.1",
+                "response": "Original GPT reference answer.",
+            }],
+            "gold_source_spans": {"GPT|source-row": {
+                "0": [[0, len("Gold evidence")]]
+            }},
+            "task_detail": {
+                "task_id": task_id,
+                "question": "Where is the gold evidence?",
+                "gold_variants": [],
+            },
+        }],
+        profile={},
     )
 
     with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as flow_client:
