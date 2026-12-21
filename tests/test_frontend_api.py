@@ -866,6 +866,11 @@ def test_flow_api_returns_real_chunks_and_exact_generator_gold_offsets(tmp_path,
         profile={},
     )
 
+    monkeypatch.setattr(
+        "ragbench.api.load_samples",
+        lambda *_args, **_kwargs: pytest.fail("The Flow UI must not load Hugging Face samples."),
+    )
+
     with TestClient(create_app(str(root), str(CONFIG_DIR))) as flow_client:
         response = flow_client.get("/api/flow", params={"experiment": experiment_id})
 
@@ -1178,6 +1183,11 @@ def test_flow_api_reconstructs_all_stages_from_one_persisted_lineage_path(tmp_pa
             },
         }],
         profile={},
+    )
+
+    monkeypatch.setattr(
+        "ragbench.api.load_samples",
+        lambda *_args, **_kwargs: pytest.fail("The Flow UI must not load Hugging Face samples."),
     )
 
     with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as flow_client:
