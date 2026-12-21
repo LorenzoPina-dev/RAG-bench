@@ -1409,3 +1409,33 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
   .flow-technique-row { align-items: stretch; grid-template-columns: minmax(0, 1fr); }
   .flow-branch-pair { grid-template-columns: minmax(0, 1fr); }
 }
+
+
+/* Embedding metrics grouped by the upstream chunking configuration. */
+.phase-results-group-row > td {
+  background: #f3f6fb; border-top: 1px solid var(--bench-border);
+  color: var(--bench-ink); padding: 10px 12px;
+}
+.phase-results-group-row strong { display: inline-block; font-size: 11px; }
+.phase-results-group-row small {
+  color: var(--bench-muted); display: block; font-size: 9px; margin-top: 2px;
+}
+.phase-embedding-details-row > td {
+  background: #fbfcfe; padding: 8px 12px 12px 24px;
+}
+.phase-embedding-metrics { color: var(--bench-muted); font-size: 10px; }
+.phase-embedding-metrics > summary {
+  cursor: pointer; font-weight: 700; padding: 4px 0 8px;
+}
+.phase-embedding-metric-table { font-size: 10px; min-width: 760px; }
+.phase-embedding-metric-table th,
+.phase-embedding-metric-table td { padding: 6px 8px; }
+.phase-embedding-coverage {
+  align-items: flex-start; border-left: 3px solid #26966f; display: flex;
+  margin: 0 0 12px; padding: 10px 12px;
+}
+.phase-embedding-coverage.is-warning { border-left-color: #c58a27; }
+.phase-embedding-coverage strong { color: var(--bench-ink); font-size: 11px; }
+.phase-embedding-coverage p {
+  color: var(--bench-muted); font-size: 10px; line-height: 1.5; margin: 4px 0 0;
+}
