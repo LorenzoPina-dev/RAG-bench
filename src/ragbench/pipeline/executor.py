@@ -441,13 +441,24 @@ class PipelineRAG:
     # ---------- esecuzione ----------
 
     def esegui(self, question: str, question_id: Optional[int] = None) -> EsitoPipeline:
-        original_bundle = QueryBundle(query_str=question)
         qid = int(question_id) if question_id is not None else None
         stage_inputs = getattr(self, "_stage_inputs", {})
         stage_input = stage_inputs.get(qid, {}) if qid is not None else {}
         # Decomposition changes retrieval, so it cannot reuse a saved candidate pool.
         if self.cfg.query_transform == "decomposition" and "candidate_ids" in stage_input:
             stage_input = {}
+        precomputed_query_embeddings = (
+            stage_input.get("precomputed_query_embeddings") or {}
+        )
+
+        def _query_bundle(query_text: str) -> QueryBundle:
+            vector = precomputed_query_embeddings.get(query_text)
+            return QueryBundle(
+                query_str=query_text,
+                embedding=list(vector) if vector else None,
+            )
+
+        original_bundle = _query_bundle(question)
         stage_query = stage_input.get("transformed_query")
         sid = getattr(self, "_artifact_ids", {}).get(qid) if qid is not None else None
         timings: Dict[str, Optional[float]] = {}
@@ -577,13 +588,13 @@ class PipelineRAG:
 
         if candidati is None:
             if stage_query is not None:
-                retrieval_bundle = QueryBundle(query_str=str(stage_query))
+                retrieval_bundle = _query_bundle(str(stage_query))
                 timings["query_processing_s"] = None
             else:
                 riga_qp = self._riga("query_processing", sid)
                 if riga_qp is not None:
-                    retrieval_bundle = QueryBundle(
-                        query_str=str(riga_qp.get("query_str") or question)
+                    retrieval_bundle = _query_bundle(
+                        str(riga_qp.get("query_str") or question)
                     )
                     subquestions = riga_qp.get("subquestions")
                     timings["query_processing_s"] = 0.0
@@ -624,6 +635,7 @@ class PipelineRAG:
                         subquestions,
                         self.cfg.pool_size,
                         return_diagnostics=True,
+                        query_embeddings=precomputed_query_embeddings,
                     )
                 else:
                     search_bundle = retrieval_bundle
@@ -632,7 +644,7 @@ class PipelineRAG:
                         and len(subquestions) == 1
                         and str(subquestions[0]).strip()
                     ):
-                        search_bundle = QueryBundle(query_str=str(subquestions[0]))
+                        search_bundle = _query_bundle(str(subquestions[0]))
                     candidati = retriever.retrieve(search_bundle)
             finally:
                 if self.cfg.retrieval_mode == "per_question":
@@ -830,13 +842,21 @@ def _retrieve_rrf(
     k_rrf: int = 60,
     *,
     return_diagnostics: bool = False,
+    query_embeddings: Optional[Mapping[str, List[float]]] = None,
 ):
     """Retrieve for each subquery and fuse with RRF, preserving provenance."""
     scores: Dict[str, float] = {}
     nodes_by_id: Dict[str, Any] = {}
     per_subquery_ids: List[List[str]] = []
+    query_embeddings = query_embeddings or {}
     for subquery_index, subquery in enumerate(subquestions):
-        results = retriever.retrieve(QueryBundle(query_str=subquery))
+        vector = query_embeddings.get(subquery)
+        results = retriever.retrieve(
+            QueryBundle(
+                query_str=subquery,
+                embedding=list(vector) if vector else None,
+            )
+        )
         ids = []
         for rank, node_with_score in enumerate(results, 1):
             node = getattr(node_with_score, "node", node_with_score)
