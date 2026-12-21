@@ -60,6 +60,8 @@
     getTestResults: () => request('/api/test-results'),
     getLineage: (experiment) => request('/api/lineage' + query({ experiment })),
     getExplorer: (experiment, nodeId) => request('/api/explorer' + query({ experiment, node_id: nodeId })),
+    getFlow: (experiment, sequenceId, taskId) =>
+      request('/api/flow' + query({ experiment, sequence_id: sequenceId, task_id: taskId }), {}, 180000),
     getRuns: (experiment) => request('/api/runs' + query({ experiment })),
     getArtifacts: (experiment, q) => request('/api/artifacts' + query({ experiment, q })),
     getArtifact: (experiment, artifactId, download = false) =>

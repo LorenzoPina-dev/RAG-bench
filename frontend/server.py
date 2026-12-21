@@ -248,6 +248,170 @@ def _cached_dataset_profile(subset: str, split: str, sample_limit: int, seed: in
     )
 
 
+_FLOW_PHASE_ORDER = (
+    "chunking",
+    "embedding",
+    "query_processing",
+    "retrieval",
+    "reranking",
+    "prompting",
+)
+_FLOW_TECHNIQUE_PHASES = (
+    "chunking",
+    "query_processing",
+    "retrieval",
+    "reranking",
+    "prompting",
+)
+
+
+def _flow_technique(value: Any) -> str:
+    token = str(value or "").strip().lower().replace("_", "-")
+    token = "-".join(part for part in token.split("-") if part)
+    return {
+        "rewriting": "rewrite",
+        "baseline": "none",
+        "zero-shot": "zero-shot",
+    }.get(token, token or "none")
+
+
+def _flow_sequence_catalog(nodes: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Build only real ancestor paths; never combine unrelated phase configurations."""
+    by_id = {
+        str(node.get("node_id")): dict(node)
+        for node in nodes
+        if node.get("node_id")
+    }
+    endpoints = [
+        node for node in by_id.values()
+        if str(node.get("phase") or "") in {"prompting", "reranking", "retrieval", "chunking"}
+        and node.get("metrics_artifact_id")
+    ]
+    if endpoints:
+        furthest_phase = max(
+            (str(node.get("phase")) for node in endpoints),
+            key=lambda phase: _FLOW_PHASE_ORDER.index(phase),
+        )
+        endpoints = [
+            node for node in endpoints if str(node.get("phase")) == furthest_phase
+        ]
+    endpoints.sort(
+        key=lambda node: (
+            _FLOW_PHASE_ORDER.index(str(node.get("phase")))
+            if node.get("phase") in _FLOW_PHASE_ORDER else -1,
+            str((node.get("timestamps") or {}).get("completed_at") or ""),
+            str(node.get("node_id") or ""),
+        ),
+        reverse=True,
+    )
+    sequences = []
+    seen_paths: set[tuple[tuple[str, str], ...]] = set()
+    for endpoint in endpoints:
+        selected: dict[str, dict[str, Any]] = {}
+        pending = [str(endpoint["node_id"])]
+        visited: set[str] = set()
+        # Breadth-first traversal gives the nearest valid ancestor for each phase.
+        while pending:
+            node_id = pending.pop(0)
+            if not node_id or node_id in visited:
+                continue
+            visited.add(node_id)
+            node = by_id.get(node_id)
+            if node is None:
+                continue
+            phase = str(node.get("phase") or "")
+            if phase in _FLOW_PHASE_ORDER and phase not in selected:
+                selected[phase] = node
+            pending.extend(
+                str(parent_id)
+                for parent_id in (node.get("parent_node_ids") or [])
+                if parent_id
+            )
+        if "chunking" not in selected:
+            continue
+        path_key = tuple(
+            (phase, str(selected[phase].get("node_id") or ""))
+            for phase in _FLOW_PHASE_ORDER if phase in selected
+        )
+        if path_key in seen_paths:
+            continue
+        seen_paths.add(path_key)
+
+        techniques = {
+            phase: _flow_technique(selected[phase].get("strategy"))
+            for phase in _FLOW_TECHNIQUE_PHASES
+            if phase in selected
+        }
+        label_parts = [
+            techniques.get("chunking", "unknown"),
+            techniques.get("query_processing", "none"),
+            techniques.get("retrieval", "none"),
+            techniques.get("reranking", "none"),
+            techniques.get("prompting", "no-generation"),
+        ]
+        end_phase = str(endpoint.get("phase") or "")
+        sequences.append({
+            "id": str(endpoint["node_id"]),
+            "label": "-".join(label_parts),
+            "node_ids": {
+                phase: str(selected[phase]["node_id"])
+                for phase in _FLOW_PHASE_ORDER if phase in selected
+            },
+            "techniques": techniques,
+            "end_phase": end_phase,
+            "complete": end_phase == "prompting" and all(
+                phase in selected
+                for phase in ("chunking", "retrieval", "reranking", "prompting")
+            ),
+            "status": str(endpoint.get("status") or "pending"),
+            "branch": str(endpoint.get("branch") or "root"),
+        })
+    sequences.sort(
+        key=lambda item: (
+            item["complete"],
+            item["status"] == "completed",
+            item["label"],
+            item["id"],
+        ),
+        reverse=True,
+    )
+    return sequences
+
+
+def _flow_records(value: Any) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if isinstance(value, Mapping):
+        return [dict(value)]
+    if isinstance(value, list):
+        return [dict(item) for item in value if isinstance(item, Mapping)]
+    return []
+
+
+def _flow_chunk_identifier(value: Any) -> str:
+    if isinstance(value, Mapping):
+        return str(value.get("chunk_id") or value.get("node_id") or "")
+    return str(value or "")
+
+
+def _flow_cosine_similarity(left: Any, right: Any) -> float | None:
+    try:
+        a = [float(value) for value in left]
+        b = [float(value) for value in right]
+        if not a or len(a) != len(b):
+            return None
+        dot = sum(x * y for x, y in zip(a, b))
+        norm_a = sum(x * x for x in a) ** 0.5
+        norm_b = sum(y * y for y in b) ** 0.5
+        if not norm_a or not norm_b:
+            return None
+        value = dot / (norm_a * norm_b)
+        return max(-1.0, min(1.0, value))
+    except (TypeError, ValueError):
+        return None
+
+
+
 # --------------------------------------------------------------------------
 # app
 # --------------------------------------------------------------------------
@@ -894,6 +1058,454 @@ def create_app(
             "node_detail": node_detail,
             "tasks": tasks,
             "has_data": bool(nodes),
+        })
+
+
+    # -------------------------- end-to-end flow --------------------------
+    @app.get("/api/flow")
+    def api_flow(
+        experiment: str | None = Query(default=None),
+        sequence_id: str | None = Query(default=None),
+        task_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """Read one persisted question through one real lineage path."""
+        from ragbench.experiments import runtime as ds
+        from ragbench.experiments.phase_engines import _gold_source_spans
+
+        experiment_id = require_experiment(experiment)
+        snapshot = ds.progress_snapshot(root, experiment_id)
+        raw_nodes = list(snapshot.get("nodes") or [])
+        node_by_id = {
+            str(node.get("node_id")): dict(node)
+            for node in raw_nodes if node.get("node_id")
+        }
+        sequences = _flow_sequence_catalog(raw_nodes)
+        if not sequences:
+            return _jsonable({
+                "experiment_id": experiment_id,
+                "sequences": [],
+                "tasks": [],
+                "selected_sequence_id": None,
+                "selected_task_id": None,
+                "available": False,
+                "message": "Nessuna sequenza con artefatti di fase persistiti.",
+            })
+
+        selected_sequence = next(
+            (item for item in sequences if item["id"] == sequence_id),
+            sequences[0],
+        )
+        if sequence_id and selected_sequence["id"] != sequence_id:
+            raise HTTPException(status_code=404, detail="Sequenza non trovata nell'esperimento.")
+
+        root_metadata = snapshot.get("metadata") or {}
+        subset = str(root_metadata.get("subset") or root_metadata.get("dataset_id") or "")
+        split = str(root_metadata.get("split") or "")
+        seed = int(root_metadata.get("seed") or getattr(settings, "seed", 42))
+        dataset_id = str(root_metadata.get("dataset_id") or getattr(settings, "dataset_id", ""))
+        revision = str(root_metadata.get("dataset_revision") or getattr(settings, "revision", ""))
+        chunk_node_id = str(selected_sequence["node_ids"].get("chunking") or "")
+        try:
+            task_ids = ds.load_node_task_ids(root, experiment_id, chunk_node_id)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Impossibile leggere l'indice dei task del chunking: {type(exc).__name__}: {exc}",
+            ) from exc
+
+        try:
+            dataset_samples = _cached_dataset_samples(
+                subset, split, 0, seed, dataset_id, revision
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Caricamento delle domande del dataset non riuscito: {type(exc).__name__}: {exc}",
+            ) from exc
+
+        samples_by_id = {
+            str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")): sample
+            for sample in dataset_samples
+        }
+        ordered_task_ids = [
+            task for task in task_ids if task in samples_by_id
+        ]
+        tasks = []
+        for current_task_id in ordered_task_ids:
+            sample = samples_by_id[current_task_id]
+            variants = list(
+                getattr(sample, "gold_variants", None)
+                or (getattr(sample, "metadata", None) or {}).get("gold_variants")
+                or []
+            )
+            generator_names = sorted({
+                str(variant.get("generation_model_name") or "").strip()
+                for variant in variants
+                if str(variant.get("generation_model_name") or "").strip()
+            })
+            tasks.append({
+                "task_id": current_task_id,
+                "question": str(getattr(sample, "question", "") or ""),
+                "gold_models": generator_names,
+                "gold_variant_count": len(variants),
+            })
+        if not tasks:
+            return _jsonable({
+                "experiment_id": experiment_id,
+                "sequences": sequences,
+                "selected_sequence_id": selected_sequence["id"],
+                "tasks": [],
+                "selected_task_id": None,
+                "available": False,
+                "message": "Il nodo di chunking non contiene task associabili al dataset salvato.",
+            })
+
+        selected_task_id = task_id or tasks[0]["task_id"]
+        if selected_task_id not in samples_by_id or selected_task_id not in set(ordered_task_ids):
+            raise HTTPException(status_code=404, detail="Domanda non presente nella sequenza selezionata.")
+        sample = samples_by_id[selected_task_id]
+        selected_question = str(getattr(sample, "question", "") or "")
+        original_data = dict(getattr(sample, "original_data", {}) or {})
+        task_metadata = dict(original_data.get("_ragbench_task") or {})
+        response_variants = list(task_metadata.get("response_variants") or [])
+        documents = [
+            str(value or "") for value in (getattr(sample, "documents", None) or [])
+        ]
+
+        # Resolve one metric record plus linked phase artifacts for this task.
+        phase_records: dict[str, dict[str, Any] | None] = {}
+        for phase in _FLOW_PHASE_ORDER:
+            current_node_id = selected_sequence["node_ids"].get(phase)
+            if not current_node_id:
+                phase_records[phase] = None
+                continue
+            try:
+                phase_records[phase] = ds.load_node_task_record(
+                    root, experiment_id, str(current_node_id), selected_task_id
+                )
+            except Exception:
+                # A partially written or legacy node remains visible as an
+                # unavailable step; never fill it with inferred output.
+                phase_records[phase] = None
+
+        def task_artifacts(phase: str) -> dict[str, Any]:
+            detail = phase_records.get(phase) or {}
+            record = detail.get("_record") or {}
+            artifacts = record.get("task_artifacts") or {}
+            return dict(artifacts) if isinstance(artifacts, Mapping) else {}
+
+        def artifact_rows(phase: str, *names: str) -> list[dict[str, Any]]:
+            artifacts = task_artifacts(phase)
+            phase_node_id = selected_sequence["node_ids"].get(phase)
+            phase_node = node_by_id.get(str(phase_node_id or ""), {})
+            configuration_id = str(phase_node.get("configuration_id") or "")
+            for name in names:
+                candidates = [name]
+                if configuration_id:
+                    candidates.append(f"{name}_{configuration_id}")
+                for candidate in candidates:
+                    if candidate in artifacts:
+                        rows = _flow_records(artifacts.get(candidate))
+                        if rows:
+                            return rows
+            return []
+
+        # Chunk artifacts in per-configuration nodes are named chunks_<config id>.
+        chunk_artifacts = task_artifacts("chunking")
+        chunk_node = node_by_id.get(chunk_node_id, {})
+        chunk_config_id = str(chunk_node.get("configuration_id") or "")
+        chunk_records = _flow_records(
+            chunk_artifacts.get(f"chunks_{chunk_config_id}")
+            or chunk_artifacts.get("chunks")
+        )
+        if not chunk_records:
+            chunk_candidates = [
+                (name, value) for name, value in chunk_artifacts.items()
+                if str(name).startswith("chunks_")
+            ]
+            if chunk_candidates:
+                chunk_records = _flow_records(chunk_candidates[0][1])
+        chunk_records.sort(key=lambda item: (
+            int(item.get("doc_idx") or 0),
+            int(item.get("start_offset") or 0),
+            str(item.get("chunk_id") or ""),
+        ))
+        chunk_indexes = {
+            str(item.get("chunk_id") or ""): index + 1
+            for index, item in enumerate(chunk_records)
+        }
+
+        # Exact character offsets are recovered from the same source sentence
+        # annotations used by evaluation. GPT and Claude ranges stay separate.
+        spans_by_model: dict[str, dict[int, list[tuple[int, int]]]] = {}
+        try:
+            for variant_key, per_document in _gold_source_spans(sample).items():
+                model = str(variant_key).split("|", 1)[0] or "Gold"
+                spans_by_model.setdefault(model, {})
+                for doc_index, spans in per_document.items():
+                    spans_by_model[model].setdefault(int(doc_index), []).extend(
+                        (int(start), int(end)) for start, end in spans
+                    )
+        except Exception:
+            spans_by_model = {}
+
+        chunks = []
+        chunk_gold_by_id: dict[str, list[str]] = {}
+        for index, item in enumerate(chunk_records, start=1):
+            chunk_id = str(item.get("chunk_id") or "")
+            metadata = dict(item.get("metadata") or {})
+            doc_index = int(item.get("doc_idx", metadata.get("doc_idx", 0)) or 0)
+            start = item.get("start_offset", metadata.get("start_offset"))
+            end = item.get("end_offset", metadata.get("end_offset"))
+            try:
+                start, end = int(start), int(end)
+            except (TypeError, ValueError):
+                start, end = None, None
+            text_value = str(item.get("text") or "")
+            variant_flags = dict(
+                item.get("isGoldByVariant")
+                or metadata.get("isGoldByVariant")
+                or {}
+            )
+            gold_models = {
+                str(key).split("|", 1)[0]
+                for key, is_gold in variant_flags.items() if is_gold
+            }
+            segments = []
+            if start is not None and end is not None and end > start and text_value:
+                boundaries = {0, min(len(text_value), end - start)}
+                candidate_spans = []
+                for model, per_document in spans_by_model.items():
+                    for span_start, span_end in per_document.get(doc_index, []):
+                        overlap_start = max(start, span_start)
+                        overlap_end = min(end, span_end)
+                        if overlap_end <= overlap_start:
+                            continue
+                        relative_start = max(0, min(len(text_value), overlap_start - start))
+                        relative_end = max(0, min(len(text_value), overlap_end - start))
+                        if relative_end > relative_start:
+                            candidate_spans.append((relative_start, relative_end, model))
+                            boundaries.update((relative_start, relative_end))
+                            gold_models.add(model)
+                ordered_boundaries = sorted(boundaries)
+                for left, right in zip(ordered_boundaries, ordered_boundaries[1:]):
+                    if right <= left:
+                        continue
+                    models = sorted({
+                        model for span_start, span_end, model in candidate_spans
+                        if span_start < right and span_end > left
+                    })
+                    if not models:
+                        continue
+                    if segments and segments[-1]["end"] == left and segments[-1]["gold_models"] == models:
+                        segments[-1]["end"] = right
+                    else:
+                        segments.append({
+                            "start": left,
+                            "end": right,
+                            "gold_models": models,
+                        })
+            for key, is_gold in variant_flags.items():
+                if is_gold:
+                    gold_models.add(str(key).split("|", 1)[0])
+            chunk_gold_by_id[chunk_id] = sorted(gold_models)
+            chunks.append({
+                "index": index,
+                "chunk_id": chunk_id,
+                "document_index": doc_index,
+                "document_label": f"Documento {doc_index + 1}",
+                "start_offset": start,
+                "end_offset": end,
+                "text": text_value,
+                "token_count": item.get("token_count"),
+                "gold_models": sorted(gold_models),
+                "gold_segments": segments,
+                "has_exact_gold_offsets": bool(segments),
+            })
+
+        # The embedding plot uses cosine distance from the stored question vector.
+        embedding_vectors = artifact_rows("embedding", "vectors")
+        query_vector_rows = artifact_rows("embedding", "query_vectors")
+        query_vector_row = next(
+            (item for item in query_vector_rows if item.get("vector")),
+            {},
+        )
+        query_vector = query_vector_row.get("vector")
+        vectors_by_chunk = {
+            str(item.get("chunk_id") or ""): item
+            for item in embedding_vectors if item.get("vector")
+        }
+        embedding_node = node_by_id.get(
+            str(selected_sequence["node_ids"].get("embedding") or ""), {}
+        )
+        embedding_points = []
+        if query_vector:
+            for chunk in chunks:
+                vector_row = vectors_by_chunk.get(chunk["chunk_id"])
+                if not vector_row:
+                    continue
+                similarity = _flow_cosine_similarity(query_vector, vector_row.get("vector"))
+                if similarity is None:
+                    continue
+                embedding_points.append({
+                    "index": chunk["index"],
+                    "chunk_id": chunk["chunk_id"],
+                    "cosine_similarity": similarity,
+                    "cosine_distance": 1.0 - similarity,
+                    "gold_models": chunk["gold_models"],
+                    "text": chunk["text"],
+                })
+        embedding = {
+            "available": bool(embedding_points),
+            "model": (
+                next(
+                    (
+                        str(item.get("embedding_model"))
+                        for item in vectors_by_chunk.values()
+                        if item.get("embedding_model")
+                    ),
+                    str(root_metadata.get("embedding_model") or ""),
+                )
+            ),
+            "query_embedding_available": bool(query_vector),
+            "query_vector_dimension": len(query_vector) if isinstance(query_vector, list) else None,
+            "points": embedding_points,
+            "status": (
+                "available" if embedding_points
+                else "query_vector_missing" if not query_vector and selected_sequence["node_ids"].get("embedding")
+                else "chunk_vectors_missing" if selected_sequence["node_ids"].get("embedding")
+                else "not_in_sequence"
+            ),
+            "configuration_id": embedding_node.get("configuration_id"),
+        }
+
+        query_rows = artifact_rows("query_processing", "transformed_queries")
+        query_row = query_rows[0] if query_rows else {}
+        transformed_query = str(query_row.get("transformed_query") or selected_question)
+        query_processing = {
+            "available": bool(selected_sequence["node_ids"].get("query_processing")),
+            "original_query": str(query_row.get("original_query") or selected_question),
+            "transformed_query": transformed_query,
+            "subquestions": list(query_row.get("subquestions") or []),
+            "transform_status": query_row.get("transform_status"),
+            "transform_success": query_row.get("transform_success"),
+            "error": query_row.get("transform_error"),
+            "is_passthrough": not bool(selected_sequence["node_ids"].get("query_processing")),
+        }
+
+        chunks_by_id = {chunk["chunk_id"]: chunk for chunk in chunks}
+
+        def ranking_view(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            normalized = []
+            for position, row in enumerate(rows, start=1):
+                chunk_id = _flow_chunk_identifier(row.get("chunk_id"))
+                chunk = chunks_by_id.get(chunk_id, {})
+                try:
+                    rank = int(row.get("rank") or position)
+                except (TypeError, ValueError):
+                    rank = position
+                normalized.append({
+                    "rank": rank,
+                    "chunk_index": chunk.get("index") or chunk_indexes.get(chunk_id),
+                    "chunk_id": chunk_id,
+                    "score": row.get("score"),
+                    "text": str(row.get("text") or chunk.get("text") or ""),
+                    "gold_models": chunk_gold_by_id.get(chunk_id, []),
+                })
+            normalized.sort(key=lambda item: (item["rank"], item["chunk_index"] or 10**9))
+            return normalized
+
+        retrieval_rows = artifact_rows(
+            "retrieval", "retrieved_chunks", "rankings", "candidate_pool"
+        )
+        if retrieval_rows and any(row.get("stage") for row in retrieval_rows):
+            retrieval_rows = [row for row in retrieval_rows if row.get("stage") != "after"]
+        retrieval = {
+            "available": bool(selected_sequence["node_ids"].get("retrieval")),
+            "query": (
+                str(retrieval_rows[0].get("transformed_query") or transformed_query)
+                if retrieval_rows else transformed_query
+            ),
+            "ranking": ranking_view(retrieval_rows),
+        }
+
+        before_rows = artifact_rows("reranking", "rankings_before")
+        after_rows = artifact_rows("reranking", "rankings_after")
+        if not after_rows:
+            # Some legacy records store both lists in the per-task metrics trace.
+            rerank_metric = ((phase_records.get("reranking") or {}).get("_record") or {}).get("metrics") or {}
+            before_rows = before_rows or _flow_records(rerank_metric.get("candidate_pool"))
+            after_rows = after_rows or _flow_records(rerank_metric.get("retrieval"))
+        reranking = {
+            "available": bool(selected_sequence["node_ids"].get("reranking")),
+            "before": ranking_view(before_rows),
+            "after": ranking_view(after_rows),
+        }
+
+        prompt_rows = artifact_rows("prompting", "prompts")
+        answer_rows = artifact_rows("prompting", "generated_answers")
+        prompt_row = prompt_rows[0] if prompt_rows else {}
+        answer_row = answer_rows[0] if answer_rows else {}
+        rendered_prompts = prompt_row.get("rendered_prompts") or []
+        if isinstance(rendered_prompts, str):
+            rendered_prompts = [rendered_prompts]
+        elif not isinstance(rendered_prompts, list):
+            rendered_prompts = []
+        response_references = []
+        for response in response_variants:
+            model = str(response.get("generation_model_name") or "Modello non specificato")
+            answer = str(response.get("response") or "").strip()
+            if answer:
+                response_references.append({
+                    "model": model,
+                    "answer": answer,
+                    "source_record_id": response.get("source_record_id"),
+                })
+        generation = {
+            "available": bool(selected_sequence["node_ids"].get("prompting")),
+            "prompt": "\n\n".join(str(value) for value in rendered_prompts if str(value).strip()),
+            "prompt_capture_status": (
+                prompt_row.get("prompt_capture_status")
+                or ("captured" if rendered_prompts else "not_recorded")
+            ),
+            "llm_model": prompt_row.get("llm_model") or root_metadata.get("llm"),
+            "answer": str(answer_row.get("answer") or ""),
+            "reference_answer": str(answer_row.get("reference_answer") or ""),
+            "references": response_references,
+            "generation_metrics": answer_row.get("metrics") or {},
+        }
+
+        gold_models = sorted({
+            model for chunk in chunks for model in (chunk.get("gold_models") or [])
+        })
+        return _jsonable({
+            "experiment_id": experiment_id,
+            "sequences": sequences,
+            "selected_sequence_id": selected_sequence["id"],
+            "selected_task_id": selected_task_id,
+            "tasks": tasks,
+            "question": selected_question,
+            "documents": [
+                {"document_index": index, "text": value}
+                for index, value in enumerate(documents)
+            ],
+            "gold_models": gold_models,
+            "sequence": selected_sequence,
+            "phases": {
+                "chunking": {
+                    "available": bool(selected_sequence["node_ids"].get("chunking")),
+                    "node_id": chunk_node_id,
+                    "configuration_id": chunk_node.get("configuration_id"),
+                    "strategy": chunk_node.get("strategy"),
+                    "chunks": chunks,
+                },
+                "embedding": embedding,
+                "query_processing": query_processing,
+                "retrieval": retrieval,
+                "reranking": reranking,
+                "generation": generation,
+            },
+            "available": True,
         })
 
     # -------------------------------- runs -------------------------------
