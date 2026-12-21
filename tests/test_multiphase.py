@@ -1,3 +1,5 @@
+import pytest
+
 from ragbench.core.configuration import generate_phase_configs, load_benchmark_config
 from ragbench.experiments.multiphase import (
     _branch_id,
@@ -763,14 +765,20 @@ def test_grid_all_selection_keeps_completed_chunkers_without_rankable_metrics():
 
 
 
-def test_grid_search_runs_embedding_once_per_selected_chunker(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fail_chunker_strategy", [None, "recursive"])
+def test_grid_search_runs_embedding_once_per_selected_chunker(
+    tmp_path, monkeypatch, fail_chunker_strategy
+):
     from types import SimpleNamespace
 
     import ragbench.api as api
     import ragbench.datasets.snapshot as dataset_snapshot
     import ragbench.experiments.multiphase as multiphase
     from ragbench.core.configuration import BenchmarkConfig, ExperimentSettings
-    from ragbench.experiments.lineage import record_configuration_node
+    from ragbench.experiments.lineage import (
+        record_configuration_node,
+        start_configuration_node,
+    )
     from ragbench.experiments.upstream_selection import SelectionPolicy
 
     settings = ExperimentSettings(
@@ -963,6 +971,18 @@ def test_grid_search_runs_embedding_once_per_selected_chunker(tmp_path, monkeypa
             "input_artifact_id": input_artifact_id,
             "chunk_ids": [row["chunk_id"] for row in chunk_records],
         })
+        start_configuration_node(
+            store,
+            phase="embedding",
+            row=embedding_row,
+            input_artifact_ids=[input_artifact_id],
+        )
+        chunker_strategy = next(
+            row["strategy"] for row in chunker_rows
+            if str(row["configuration_id"]) == str(chunk_configuration_id)
+        )
+        if chunker_strategy == fail_chunker_strategy:
+            raise RuntimeError(f"synthetic failure for {chunker_strategy}")
         metrics = [
             {
                 "configuration_id": embedding_row["configuration_id"],
@@ -1040,16 +1060,38 @@ def test_grid_search_runs_embedding_once_per_selected_chunker(tmp_path, monkeypa
     assert all(len(call["chunk_ids"]) == 1 for call in embedding_calls)
 
     assert len(result["branch_experiments"]) == 4
+    root_store = ExperimentStore(tmp_path, "four-chunker-grid", resume=True)
+    assert set(root_store.metadata["branch_experiments"]) == set(result["branch_experiments"])
+
+    failed_chunker_ids = {
+        str(row["configuration_id"])
+        for row in chunker_rows
+        if row["strategy"] == fail_chunker_strategy
+    }
+    assert len(root_store.metadata.get("branch_failures") or []) == (
+        1 if fail_chunker_strategy else 0
+    )
+    assert root_store.metadata["status"] == (
+        "failed" if fail_chunker_strategy else "completed"
+    )
+
+    successful_branch_ids = set(result["branch_experiments"]) - {
+        failure["experiment_id"]
+        for failure in root_store.metadata.get("branch_failures") or []
+    }
     for branch_id in result["branch_experiments"]:
         branch = ExperimentStore(tmp_path, branch_id, resume=True)
-        embedding_metrics = branch.read_parquet("embedding", "metrics")
-        assert len(embedding_metrics) == len(samples)
-        assert {
-            record["configuration_id"] for record in embedding_metrics
-        } == {str(embedding_row["configuration_id"])}
+        if branch_id in successful_branch_ids:
+            embedding_metrics = branch.read_parquet("embedding", "metrics")
+            assert len(embedding_metrics) == len(samples)
+            assert {
+                record["configuration_id"] for record in embedding_metrics
+            } == {str(embedding_row["configuration_id"])}
+        else:
+            assert branch.metadata["status"] == "failed"
 
-    # The live dashboard must retain all four same-model embedding rows:
-    # each row is distinguished by its upstream chunking branch/input.
+    # The live dashboard must retain successful and failed branches, and
+    # coverage counts only branches with persisted task-level embedding metrics.
     from ragbench.experiments.live_analytics import build_live_analytics
     from ragbench.experiments.runtime import _stores
 
@@ -1066,10 +1108,27 @@ def test_grid_search_runs_embedding_once_per_selected_chunker(tmp_path, monkeypa
     assert {
         row["configuration_id"] for row in embedding_rows
     } == {str(embedding_row["configuration_id"])}
-    assert all(
-        "Cache-only" in row["metrics_diagnostic"]
-        for row in embedding_rows
-    )
+    successful_rows = [
+        row for row in embedding_rows
+        if row["branch"] not in failed_chunker_ids
+    ]
+    failed_rows = [
+        row for row in embedding_rows
+        if row["branch"] in failed_chunker_ids
+    ]
+    assert len(successful_rows) == 4 - len(failed_chunker_ids)
+    assert all("Cache-only" in row["metrics_diagnostic"] for row in successful_rows)
+    if fail_chunker_strategy:
+        assert len(failed_rows) == 1
+        assert failed_rows[0]["status"] == "failed"
+        assert "synthetic failure" in failed_rows[0]["skip_reason"]
+        assert analytics["embedding_chunker_coverage"]["embedded"] == 3
+        assert [
+            item["strategy"] for item in analytics["embedding_chunker_coverage"]["missing"]
+        ] == [fail_chunker_strategy]
+    else:
+        assert not failed_rows
+        assert analytics["embedding_chunker_coverage"]["embedded"] == 4
 
 
 def test_explicit_query_processing_selection_rejects_partial_transform_failure(tmp_path):
