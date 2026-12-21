@@ -1865,6 +1865,25 @@ def run_benchmark(
     outputs = {}
     chunk_input = None
     try:
+        from ragbench.datasets.snapshot import persist_dataset_snapshot
+
+        dataset_snapshot = persist_dataset_snapshot(
+            store.root,
+            samples,
+            identity={
+                "dataset_id": benchmark.settings.dataset_id,
+                "dataset_revision": benchmark.settings.revision,
+                "subset": subset,
+                "split": benchmark.settings.split_roles[split_role],
+                "split_role": split_role,
+                "seed": benchmark.settings.seed,
+                "sample_limit": int(num_samples),
+            },
+        )
+        store.metadata["dataset_snapshot_version"] = dataset_snapshot["schema_version"]
+        store.metadata["dataset_snapshot_path"] = "dataset/manifest.json"
+        store.metadata["dataset_sample_count"] = dataset_snapshot["sample_count"]
+        store._save_metadata()
         for phase in requested:
             if phase in {"embedding", "retrieval", "reranking", "prompting"} and chunk_input is None:
                 chunk_input = prepare_chunk_input(
