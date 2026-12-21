@@ -11,6 +11,7 @@
     splitRole: 'comparison',
     samples: 0,
     runMode: 'isolated',
+    includeIneligibleChunking: true,
     activePhase: 'chunking',
     configsByPhase: {},
     strategyDefaultsByPhase: {},
@@ -150,6 +151,10 @@
                   <option value="baseline"${state.runMode === 'baseline' ? ' selected' : ''}>Baseline unica</option>
                 </select>
               </label>
+              <label class="control-group studio-grid-toggle" title="Le configurazioni sotto 20 chunk per domanda restano nella grid se producono almeno un chunk per ogni task.">
+                <input id="studio-include-ineligible" type="checkbox"${state.includeIneligibleChunking ? ' checked' : ''}${state.runMode === 'baseline' ? ' disabled' : ''}>
+                <span class="control-label">Includi chunker sotto 20 chunk/task</span>
+              </label>
             </div>
           </section>
 
@@ -242,6 +247,17 @@
       state.runMode = e.target.value;
       render(root, data);
     });
+    const includeIneligibleToggle = root.querySelector('#studio-include-ineligible');
+    if (includeIneligibleToggle) {
+      includeIneligibleToggle.addEventListener('change', () => {
+        state.includeIneligibleChunking = includeIneligibleToggle.checked;
+      });
+    }
+    root.querySelector('#studio-mode').addEventListener('change', (event) => {
+      state.runMode = event.target.value;
+      render(root, data);
+    });
+
     root.querySelectorAll('[data-phase-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.activePhase = btn.dataset.phaseTab;
@@ -313,6 +329,9 @@
           samples: state.samples,
           phases: phasesToRun,
           custom_configs: customConfigs,
+          include_ineligible_chunking: (
+            state.runMode === 'isolated' && state.includeIneligibleChunking
+          ),
           disable_ragas: true,
         });
         RB.app.setExperiment(res.experiment_id);
