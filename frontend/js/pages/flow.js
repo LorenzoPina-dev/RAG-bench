@@ -124,6 +124,7 @@
   function techniqueSelectMarkup(data, phase, role, selectedId) {
     const options = phaseOptions(data.sequences, phase.key);
     const disabled = options.length === 0;
+    const selectionExists = options.some((option) => option.id === selectedId);
     const optionMarkup = options.map((option) =>
       '<option value="' + dom.attr(option.id) + '"' +
       (option.id === selectedId ? ' selected' : '') + '>' +
@@ -132,8 +133,8 @@
     const placeholder = disabled
       ? '<option value="">Nessuna configurazione persistita</option>'
       : role === 'secondary'
-        ? '<option value=""' + (!selectedId ? ' selected' : '') + '>Nessun confronto</option>'
-        : '';
+        ? '<option value=""' + (!selectionExists ? ' selected' : '') + '>Nessun confronto</option>'
+        : '<option value=""' + (!selectionExists ? ' selected' : '') + '>Non vincolato / non presente</option>';
     return '<label class="flow-technique-select"><span>' +
       (role === 'primary' ? 'Ramo 1' : 'Ramo 2') + '</span>' +
       '<select class="flow-select" data-flow-selector data-flow-phase="' +
