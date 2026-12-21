@@ -3,15 +3,16 @@
   const RB = (window.RB = window.RB || {});
   const dom = RB.dom;
   const PHASES = [
-    ['chunking', 'Chunking'],
-    ['embedding', 'Embedding'],
-    ['query_processing', 'Query rewrite'],
-    ['retrieval', 'Retrieval'],
-    ['reranking', 'Reranking'],
-    ['generation', 'Generazione'],
+    { key: 'chunking', dataKey: 'chunking', label: 'Chunking' },
+    { key: 'embedding', dataKey: 'embedding', label: 'Embedding' },
+    { key: 'query_processing', dataKey: 'query_processing', label: 'Query preprocessing' },
+    { key: 'retrieval', dataKey: 'retrieval', label: 'Retrieval' },
+    { key: 'reranking', dataKey: 'reranking', label: 'Reranking' },
+    { key: 'prompting', dataKey: 'generation', label: 'Generazione' },
   ];
   let requestToken = 0;
   let activeData = null;
+  let selectionState = null;
 
   function modelClass(value) {
     const name = String(value || '').toLowerCase();
@@ -33,13 +34,122 @@
       : '<span class="flow-muted">Non gold</span>';
   }
 
-  function sequenceOptions(sequences, selectedId) {
-    return (sequences || []).map((sequence) =>
-      '<option value="' + dom.attr(sequence.id) + '"' +
-      (sequence.id === selectedId ? ' selected' : '') + '>' +
-      dom.esc(sequence.label) + (sequence.complete ? ' · completa' : ' · parziale') +
-      '</option>'
+  function selectedConfigurationId(sequence, phaseKey) {
+    return String(
+      (sequence && sequence.configuration_ids && sequence.configuration_ids[phaseKey]) ||
+      (sequence && sequence.node_ids && sequence.node_ids[phaseKey]) || ''
+    );
+  }
+
+  function configurationLabel(strategy, configuration) {
+    const name = String(strategy || 'configurazione').replace(/_/g, ' ');
+    const details = Object.entries(configuration || {})
+      .filter(([key, value]) => key !== 'strategy' && value !== null && value !== undefined)
+      .map(([key, value]) => {
+        const rendered = typeof value === 'object' ? JSON.stringify(value) : String(value);
+        return key.replace(/_/g, ' ') + '=' + rendered;
+      });
+    return name + (details.length ? ' · ' + details.join(', ') : '');
+  }
+
+  function phaseOptions(sequences, phaseKey) {
+    const options = new Map();
+    (sequences || []).forEach((sequence) => {
+      const id = selectedConfigurationId(sequence, phaseKey);
+      if (!id || options.has(id)) return;
+      const strategy = (sequence.strategies || {})[phaseKey] ||
+        (sequence.techniques || {})[phaseKey] || '';
+      const configuration = (sequence.configurations || {})[phaseKey] || {};
+      options.set(id, {
+        id,
+        strategy,
+        configuration,
+        label: configurationLabel(strategy, configuration),
+      });
+    });
+    return [...options.values()].sort((a, b) => a.label.localeCompare(b.label));
+  }
+
+  function initialSelectionState(data) {
+    const selected = (data.sequences || []).find(
+      (sequence) => sequence.id === data.selected_sequence_id
+    ) || data.sequences?.[0] || {};
+    const primary = {};
+    PHASES.forEach(({ key }) => {
+      primary[key] = selectedConfigurationId(selected, key);
+    });
+    return { experimentId: data.experiment_id, primary, secondary: {} };
+  }
+
+  function resolveSequence(sequences, selectedConfigurations) {
+    const constraints = Object.entries(selectedConfigurations || {})
+      .filter(([, configurationId]) => Boolean(configurationId));
+    return (sequences || []).find((sequence) => constraints.every(
+      ([phaseKey, configurationId]) =>
+        selectedConfigurationId(sequence, phaseKey) === String(configurationId)
+    )) || null;
+  }
+
+  function resolveBranches(data) {
+    const sequences = data.sequences || [];
+    const primary = resolveSequence(sequences, selectionState.primary);
+    const hasComparison = PHASES.some(
+      ({ key }) => Boolean(selectionState.secondary[key])
+    );
+    const secondaryConfigurations = {};
+    PHASES.forEach(({ key }) => {
+      secondaryConfigurations[key] =
+        selectionState.secondary[key] || selectionState.primary[key] || '';
+    });
+    const secondary = hasComparison
+      ? resolveSequence(sequences, secondaryConfigurations)
+      : null;
+    return { primary, secondary, hasComparison };
+  }
+
+  function techniqueSelectMarkup(data, phase, role, selectedId) {
+    const options = phaseOptions(data.sequences, phase.key);
+    const disabled = options.length === 0;
+    const optionMarkup = options.map((option) =>
+      '<option value="' + dom.attr(option.id) + '"' +
+      (option.id === selectedId ? ' selected' : '') + '>' +
+      dom.esc(option.label) + '</option>'
     ).join('');
+    const placeholder = disabled
+      ? '<option value="">Nessuna configurazione persistita</option>'
+      : role === 'secondary'
+        ? '<option value=""' + (!selectedId ? ' selected' : '') + '>Nessun confronto</option>'
+        : '';
+    return '<label class="flow-technique-select"><span>' +
+      (role === 'primary' ? 'Ramo 1' : 'Ramo 2') + '</span>' +
+      '<select class="flow-select" data-flow-selector data-flow-phase="' +
+      dom.attr(phase.key) + '" data-flow-role="' + role + '"' +
+      (disabled ? ' disabled' : '') + '>' +
+      placeholder + optionMarkup + '</select></label>';
+  }
+
+  function flowControls(data) {
+    const tasks = data.tasks || [];
+    const selectedTask = tasks.find((item) => item.task_id === data.selected_task_id) || tasks[0];
+    const controls = PHASES.map((phase) =>
+      '<div class="flow-technique-row"><strong>' + dom.esc(phase.label) + '</strong>' +
+      techniqueSelectMarkup(data, phase, 'primary', selectionState.primary[phase.key]) +
+      techniqueSelectMarkup(data, phase, 'secondary', selectionState.secondary[phase.key] || '') +
+      '</div>'
+    ).join('');
+    return '<div class="flow-controls bench-panel">' +
+      '<label class="flow-control flow-question-control"><span>Domanda</span>' +
+        '<select id="flow-task-select" class="flow-select">' +
+          taskOptions(tasks, selectedTask && selectedTask.task_id) + '</select></label>' +
+      '<div class="flow-control-meta"><span>Confronto dei percorsi</span>' +
+        '<strong>Il ramo 2 segue il ramo 1 dove è selezionato “Nessun confronto”; quando scegli una seconda tecnica, prosegue con i propri input.</strong></div>' +
+    '</div>' +
+    '<section class="bench-panel flow-technique-controls">' +
+      '<div class="panel-head"><div><h3>Configurazione dei rami</h3>' +
+      '<p class="panel-sub">Scegli una configurazione per il ramo 1 e, solo dove vuoi confrontarla, una seconda configurazione per il ramo 2. Le opzioni identificano varianti realmente persistite (inclusi i parametri).</p></div>' +
+      '<span class="mini-tag">LINEAGE REALE</span></div>' +
+      '<div class="flow-technique-grid">' + controls + '</div>' +
+    '</section>';
   }
 
   function taskOptions(tasks, selectedId) {
@@ -121,9 +231,9 @@
     '</section>';
   }
 
-  function chunkingSection(phase) {
+  function chunkingSection(phase, suffix) {
     const chunks = phase && phase.chunks ? phase.chunks : [];
-    return '<section class="bench-panel flow-panel" id="flow-chunking">' +
+    return '<section class="bench-panel flow-panel" id="flow-chunking-panel' + (suffix || '') + '">' +
       '<div class="panel-head"><div><h3>02 · Chunking</h3>' +
       '<p class="panel-sub">Ogni scheda è un chunk distinto. Le evidenze gold sono evidenziate nel testo originale del chunk.</p></div>' +
       '<span class="mini-tag">' + chunks.length + ' CHUNK</span></div>' +
@@ -133,8 +243,8 @@
     '</section>';
   }
 
-  function embeddingChart(root, phase) {
-    const target = root.querySelector('#flow-embedding-chart');
+  function embeddingChart(root, phase, suffix) {
+    const target = root.querySelector('#flow-embedding-chart' + (suffix || ''));
     if (!target) return;
     if (!phase || !phase.points || !phase.points.length || !RB.charts.available()) {
       target.innerHTML = '<div class="chart-empty">' +
@@ -192,13 +302,13 @@
     });
   }
 
-  function embeddingSection(phase) {
+  function embeddingSection(phase, suffix) {
     const points = phase && phase.points ? phase.points : [];
     const distanceValues = points.map((point) => point.cosine_distance).filter(Number.isFinite);
     const meanDistance = distanceValues.length
       ? distanceValues.reduce((sum, value) => sum + value, 0) / distanceValues.length
       : null;
-    return '<section class="bench-panel flow-panel" id="flow-embedding">' +
+    return '<section class="bench-panel flow-panel" id="flow-embedding-panel' + (suffix || '') + '">' +
       '<div class="panel-head"><div><h3>03 · Embedding</h3>' +
       '<p class="panel-sub">Distanza coseno tra embedding della domanda e embedding dei chunk. I chunk gold sono separati per generatore.</p></div>' +
       '<span class="mini-tag">' + points.length + ' VETTORI</span></div>' +
@@ -207,17 +317,17 @@
         '<span>Dimensione query <strong>' + dom.esc(phase && phase.query_vector_dimension != null ? phase.query_vector_dimension : '—') + '</strong></span>' +
         '<span>Distanza media <strong>' + dom.esc(dom.fmtNum(meanDistance, 4)) + '</strong></span>' +
       '</div>' +
-      '<div id="flow-embedding-chart" class="flow-embedding-chart"></div>' +
+      '<div id="flow-embedding-chart' + (suffix || '') + '" class="flow-embedding-chart"></div>' +
     '</section>';
   }
 
-  function querySection(phase) {
+  function querySection(phase, suffix) {
     const data = phase || {};
     const subquestions = data.subquestions || [];
     let note = 'Nessuna query aggiuntiva registrata.';
     if (data.is_passthrough) note = 'Nessuna trasformazione selezionata: la query originale viene mantenuta.';
     else if (data.error) note = 'La trasformazione è fallita: ' + data.error;
-    return '<section class="bench-panel flow-panel" id="flow-query">' +
+    return '<section class="bench-panel flow-panel" id="flow-query-panel' + (suffix || '') + '">' +
       '<div class="panel-head"><div><h3>04 · Query preprocessing</h3>' +
       '<p class="panel-sub">Confronto tra la domanda iniziale e il testo passato alla fase di retrieval.</p></div>' +
       '<span class="mini-tag">' + (data.available ? 'TRASFORMAZIONE REGISTRATA' : 'PASSTHROUGH') + '</span></div>' +
@@ -255,9 +365,9 @@
     }).join('') + '</div>';
   }
 
-  function retrievalSection(phase) {
+  function retrievalSection(phase, suffix) {
     const data = phase || {};
-    return '<section class="bench-panel flow-panel" id="flow-retrieval">' +
+    return '<section class="bench-panel flow-panel" id="flow-retrieval-panel' + (suffix || '') + '">' +
       '<div class="panel-head"><div><h3>05 · Retrieval</h3>' +
       '<p class="panel-sub">Ordine restituito dal retriever. Il numero grande a sinistra è la posizione in classifica; il secondo indice identifica il chunk nel documento chunkato.</p></div>' +
       '<span class="mini-tag">' + ((data.ranking || []).length) + ' RISULTATI</span></div>' +
@@ -267,9 +377,9 @@
     '</section>';
   }
 
-  function rerankingSection(phase) {
+  function rerankingSection(phase, suffix) {
     const data = phase || {};
-    return '<section class="bench-panel flow-panel" id="flow-reranking">' +
+    return '<section class="bench-panel flow-panel" id="flow-reranking-panel' + (suffix || '') + '">' +
       '<div class="panel-head"><div><h3>06 · Reranking</h3>' +
       '<p class="panel-sub">La colonna sinistra conserva l’ordine dei candidati in ingresso; quella destra mostra il nuovo ordine prodotto dal reranker. I badge gold rimangono legati allo stesso chunk.</p></div>' +
       '<span class="mini-tag">' + ((data.after || []).length) + ' RISULTATI FINALI</span></div>' +
@@ -282,7 +392,7 @@
     '</section>';
   }
 
-  function generationSection(phase) {
+  function generationSection(phase, suffix) {
     const data = phase || {};
     const reference = data.reference_answer || '';
     const references = data.references || [];
@@ -294,7 +404,7 @@
       promptNote = 'Prompt non disponibile. Stato cattura: ' +
         String(data.prompt_capture_status).replace(/_/g, ' ');
     }
-    return '<section class="bench-panel flow-panel" id="flow-generation">' +
+    return '<section class="bench-panel flow-panel" id="flow-generation-panel' + (suffix || '') + '">' +
       '<div class="panel-head"><div><h3>07 · Generazione</h3>' +
       '<p class="panel-sub">Prompt effettivamente registrato, risultato prodotto e risposte di riferimento disponibili nel dataset.</p></div>' +
       '<span class="mini-tag">' + (data.available ? 'GENERAZIONE REGISTRATA' : 'NON PRESENTE') + '</span></div>' +
@@ -326,82 +436,214 @@
     '</section>';
   }
 
-  function stepper(data) {
-    const phases = data.phases || {};
+  function renderPhase(phase, payload, suffix) {
+    if (!payload) {
+      return '<section class="bench-panel flow-panel"><div class="chart-empty">' +
+        'Nessun risultato di questo ramo per la fase ' + dom.esc(phase.label) + '.</div></section>';
+    }
+    switch (phase.key) {
+      case 'chunking': return chunkingSection(payload, suffix);
+      case 'embedding': return embeddingSection(payload, suffix);
+      case 'query_processing': return querySection(payload, suffix);
+      case 'retrieval': return retrievalSection(payload, suffix);
+      case 'reranking': return rerankingSection(payload, suffix);
+      case 'prompting': return generationSection(payload, suffix);
+      default: return '<section class="bench-panel flow-panel"><div class="chart-empty">Fase non supportata.</div></section>';
+    }
+  }
+
+  function branchPhaseLabel(baseData, sequence, phase) {
+    if (!sequence) return 'Percorso non trovato';
+    const id = selectedConfigurationId(sequence, phase.key);
+    const option = phaseOptions(baseData.sequences, phase.key).find((item) => item.id === id);
+    return option ? option.label : phase.label;
+  }
+
+  function phaseComparisonHtml(baseData, phase, primary, secondary) {
+    const primaryNode = primary && primary.sequence
+      ? String(primary.sequence.node_ids[phase.key] || '') : '';
+    const secondaryNode = secondary && secondary.sequence
+      ? String(secondary.sequence.node_ids[phase.key] || '') : '';
+    const primaryPayload = primary && primary.data && primary.data.phases
+      ? primary.data.phases[phase.dataKey] : null;
+    const secondaryPayload = secondary && secondary.data && secondary.data.phases
+      ? secondary.data.phases[phase.dataKey] : null;
+    const comparisonEnabled = Boolean(secondary);
+    let content = '';
+    if (!comparisonEnabled) {
+      content = renderPhase(phase, primaryPayload, '-primary');
+    } else if (primary && secondary && primary.sequence && secondary.sequence &&
+        primaryNode === secondaryNode) {
+      content = '<div class="flow-shared-note">Questa fase usa lo stesso nodo persistito per entrambi i rami.</div>' +
+        renderPhase(phase, primaryPayload || secondaryPayload, '-shared');
+    } else {
+      const primaryTitle = branchPhaseLabel(baseData, primary && primary.sequence, phase);
+      const secondaryTitle = branchPhaseLabel(baseData, secondary && secondary.sequence, phase);
+      const primaryMissing = primary && primary.error ? primary.error :
+        !primary || !primary.sequence ? 'Nessun percorso persistito corrisponde alla combinazione del ramo 1.' : '';
+      const secondaryMissing = secondary && secondary.error ? secondary.error :
+        !secondary || !secondary.sequence ? 'Nessun percorso persistito corrisponde alla combinazione del ramo 2.' : '';
+      content = '<div class="flow-branch-pair">' +
+        '<div class="flow-branch-column"><div class="flow-branch-label">RAMO 1 · ' +
+          dom.esc(primaryTitle) + '</div>' +
+          (primaryMissing ? '<div class="flow-branch-missing">' + dom.esc(primaryMissing) + '</div>' :
+            renderPhase(phase, primaryPayload, '-primary')) +
+        '</div>' +
+        '<div class="flow-branch-column"><div class="flow-branch-label">RAMO 2 · ' +
+          dom.esc(secondaryTitle) + '</div>' +
+          (secondaryMissing ? '<div class="flow-branch-missing">' + dom.esc(secondaryMissing) + '</div>' :
+            renderPhase(phase, secondaryPayload, '-secondary')) +
+        '</div>' +
+      '</div>';
+    }
+    return '<div class="flow-phase-block" id="flow-phase-' + dom.attr(phase.key) +
+      '" data-flow-phase="' + dom.attr(phase.key) + '">' + content + '</div>';
+  }
+
+  function stepper(primary, secondary) {
     return '<nav class="flow-stepper" aria-label="Fasi della pipeline">' +
-      PHASES.map(([key, label], index) => {
-        const phase = phases[key] || {};
-        const available = !!phase.available;
-        const anchor = key === 'query_processing' ? 'query' : key;
+      PHASES.map((phase, index) => {
+        const primaryAvailable = Boolean(primary && primary.sequence &&
+          primary.sequence.node_ids && primary.sequence.node_ids[phase.key]);
+        const secondaryAvailable = Boolean(secondary && secondary.sequence &&
+          secondary.sequence.node_ids && secondary.sequence.node_ids[phase.key]);
+        const available = primaryAvailable || secondaryAvailable;
         return '<button type="button" class="flow-step ' + (available ? 'is-available' : 'is-missing') +
-          '" data-flow-scroll="' + anchor + '">' +
+          '" data-flow-scroll="' + dom.attr(phase.key) + '">' +
           '<span class="flow-step-number">' + String(index + 1).padStart(2, '0') + '</span>' +
-          '<span class="flow-step-name">' + dom.esc(label) + '</span>' +
+          '<span class="flow-step-name">' + dom.esc(phase.label) + '</span>' +
           '<span class="flow-step-state">' + (available ? '✓' : '—') + '</span>' +
         '</button>';
       }).join('') +
     '</nav>';
   }
 
-  function render(root, ctx, data) {
-    activeData = data;
-    const sequence = data.sequence || {};
-    const tasks = data.tasks || [];
-    const goldModels = data.gold_models || [];
-    const phases = data.phases || {};
-    const selectedTask = tasks.find((item) => item.task_id === data.selected_task_id) || tasks[0];
-    const chunking = phases.chunking || {};
+  function render(root, ctx, baseData, branches) {
+    activeData = baseData;
+    const primary = branches.primary || null;
+    const secondary = branches.secondary || null;
+    const primaryData = primary && primary.data ? primary.data : null;
+    const secondaryData = secondary && secondary.data ? secondary.data : null;
+    const tasks = baseData.tasks || [];
+    const selectedTask = tasks.find((item) => item.task_id === baseData.selected_task_id) || tasks[0];
+    const goldModels = primaryData && primaryData.gold_models
+      ? primaryData.gold_models : (baseData.gold_models || []);
+    const primarySequence = primary && primary.sequence;
+    const secondarySequence = secondary && secondary.sequence;
     if (RB.charts && RB.charts.purgeRoot) RB.charts.purgeRoot(root);
+
     let html = '';
     html += dom.pageHeading({
       eyebrow: 'RAGBENCH / TRACE PER DOMANDA',
       title: 'Flusso end-to-end',
-      description: 'Segui una domanda dalla sua sorgente alla risposta, mantenendo la stessa configurazione e gli stessi artefatti lungo tutto il percorso.',
+      description: 'Confronta due percorsi reali della pipeline. Ogni fase usa gli artifact e gli antenati effettivi della configurazione selezionata.',
       actions: '<span class="mini-tag">SOLO ARTEFATTI PERSISTITI</span>',
     });
-    html += '<div class="flow-controls bench-panel">' +
-      '<label class="flow-control"><span>Sequenza di tecniche</span>' +
-        '<select id="flow-sequence-select" class="flow-select">' +
-          sequenceOptions(data.sequences, data.selected_sequence_id) + '</select></label>' +
-      '<label class="flow-control flow-question-control"><span>Domanda</span>' +
-        '<select id="flow-task-select" class="flow-select">' +
-          taskOptions(tasks, data.selected_task_id) + '</select></label>' +
-      '<div class="flow-control-meta"><span>' + dom.esc(sequence.branch || 'root') +
-        ' · ' + (sequence.complete ? 'percorso fino alla generazione' : 'percorso parziale') +
-        '</span><strong>' + dom.esc(sequence.label || '—') + '</strong></div>' +
-      '</div>';
-    if (!sequence.complete) {
-      html += '<div class="flow-partial-note">Questa sequenza termina prima della generazione o non contiene tutte le fasi. Gli step non registrati restano vuoti: non vengono ricostruiti o simulati.</div>';
-    }
+    html += flowControls(baseData);
     html += '<div class="toolbar-chips flow-toolbar">' +
-      '<span class="info-chip is-strong">' + dom.esc(data.experiment_id) + '</span>' +
+      '<span class="info-chip is-strong">' + dom.esc(baseData.experiment_id) + '</span>' +
       '<span class="info-chip">' + dom.esc(selectedTask ? dom.shortId(selectedTask.task_id, 16) : 'Nessuna domanda') + '</span>' +
-      '<span class="info-chip">' + (chunking.chunks ? chunking.chunks.length : 0) + ' chunk</span>' +
+      '<span class="info-chip">' + (primaryData && primaryData.phases.chunking
+        ? primaryData.phases.chunking.chunks.length : 0) + ' chunk · ramo 1</span>' +
+      (secondary ? '<span class="info-chip">' + (secondaryData && secondaryData.phases.chunking
+        ? secondaryData.phases.chunking.chunks.length : 0) + ' chunk · ramo 2</span>' : '') +
       '<span class="info-chip">Gold: ' + dom.esc(goldModels.join(' / ') || 'non rilevato') + '</span></div>';
-    html += stepper(data);
-    html += corpusSection(data);
-    html += chunkingSection(chunking);
-    html += embeddingSection(phases.embedding);
-    html += querySection(phases.query_processing);
-    html += retrievalSection(phases.retrieval);
-    html += rerankingSection(phases.reranking);
-    html += generationSection(phases.generation);
-    html += '<p class="flow-footnote">Le distanze embedding sono distanze coseno (1 − similarità coseno). Gli indici dei chunk restano quelli del chunking della sequenza selezionata, anche dopo il riordinamento.</p>';
+    if (!primarySequence) {
+      html += '<div class="flow-partial-note">Nessuna sequenza persistita corrisponde alle configurazioni del ramo 1. Seleziona una combinazione effettivamente presente nel lineage.</div>';
+    } else if (!primarySequence.complete) {
+      html += '<div class="flow-partial-note">Il ramo 1 termina prima della generazione o non contiene tutte le fasi. Gli step non registrati restano vuoti.</div>';
+    }
+    if (secondary && !secondarySequence) {
+      html += '<div class="flow-partial-note">Il ramo 2 non è stato trovato nel lineage: la combinazione selezionata non risulta eseguita con questi input.</div>';
+    } else if (secondarySequence && !secondarySequence.complete) {
+      html += '<div class="flow-partial-note">Il ramo 2 è parziale: le fasi non registrate non vengono ricostruite.</div>';
+    }
+    html += stepper(primary, secondary);
+    html += corpusSection(baseData);
+    PHASES.forEach((phase) => {
+      html += phaseComparisonHtml(baseData, phase, primary, secondary);
+    });
+    html += '<p class="flow-footnote">Le distanze embedding sono distanze coseno (1 − similarità coseno). Gli indici dei chunk restano quelli del chunking del singolo ramo, anche dopo il riordinamento.</p>';
     root.innerHTML = html;
 
-    embeddingChart(root, phases.embedding);
-    root.querySelector('#flow-sequence-select').addEventListener('change', (event) => {
-      load(root, ctx, event.target.value, null);
-    });
+    if (primaryData && primaryData.phases.embedding) {
+      embeddingChart(root, primaryData.phases.embedding, '-primary');
+    }
+    if (secondaryData && secondaryData.phases.embedding &&
+        (!primarySequence || !secondarySequence ||
+         primarySequence.node_ids.embedding !== secondarySequence.node_ids.embedding)) {
+      embeddingChart(root, secondaryData.phases.embedding, '-secondary');
+    }
+
     root.querySelector('#flow-task-select').addEventListener('change', (event) => {
-      load(root, ctx, data.selected_sequence_id, event.target.value);
+      const resolved = resolveBranches(baseData);
+      const sequenceId = resolved.primary ? resolved.primary.id : baseData.selected_sequence_id;
+      load(root, ctx, sequenceId, event.target.value);
+    });
+    root.querySelectorAll('[data-flow-selector]').forEach((select) => {
+      select.addEventListener('change', (event) => {
+        const phaseKey = event.target.dataset.flowPhase;
+        const role = event.target.dataset.flowRole;
+        if (!selectionState[role]) selectionState[role] = {};
+        selectionState[role][phaseKey] = event.target.value || '';
+        reloadBranches(root, ctx, baseData);
+      });
     });
     root.querySelectorAll('[data-flow-scroll]').forEach((button) => {
       button.addEventListener('click', () => {
-        const target = root.querySelector('#flow-' + button.dataset.flowScroll);
+        const target = root.querySelector('#flow-phase-' + button.dataset.flowScroll);
         if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     });
+  }
+
+  async function loadBranches(root, ctx, baseData, token) {
+    const resolved = resolveBranches(baseData);
+    const loadBranch = async (sequence) => {
+      if (!sequence) return {
+        sequence: null,
+        data: null,
+        error: 'Nessun percorso persistito corrisponde alla combinazione selezionata.',
+      };
+      if (sequence.id === baseData.selected_sequence_id) {
+        return { sequence, data: baseData, error: null };
+      }
+      try {
+        const data = await RB.api.getFlow(
+          baseData.experiment_id, sequence.id, baseData.selected_task_id
+        );
+        return data && data.available
+          ? { sequence, data, error: null }
+          : { sequence: null, data: null, error: (data && data.message) || 'Percorso non disponibile.' };
+      } catch (error) {
+        return {
+          sequence: null,
+          data: null,
+          error: error && error.message ? error.message : String(error),
+        };
+      }
+    };
+    const primaryPromise = loadBranch(resolved.primary);
+    const primary = await primaryPromise;
+    let secondary = null;
+    if (resolved.hasComparison) {
+      secondary = resolved.secondary && primary.sequence &&
+        resolved.secondary.id === primary.sequence.id
+        ? primary
+        : await loadBranch(resolved.secondary);
+    }
+    if (token !== requestToken) return;
+    render(root, ctx, baseData, { primary, secondary });
+  }
+
+  async function reloadBranches(root, ctx, baseData) {
+    const token = ++requestToken;
+    root.setAttribute('aria-busy', 'true');
+    try {
+      await loadBranches(root, ctx, baseData, token);
+    } finally {
+      if (token === requestToken) root.removeAttribute('aria-busy');
+    }
   }
 
   async function load(root, ctx, sequenceId, taskId) {
@@ -420,7 +662,11 @@
           dom.esc(data.message || 'Non ci sono ancora artefatti per questa vista.') + '</div></section>';
         return;
       }
-      render(root, ctx, data);
+      if (!selectionState || selectionState.experimentId !== data.experiment_id) {
+        selectionState = initialSelectionState(data);
+      }
+      activeData = data;
+      await loadBranches(root, ctx, data, token);
     } catch (error) {
       if (token !== requestToken) return;
       const message = error && error.message ? error.message : String(error);
@@ -436,6 +682,7 @@
 
   RB.pages.flow = async function renderFlowPage(root, ctx) {
     activeData = null;
+    selectionState = null;
     await load(
       root,
       ctx,
