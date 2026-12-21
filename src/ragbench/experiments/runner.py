@@ -845,10 +845,22 @@ def _run_question_major_phase(
     alignment_engine = GroundTruthAlignmentEngine(samples)
     alignment_cache: dict[str, Any] = {}
     index_build_observations: list[dict[str, Any]] = []
+    def _config_needs_vector_index(cfg: ConfigEsperimento) -> bool:
+        return (
+            cfg.retrieval in {"dense", "hybrid"}
+            and (
+                phase == "retrieval"
+                or (
+                    phase == "prompting"
+                    and cfg.query_transform == "decomposition"
+                )
+            )
+        )
+
     vector_similarity_count = len({
         str(cfg.retrieval_similarity or "cosine")
         for cfg in configs
-        if phase == "retrieval" and cfg.retrieval in {"dense", "hybrid"}
+        if _config_needs_vector_index(cfg)
     })
     # Load rerankers, query transforms, prompt templates and LLM synthesizers
     # once per technique configuration, not once per question.
@@ -919,7 +931,7 @@ def _run_question_major_phase(
         vector_similarities = sorted({
             str(cfg.retrieval_similarity or "cosine")
             for cfg in configs
-            if phase == "retrieval" and cfg.retrieval in {"dense", "hybrid"}
+            if _config_needs_vector_index(cfg)
         })
         missing_vectors = local_chunk_ids - {
             str(record.get("chunk_id") or "") for record in local_embeddings
@@ -1115,7 +1127,7 @@ def _run_question_major_phase(
             # only similarity_top_k changes between sequential technique calls.
             shared_retriever_cache: dict[str, Any] = {}
             for cfg in configs:
-                if phase == "retrieval" and cfg.retrieval in {"dense", "hybrid"}:
+                if _config_needs_vector_index(cfg):
                     active_index = indices_by_similarity[
                         str(cfg.retrieval_similarity or "cosine")
                     ]
@@ -1177,7 +1189,7 @@ def _run_question_major_phase(
 
             if index_observer is not None:
                 for cfg in configs:
-                    if phase == "retrieval" and cfg.retrieval in {"dense", "hybrid"}:
+                    if _config_needs_vector_index(cfg):
                         observed_index = indices_by_similarity[
                             str(cfg.retrieval_similarity or "cosine")
                         ]
@@ -1361,8 +1373,13 @@ def run_benchmark_phase(
         configuration_ids=configuration_ids,
         retrieval_mode="per_question",
     )
-    requires_embeddings = phase == "retrieval" and any(
-        cfg.retrieval in {"dense", "hybrid"} for cfg in configs
+    requires_embeddings = any(
+        cfg.retrieval in {"dense", "hybrid"}
+        and (
+            phase == "retrieval"
+            or (phase == "prompting" and cfg.query_transform == "decomposition")
+        )
+        for cfg in configs
     )
     if requires_embeddings and (not embedding_records or not embedding_artifact_id):
         raise ValueError(
