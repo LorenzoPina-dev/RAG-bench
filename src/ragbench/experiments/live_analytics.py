@@ -1639,10 +1639,7 @@ def build_live_analytics(
             row["upstream_chunker_configuration"] = dict(
                 chunker.get("configuration") or {}
             )
-            row["chart_label"] = (
-                f"{row['upstream_chunker_strategy']} · "
-                f"{row['upstream_chunker_label']}"
-            )
+            row["chart_label"] = row["upstream_chunker_label"]
         else:
             row["upstream_chunker_configuration_id"] = (
                 str(row.get("branch")) if row.get("branch") != "root" else None
