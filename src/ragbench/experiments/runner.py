@@ -1041,6 +1041,9 @@ def _run_question_major_phase(
             local_stage_inputs = (
                 {0: dict(task_stage_input)} if task_stage_input else {}
             )
+            # One BM25 object per task is shared by Sparse and Hybrid configs;
+            # only similarity_top_k changes between sequential technique calls.
+            shared_retriever_cache: dict[str, Any] = {}
             for cfg in configs:
                 if phase == "retrieval" and cfg.retrieval in {"dense", "hybrid"}:
                     active_index = indices_by_similarity[
@@ -1064,6 +1067,8 @@ def _run_question_major_phase(
                     scrivi_artefatti=False,
                     esperimento=phase,
                     shared_components=shared_components[cfg.nome],
+                    shared_retriever_cache=shared_retriever_cache,
+                    disable_artifact_cache=True,
                 )
                 outcome = pipeline.esegui(
                     str(getattr(sample, "question", "") or ""),
