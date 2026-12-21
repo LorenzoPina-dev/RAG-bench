@@ -114,7 +114,7 @@
     root.innerHTML = `
       ${dom.pageHeading({
         title: 'Studio & Parametri',
-        description: 'Ogni tecnica parte da una configurazione: aggiungi varianti con +, modifica i parametri e rimuovi quelle che non ti servono. Il Test richiede uno snapshot Validation congelato.',
+        description: 'La Grid Search combina le configurazioni abilitate lungo la pipeline e apre un ramo per ogni scelta upstream. Parti da una configurazione per tecnica, aggiungi varianti con +. Il Test richiede uno snapshot Validation congelato.',
         actions: `<button type="button" class="btn btn-secondary" id="studio-reset">Ripristina default</button>`,
       })}
 
@@ -147,7 +147,7 @@
               <label class="control-group">
                 <span class="control-label">Modalità</span>
                 <select id="studio-mode" class="param-input">
-                  <option value="isolated"${state.runMode === 'isolated' ? ' selected' : ''}>Esperimenti isolati (${totalIsolatedCount()})</option>
+                  <option value="isolated"${state.runMode === 'isolated' ? ' selected' : ''}>Grid Search (${totalIsolatedCount()} configurazioni iniziali)</option>
                   <option value="baseline"${state.runMode === 'baseline' ? ' selected' : ''}>Baseline unica</option>
                 </select>
               </label>
