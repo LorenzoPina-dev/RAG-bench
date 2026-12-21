@@ -190,7 +190,17 @@
     const embedded = Number(coverage.embedded || 0);
     const missing = coverage.missing || [];
     const missingText = missing.length
-      ? `Mancano: ${missing.map((item) => item.label || item.strategy || item.configuration_id).join(', ')}.`
+      ? missing.map((item) => {
+          const label = item.label || item.strategy || item.configuration_id;
+          const status = item.embedding_status || 'not_created';
+          const reason = item.failure_reason
+            ? ` — ${item.failure_type ? item.failure_type + ': ' : ''}${item.failure_reason}`
+            : status === 'not_created'
+              ? ' — branch embedding non creato'
+              : '';
+          const phase = item.failed_phase ? ` (fase: ${item.failed_phase})` : '';
+          return `${label}: ${status}${phase}${reason}`;
+        }).join(' · ')
       : 'Tutti i chunker completati e utilizzabili hanno un branch embedding.';
     return `<section class="bench-panel phase-embedding-coverage${missing.length ? ' is-warning' : ''}">
       <div><strong>Copertura embedding per chunker: ${embedded}/${expected}</strong>
