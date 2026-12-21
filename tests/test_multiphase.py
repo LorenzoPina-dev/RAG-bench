@@ -699,6 +699,69 @@ def test_configuration_plan_persists_exact_runnable_ids_and_rejects_stale_ids():
 
 
 
+
+def test_grid_all_selection_keeps_completed_chunkers_without_rankable_metrics():
+    from ragbench.experiments.upstream_selection import (
+        SelectionPolicy,
+        select_upstream_configurations,
+    )
+
+    configuration_ids = ["fixed", "recursive", "sentence", "semantic"]
+    records = []
+    for configuration_id in configuration_ids:
+        for index in range(152):
+            metrics = {
+                "chunking_eligibility": {"eligible": True},
+            }
+            # Only one technique exposes the full scalar metric set required
+            # by ranking. All four have 152 completed task records and are
+            # eligible for downstream execution.
+            if configuration_id == "fixed":
+                metrics.update({
+                    "by_annotator": {
+                        "GPT": {
+                            "gold": {
+                                "gold_span_integrity_single_chunk": 0.8,
+                                "gold_span_coverage": 0.9,
+                            }
+                        }
+                    },
+                    "chunking": {
+                        "integrity": {
+                            "sentence_boundary_preservation_rate": 0.8,
+                        },
+                        "gold": {
+                            "gold_sentence_fragmentation_rate": 0.2,
+                        },
+                        "overlap_redundancy": {
+                            "word_duplication_rate": 0.1,
+                            "unique_source_word_coverage": 0.9,
+                        },
+                    },
+                })
+            records.append({
+                "configuration_id": configuration_id,
+                "example_id": f"task-{index}",
+                "strategy": configuration_id,
+                "status": "completed",
+                "metrics": metrics,
+            })
+
+    selected = select_upstream_configurations(
+        records,
+        "chunking",
+        SelectionPolicy(mode="all"),
+    )
+
+    assert {row["configuration_id"] for row in selected} == set(configuration_ids)
+    assert all(row["n"] == 152 for row in selected)
+    assert all(
+        row["selection_reason"]
+        == "all_completed_configurations_without_metric_ranking"
+        for row in selected
+    )
+
+
 def test_explicit_query_processing_selection_rejects_partial_transform_failure(tmp_path):
     import pytest
 
