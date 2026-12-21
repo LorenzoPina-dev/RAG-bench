@@ -82,22 +82,21 @@
   }
 
   function resolveSequence(sequences, selectedConfigurations) {
-    const constraints = Object.entries(selectedConfigurations || {})
-      .filter(([, configurationId]) => Boolean(configurationId));
+    const constraints = Object.entries(selectedConfigurations || {});
     return (sequences || []).find((sequence) => constraints.every(
       ([phaseKey, configurationId]) => {
+        const expectedId = String(configurationId || '');
         const actualId = selectedConfigurationId(sequence, phaseKey);
-        if (actualId === String(configurationId)) return true;
-        // Sparse/BM25 retrieval does not consume an embedding artifact.
-        // Preserve the selected embedding constraint for dense/hybrid paths,
-        // but do not reject a valid sparse lineage merely because it has no
-        // embedding ancestor.
-        if (phaseKey === 'embedding' && !actualId) {
+        if (actualId === expectedId) return true;
+        // Sparse/BM25 retrieval does not consume an embedding artifact. A
+        // selected embedding can therefore be absent on a sparse path, but an
+        // empty embedding selection must never silently match a dense path.
+        if (phaseKey === 'embedding' && expectedId && !actualId) {
           const retrievalStrategy = String(
             (sequence.strategies || {}).retrieval ||
             (sequence.techniques || {}).retrieval || ''
           ).toLowerCase().replace(/_/g, '-');
-          return !retrievalStrategy || retrievalStrategy === 'sparse';
+          return retrievalStrategy === 'sparse';
         }
         return false;
       }
