@@ -1323,19 +1323,44 @@ def build_live_analytics(
                     )
                     cache_hits = _number(summary.get("cache_hits"))
                     batch_count = _number(summary.get("batch_count"))
+                    total_unique_texts = _number(summary.get("unique_texts"))
+                    document_cache_hits = _number(
+                        summary.get("document_embedding_cache_hits")
+                    )
+                    query_cache_hits = _number(
+                        summary.get("query_embedding_cache_hits")
+                    )
+                    query_embeddings = _number(summary.get("query_embeddings"))
                     row_base["embedding_chunks"] = summary.get("chunks")
+                    row_base["embedding_unique_texts"] = total_unique_texts
                     row_base["embedding_computed_unique_texts"] = computed_texts
                     row_base["embedding_cache_hits"] = cache_hits
+                    row_base["embedding_document_cache_hits"] = document_cache_hits
+                    row_base["embedding_query_cache_hits"] = query_cache_hits
+                    row_base["embedding_query_embeddings"] = query_embeddings
                     row_base["embedding_batch_count"] = batch_count
                     if resource_status == "no_embedding_batches_executed_cache_only":
                         computed_count = int(computed_texts or 0)
                         cache_count = int(cache_hits or 0)
+                        unique_count = int(total_unique_texts or cache_count + computed_count)
                         batches = int(batch_count or 0)
-                        row_base["metrics_diagnostic"] = (
+                        diagnostic = (
                             "Cache-only: "
-                            f"{computed_count} nuove embedding di testo, "
-                            f"{cache_count} cache hit, {batches} batch di inferenza. "
-                            "I vettori e le metriche sono comunque persistiti."
+                            f"{computed_count}/{unique_count} testi unici ricalcolati, "
+                            f"{cache_count} cache hit, {batches} batch di inferenza"
+                        )
+                        if query_cache_hits is not None:
+                            diagnostic += (
+                                f"; cache query {int(query_cache_hits)}/"
+                                f"{int(query_embeddings or 0)}"
+                            )
+                        diagnostic += (
+                            ". Il modello non è stato caricato perché tutti i vettori "
+                            "dei chunk erano già disponibili."
+                        )
+                        row_base["metrics_diagnostic"] = " · ".join(
+                            item for item in (row_base.get("metrics_diagnostic"), diagnostic)
+                            if item
                         )
 
             if phase == "chunking":
@@ -1444,6 +1469,12 @@ def build_live_analytics(
                 chunking_rows.append({
                     **row_base,
                     "eligible": bool(eligible),
+                    "execution_eligible": bool(
+                        eligibility.get("execution_eligible", eligible)
+                    ) if eligibility else bool(eligible),
+                    "included_below_threshold_for_grid_search": bool(
+                        eligibility.get("included_below_threshold_for_grid_search", False)
+                    ) if eligibility else False,
                     "primary_metric": primary,
                     "primary_metric_task_count": int(primary_summary.get("count") or 0),
                     "mean_gold_span_integrity_single_chunk": primary,
@@ -1559,8 +1590,114 @@ def build_live_analytics(
         for row in (*chunking_rows, *phase_rows)
         if row.get("node_id")
     }
+    chunking_by_configuration = {
+        str(row.get("configuration_id")): row
+        for row in chunking_rows
+        if row.get("configuration_id")
+    }
+
+    # Resolve each embedding row back to the exact chunking node that produced
+    # its input artifact. An embedding model is shared across chunkers, so the
+    # model configuration_id alone is not sufficient to identify a comparison.
+    for row in phase_rows:
+        if row.get("phase") != "embedding":
+            continue
+        pending = [str(value) for value in (row.get("parent_node_ids") or [])]
+        visited: set[str] = set()
+        chunker = None
+        while pending:
+            parent_id = pending.pop()
+            if not parent_id or parent_id in visited:
+                continue
+            visited.add(parent_id)
+            ancestor = rows_by_node_id.get(parent_id)
+            if ancestor is None:
+                continue
+            if ancestor.get("phase") == "chunking":
+                chunker = ancestor
+                break
+            pending.extend(
+                str(value) for value in (ancestor.get("parent_node_ids") or [])
+            )
+        if chunker is None:
+            chunker = chunking_by_configuration.get(str(row.get("branch") or ""))
+        if chunker is not None:
+            row["upstream_chunker_configuration_id"] = str(
+                chunker.get("configuration_id") or ""
+            )
+            row["upstream_chunker_strategy"] = str(
+                chunker.get("strategy") or "unknown"
+            )
+            row["upstream_chunker_label"] = str(
+                chunker.get("label") or _config_label(chunker)
+            )
+            row["upstream_chunker_configuration"] = dict(
+                chunker.get("configuration") or {}
+            )
+            row["chart_label"] = (
+                f"{row['upstream_chunker_strategy']} · "
+                f"{row['upstream_chunker_label']}"
+            )
+        else:
+            row["upstream_chunker_configuration_id"] = (
+                str(row.get("branch")) if row.get("branch") != "root" else None
+            )
+            row["upstream_chunker_strategy"] = "unknown"
+            row["upstream_chunker_label"] = (
+                str(row.get("branch")) if row.get("branch") != "root"
+                else "Chunker non identificato"
+            )
+            row["chart_label"] = row["upstream_chunker_label"]
+
     for row in (*chunking_rows, *phase_rows):
-        row["chart_label"] = _phase_chart_label(row, rows_by_node_id)
+        if not row.get("chart_label"):
+            row["chart_label"] = _phase_chart_label(row, rows_by_node_id)
+
+    expected_chunkers = [
+        row for row in chunking_rows
+        if row.get("status") == "completed"
+        and row.get("execution_eligible", row.get("eligible", True))
+    ]
+    embedded_chunker_ids = {
+        str(row.get("upstream_chunker_configuration_id") or "")
+        for row in phase_rows
+        if row.get("phase") == "embedding"
+        and row.get("status") == "completed"
+        and row.get("upstream_chunker_configuration_id")
+    }
+    missing_chunkers = [
+        {
+            "configuration_id": str(row.get("configuration_id") or ""),
+            "strategy": str(row.get("strategy") or "unknown"),
+            "label": str(row.get("label") or row.get("configuration_id") or ""),
+        }
+        for row in expected_chunkers
+        if str(row.get("configuration_id") or "") not in embedded_chunker_ids
+    ]
+    embedding_chunker_coverage = {
+        "expected": len(expected_chunkers),
+        "embedded": len({
+            str(row.get("configuration_id") or "")
+            for row in expected_chunkers
+            if str(row.get("configuration_id") or "") in embedded_chunker_ids
+        }),
+        "missing": missing_chunkers,
+        "chunkers": [
+            {
+                "configuration_id": str(row.get("configuration_id") or ""),
+                "strategy": str(row.get("strategy") or "unknown"),
+                "label": str(row.get("label") or row.get("configuration_id") or ""),
+                "eligible": bool(row.get("eligible")),
+                "execution_eligible": bool(
+                    row.get("execution_eligible", row.get("eligible", True))
+                ),
+                "has_embedding": (
+                    str(row.get("configuration_id") or "") in embedded_chunker_ids
+                ),
+            }
+            for row in expected_chunkers
+        ],
+    }
 
     chunking_rows.sort(key=lambda row: (
         not bool(row.get("eligible")),
@@ -1571,6 +1708,7 @@ def build_live_analytics(
         "experiment_id": experiment_id,
         "chunking": chunking_rows,
         "phases": phase_rows,
+        "embedding_chunker_coverage": embedding_chunker_coverage,
     }
 
 
