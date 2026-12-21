@@ -33,6 +33,7 @@ from ragbench.pipeline.executor import PipelineRAG
 from ragbench.pipeline.types import ConfigEsperimento, EsitoPipeline
 from ragbench.storage.runs import RunStore
 from ragbench.datasets.normalization import generation_model_family
+from ragbench.utils.hashing import stable_hash
 
 
 def config_dict_run(
@@ -189,6 +190,64 @@ def _latency_scope(cfg: ConfigEsperimento, esito: EsitoPipeline) -> str:
     return "full_pipeline"
 
 
+def _gold_variants_for_sample(sample: Any) -> list[dict[str, Any]]:
+    """Return independent annotator golds, with the same canonical fallback as evaluation."""
+    variants = list(
+        getattr(sample, "gold_variants", None)
+        or (sample.metadata or {}).get("gold_variants")
+        or []
+    )
+    if variants:
+        return variants
+    return [{
+        "sample_id": sample.sample_id,
+        "generation_model_name": (
+            (sample.metadata or {}).get("generation_model_name")
+            or (sample.original_data or {}).get("generation_model_name")
+        ),
+        "annotating_model_name": (sample.metadata or {}).get("annotating_model_name"),
+        "relevant_sentence_ids": list(sample.relevant_sentence_ids or []),
+        "utilized_sentence_ids": list(sample.utilized_sentence_ids or []),
+    }]
+
+
+def _gold_alignment_cache_key(
+    sample: Any, nodes: list[Any], variant: Mapping[str, Any]
+) -> str:
+    """Identify an alignment by task, exact chunk cohort and independent gold."""
+    chunk_identity = []
+    for node in nodes:
+        metadata = dict(getattr(node, "metadata", {}) or {})
+        chunk_identity.append({
+            "chunk_id": str(metadata.get("chunk_id") or getattr(node, "node_id", "")),
+            "start_offset": metadata.get("start_offset"),
+            "end_offset": metadata.get("end_offset"),
+        })
+    return stable_hash({
+        "task_id": str(
+            getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
+        ),
+        "chunks": chunk_identity,
+        "gold_variant": dict(variant),
+    }, 64)
+
+
+def cache_task_gold_alignments(
+    engine: Any,
+    sample: Any,
+    question_id: int,
+    nodes: list[Any],
+    cache: dict[str, Any],
+) -> None:
+    """Compute each task/gold-to-chunk alignment once for all technique configs."""
+    for variant in _gold_variants_for_sample(sample):
+        key = _gold_alignment_cache_key(sample, nodes, variant)
+        if key not in cache:
+            cache[key] = engine.align_index(
+                question_id, nodes, gold_variant=variant
+            )
+
+
 def valuta_su_dataset(
     pipeline: PipelineRAG,
     samples: List[Any],
@@ -199,6 +258,7 @@ def valuta_su_dataset(
     dataset_config: Optional[str] = None,
     dataset_load_and_audit_s: Optional[float] = None,
     dataset_load_and_normalize_s: Optional[float] = None,
+    alignment_cache: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     cfg = pipeline.cfg
     k = cfg.k_effettivo
@@ -279,22 +339,7 @@ def valuta_su_dataset(
 
         # The retrieval run is shared: each annotator evaluates the exact same
         # ranked chunks against an independent gold set. Never union qrels.
-        gold_variants = list(
-            getattr(sample, "gold_variants", None)
-            or (sample.metadata or {}).get("gold_variants")
-            or []
-        )
-        if not gold_variants:
-            gold_variants = [{
-                "sample_id": sample.sample_id,
-                "generation_model_name": (
-                    (sample.metadata or {}).get("generation_model_name")
-                    or (sample.original_data or {}).get("generation_model_name")
-                ),
-                "annotating_model_name": (sample.metadata or {}).get("annotating_model_name"),
-                "relevant_sentence_ids": list(sample.relevant_sentence_ids or []),
-                "utilized_sentence_ids": list(sample.utilized_sentence_ids or []),
-            }]
+        gold_variants = _gold_variants_for_sample(sample)
         annotator_details = []
         alignment = None
         alignment_nodes = task_nodes
@@ -307,9 +352,17 @@ def valuta_su_dataset(
                 or f"variant_{variant_index + 1}"
             )
             annotator = generation_model
-            variant_alignment = pipeline._engine.align_index(
-                idx, alignment_nodes, gold_variant=variant
+            alignment_key = _gold_alignment_cache_key(
+                sample, alignment_nodes, variant
             )
+            if alignment_cache is not None and alignment_key in alignment_cache:
+                variant_alignment = alignment_cache[alignment_key]
+            else:
+                variant_alignment = pipeline._engine.align_index(
+                    idx, alignment_nodes, gold_variant=variant
+                )
+                if alignment_cache is not None:
+                    alignment_cache[alignment_key] = variant_alignment
             if alignment is None:
                 # The first annotator's alignment is reused only for fields
                 # that need a representative structure; it is not a pooled
