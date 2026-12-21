@@ -153,10 +153,19 @@ class RetrievalRuntime:
         return retriever
 
     def retriever_for_question_isolated(self, question_id: int):
-        """Temporary index with only this question's nodes."""
+        """Retrieve from an index already materialized for exactly one question.
+
+        Staged question-major execution prebuilds one physical index per task
+        and similarity, then reuses it across compatible Dense/Hybrid configs.
+        Legacy callers still get the temporary-index fallback below.
+        """
         nodi = self.nodes_for_question(question_id)
         if not nodi:
             raise ValueError(f"Nessun nodo per la domanda {question_id}")
+        if getattr(self.indice, "_question_scoped", False):
+            # The index contains only this task: no global filter or fallback
+            # is required, and no second temporary Qdrant index is created.
+            return self._build(filters=None, index=self.indice, nodes=nodi)
         if self.cfg.retrieval == "sparse":
             return self._build(nodes=nodi)
         from ragbench.framework import costruisci_indice_da_nodi
