@@ -83,7 +83,7 @@ def test_context_and_json_endpoints(client: TestClient) -> None:
     overview = client.get("/api/overview").json()
     assert {
         "chunking", "phases", "embedding_chunker_coverage",
-        "analytics_error", "generated_at",
+        "branch_failures", "analytics_error", "generated_at",
     }.issubset(overview["live_results"].keys())
     assert isinstance(overview["live_results"]["embedding_chunker_coverage"], dict)
     assert isinstance(overview["live_results"]["chunking"], list)
