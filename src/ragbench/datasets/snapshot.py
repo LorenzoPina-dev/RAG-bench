@@ -247,11 +247,7 @@ def persist_dataset_snapshot(
             "gold_source_spans": spans,
             "task_detail": build_dataset_task_detail(sample),
         })
-    profile["analysis_cache"] = {
-        "hit": False,
-        "category": "experiment_dataset_snapshot",
-        "persisted": True,
-    }
+    profile["snapshot_cache"] = {"persisted": True}
     return write_dataset_snapshot(
         experiment_root,
         identity=normalized_identity,
