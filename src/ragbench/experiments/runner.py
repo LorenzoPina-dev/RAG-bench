@@ -2407,6 +2407,12 @@ def run_benchmark(
                 ),
                 embedding_records=embedding_input["records"] if embedding_input else None,
                 embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
+                query_embedding_records=(
+                    embedding_input.get("query_records") if embedding_input else None
+                ),
+                query_embedding_artifact_id=(
+                    embedding_input.get("query_artifact_id") if embedding_input else None
+                ),
                 stage_inputs=stage_input["records"] if stage_input else None,
                 stage_input_artifact_ids=(
                     stage_input["artifact_ids"] if stage_input else ()
