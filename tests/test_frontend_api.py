@@ -703,25 +703,42 @@ def test_static_shell_exposes_end_to_end_flow_page():
     assert "getFlow:" in api_js
     assert "Distanza coseno" in page_js
     assert "rankings_before" not in page_js  # the page renders normalized API payloads
+    assert "data-flow-selector" in page_js
+    assert "Nessun confronto" in page_js
+    assert "resolveBranches" in page_js
+    assert "flow-branch-pair" in page_js
 
 
 def test_flow_sequence_catalog_uses_only_real_lineage_ancestors():
     from frontend.server import _flow_sequence_catalog
 
     nodes = [
-        {"node_id": "chunk", "phase": "chunking", "strategy": "fixed",
-         "metrics_artifact_id": "m-chunk", "parent_node_ids": []},
-        {"node_id": "query", "phase": "query_processing", "strategy": "rewriting",
-         "metrics_artifact_id": "m-query", "parent_node_ids": []},
-        {"node_id": "retrieval", "phase": "retrieval", "strategy": "dense",
-         "metrics_artifact_id": "m-retrieval", "parent_node_ids": ["chunk", "query"]},
-        {"node_id": "rerank", "phase": "reranking", "strategy": "cross_encoder",
-         "metrics_artifact_id": "m-rerank", "parent_node_ids": ["retrieval"]},
-        {"node_id": "prompt", "phase": "prompting", "strategy": "zero_shot",
-         "metrics_artifact_id": "m-prompt", "parent_node_ids": ["rerank"]},
+        {"node_id": "chunk", "phase": "chunking", "configuration_id": "cfg-fixed-64",
+         "configuration": {"chunk_size": 64, "overlap_ratio": 0.2},
+         "strategy": "fixed", "metrics_artifact_id": "m-chunk", "parent_node_ids": []},
+        {"node_id": "embedding", "phase": "embedding", "configuration_id": "cfg-bge",
+         "configuration": {"model": "BAAI/bge-small-en-v1.5"},
+         "strategy": "dense", "metrics_artifact_id": "m-embedding",
+         "parent_node_ids": ["chunk"]},
+        {"node_id": "query", "phase": "query_processing", "configuration_id": "cfg-rewrite",
+         "configuration": {"num_rewrites": 1},
+         "strategy": "rewriting", "metrics_artifact_id": "m-query", "parent_node_ids": []},
+        {"node_id": "retrieval", "phase": "retrieval", "configuration_id": "cfg-dense",
+         "configuration": {"top_k": 5, "candidate_k": 20},
+         "strategy": "dense", "metrics_artifact_id": "m-retrieval",
+         "parent_node_ids": ["embedding", "query"]},
+        {"node_id": "rerank", "phase": "reranking", "configuration_id": "cfg-cross",
+         "configuration": {"candidate_k": 20, "final_k": 5},
+         "strategy": "cross_encoder", "metrics_artifact_id": "m-rerank",
+         "parent_node_ids": ["retrieval"]},
+        {"node_id": "prompt", "phase": "prompting", "configuration_id": "cfg-zero",
+         "configuration": {"prompt_template": "basic"},
+         "strategy": "zero_shot", "metrics_artifact_id": "m-prompt",
+         "parent_node_ids": ["rerank"]},
         # An unrelated branch must never be merged into the prompt sequence.
-        {"node_id": "other-query", "phase": "query_processing", "strategy": "hyde",
-         "metrics_artifact_id": "m-other-query", "parent_node_ids": []},
+        {"node_id": "other-query", "phase": "query_processing", "configuration_id": "cfg-hyde",
+         "configuration": {"hypothetical_document_count": 1},
+         "strategy": "hyde", "metrics_artifact_id": "m-other-query", "parent_node_ids": []},
     ]
 
     sequences = _flow_sequence_catalog(nodes)
@@ -732,11 +749,25 @@ def test_flow_sequence_catalog_uses_only_real_lineage_ancestors():
     assert sequence["label"] == "fixed-rewrite-dense-cross-encoder-zero-shot"
     assert sequence["node_ids"] == {
         "chunking": "chunk",
+        "embedding": "embedding",
         "query_processing": "query",
         "retrieval": "retrieval",
         "reranking": "rerank",
         "prompting": "prompt",
     }
+    assert sequence["configuration_ids"] == {
+        "chunking": "cfg-fixed-64",
+        "embedding": "cfg-bge",
+        "query_processing": "cfg-rewrite",
+        "retrieval": "cfg-dense",
+        "reranking": "cfg-cross",
+        "prompting": "cfg-zero",
+    }
+    assert sequence["configurations"]["chunking"] == {
+        "chunk_size": 64, "overlap_ratio": 0.2,
+    }
+    assert sequence["strategies"]["retrieval"] == "dense"
+    assert sequence["configuration_ids"]["query_processing"] != "cfg-hyde"
 
 
 def test_flow_api_returns_real_chunks_and_exact_generator_gold_offsets(tmp_path, monkeypatch):
