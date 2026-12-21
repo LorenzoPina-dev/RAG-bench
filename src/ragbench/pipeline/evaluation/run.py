@@ -7,7 +7,7 @@ import re
 import time
 from collections import Counter
 from dataclasses import asdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import ragbench.config as config
 from ragbench.evaluation.metrics import (
