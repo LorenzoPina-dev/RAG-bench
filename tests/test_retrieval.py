@@ -100,3 +100,37 @@ def test_qdrant_point_id_e_uuid_deterministico():
     # Qdrant accetta UUID: il valore deve essere parseabile.
     assert uuid.UUID(a).version == 5
     assert a != "q0_c0"
+
+
+
+def test_rrf_reuses_precomputed_query_embeddings():
+    from ragbench.pipeline.executor import _retrieve_rrf
+
+    class CapturingRetriever:
+        def __init__(self):
+            self.embeddings = []
+
+        def retrieve(self, query_bundle):
+            self.embeddings.append(
+                (query_bundle.query_str, query_bundle.embedding)
+            )
+            return [_nodo(f"chunk-{len(self.embeddings)}")]
+
+    retriever = CapturingRetriever()
+    vectors = {
+        "subquestion one": [0.1, 0.2],
+        "subquestion two": [0.3, 0.4],
+    }
+
+    _retrieve_rrf(
+        retriever,
+        list(vectors),
+        2,
+        return_diagnostics=True,
+        query_embeddings=vectors,
+    )
+
+    assert retriever.embeddings == [
+        ("subquestion one", [0.1, 0.2]),
+        ("subquestion two", [0.3, 0.4]),
+    ]
