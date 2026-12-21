@@ -857,8 +857,27 @@ def _run_question_major_phase(
         for cfg in configs
     }
 
-    from ragbench.integrations.llamaindex.models import get_embed_model
-    shared_embedding_model = get_embed_model() if vector_similarity_count else None
+    shared_embedding_model = None
+    if vector_similarity_count:
+        import ragbench.config as runtime
+        embedding_model_names = {
+            str(record.get("embedding_model") or "")
+            for record in (embedding_records or [])
+            if record.get("embedding_model")
+        }
+        if len(embedding_model_names) > 1:
+            raise ValueError(
+                "Selected task embeddings contain more than one embedding model."
+            )
+        embedding_model_name = next(iter(embedding_model_names), runtime.EMBED_MODEL)
+        if embedding_model_name == runtime.EMBED_MODEL:
+            from ragbench.integrations.llamaindex.models import get_embed_model
+            shared_embedding_model = get_embed_model()
+        else:
+            from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+            shared_embedding_model = HuggingFaceEmbedding(
+                model_name=embedding_model_name
+            )
 
     for question_id, sample in enumerate(samples):
         task_started = time.perf_counter()
