@@ -440,8 +440,12 @@ def test_dataset_page_exposes_token_gold_inspection_contract():
     assert "Qwen3.5-9B" in page_js
 
 
-def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(client, monkeypatch):
+def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
+    from ragbench.datasets.profile import build_dataset_task_detail
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+    from ragbench.storage.manager import ExperimentStore
 
     sample = SimpleNamespace(
         sample_id="source-row",
@@ -469,21 +473,46 @@ def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(client, monke
             }
         ],
     )
+    output_root = tmp_path / "experiments"
+    experiment_id = "dataset-task-snapshot"
+    store = ExperimentStore(output_root, experiment_id, metadata={
+        "subset": "techqa", "split": "validation", "split_role": "comparison",
+        "dataset_id": "galileo-ai/ragbench", "dataset_revision": "test-revision",
+        "seed": 42,
+    })
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 42,
+            "sample_limit": 1,
+        },
+        tasks=[{
+            "task_id": "task-42",
+            "question": sample.question,
+            "documents": ["This agreement is governed by New York law. The parties submit to exclusive jurisdiction."],
+            "gold_models": ["GPT"],
+            "gold_variant_count": 1,
+            "response_variants": [],
+            "gold_source_spans": {},
+            "task_detail": build_dataset_task_detail(sample),
+        }],
+        profile={},
+    )
     monkeypatch.setattr(
-        frontend_server,
-        "_cached_dataset_samples",
-        lambda *_args: (sample,),
+        "ragbench.api.load_samples",
+        lambda *_args, **_kwargs: pytest.fail("The Dataset UI must not load Hugging Face samples."),
     )
 
-    response = client.get(
-        "/api/dataset-task",
-        params={
-            "task_id": "task-42",
-            "subset": "techqa",
-            "role": "comparison",
-            "samples": 200,
-        },
-    )
+    with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as snapshot_client:
+        response = snapshot_client.get(
+            "/api/dataset-task",
+            params={"task_id": "task-42", "experiment": experiment_id},
+        )
     assert response.status_code == 200
     detail = response.json()
     assert detail["question"] == "Which sentence states the governing law?"
@@ -493,6 +522,58 @@ def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(client, monke
     assert variant["documents"][0]["sentences"][0]["is_gold"] is False
     assert variant["documents"][0]["sentences"][1]["is_gold"] is True
 
+
+def test_dataset_analysis_endpoint_reads_profile_snapshot_without_huggingface(tmp_path, monkeypatch):
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+    from ragbench.storage.manager import ExperimentStore
+
+    output_root = tmp_path / "experiments"
+    experiment_id = "dataset-profile-snapshot"
+    store = ExperimentStore(output_root, experiment_id, metadata={
+        "subset": "techqa", "split": "validation", "split_role": "comparison",
+        "dataset_id": "galileo-ai/ragbench", "dataset_revision": "test-revision",
+        "seed": 42,
+    })
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 42,
+            "sample_limit": 1,
+        },
+        tasks=[{
+            "task_id": "task-1", "question": "Question from file",
+            "gold_models": ["GPT"], "gold_variant_count": 1,
+            "documents": [], "response_variants": [],
+            "gold_source_spans": {}, "task_detail": {},
+        }],
+        profile={
+            "summary": {"tasks": 1},
+            "distributions": {},
+            "tokenizers": {},
+            "token_cache": {},
+            "response_chunk_configs": [],
+            "tasks": [{"task_id": "task-1", "question": "Question from file"}],
+        },
+    )
+    monkeypatch.setattr(
+        "ragbench.api.load_samples",
+        lambda *_args, **_kwargs: pytest.fail("The Dataset UI must not load Hugging Face samples."),
+    )
+
+    with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as snapshot_client:
+        response = snapshot_client.get(
+            "/api/dataset-analysis", params={"experiment": experiment_id}
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["profile"]["tasks"][0]["question"] == "Question from file"
+    assert payload["sample_count"] == 1
+    assert payload["experiment_id"] == experiment_id
 
 
 def test_studio_returns_one_default_configuration_per_technique(client: TestClient) -> None:
