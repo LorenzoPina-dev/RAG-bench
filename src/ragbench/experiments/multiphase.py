@@ -211,6 +211,7 @@ def _policy_dict(policy: SelectionPolicy | Mapping[str, Any]) -> dict[str, Any]:
         "k": policy.k,
         "metric_weights": dict(policy.metric_weights),
         "pareto": policy.pareto,
+        "include_ineligible": policy.include_ineligible,
     }
 
 
@@ -843,6 +844,10 @@ def run_benchmark_candidates(
                 stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
                 upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
                 resume=resume,
+                include_ineligible_chunkers=(
+                    bool(_policy_dict(effective_selection["chunking"]).get("include_ineligible"))
+                    if phase == "chunking" else False
+                ),
             )
         except Exception as exc:
             from .lineage import mark_running_configuration_nodes_failed
