@@ -1354,9 +1354,14 @@ def build_live_analytics(
                                 f"; cache query {int(query_cache_hits)}/"
                                 f"{int(query_embeddings or 0)}"
                             )
+                        if document_cache_hits is not None:
+                            diagnostic += (
+                                f"; cache documento su {int(document_cache_hits)} documenti"
+                            )
                         diagnostic += (
-                            ". Il modello non è stato caricato perché tutti i vettori "
-                            "dei chunk erano già disponibili."
+                            ". La cache dei vettori è condivisa tra chunker per testo + modello: "
+                            "i testi identici riutilizzano lo stesso embedding. Il modello non è "
+                            "stato caricato perché tutti i vettori dei chunk erano già disponibili."
                         )
                         row_base["metrics_diagnostic"] = " · ".join(
                             item for item in (row_base.get("metrics_diagnostic"), diagnostic)
@@ -1663,6 +1668,7 @@ def build_live_analytics(
         for row in phase_rows
         if row.get("phase") == "embedding"
         and row.get("status") == "completed"
+        and int(row.get("task_count") or 0) > 0
         and row.get("upstream_chunker_configuration_id")
     }
     missing_chunkers = [
