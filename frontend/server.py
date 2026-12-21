@@ -333,6 +333,21 @@ def _flow_sequence_catalog(nodes: list[Mapping[str, Any]]) -> list[dict[str, Any
                 phase: str(selected[phase]["node_id"])
                 for phase in _FLOW_PHASE_ORDER if phase in selected
             },
+            # Expose immutable configuration identity separately from the
+            # human-readable technique. The UI can then select exact persisted
+            # variants (e.g. fixed/64 vs fixed/128) without inventing a run.
+            "configuration_ids": {
+                phase: str(selected[phase].get("configuration_id") or "")
+                for phase in _FLOW_PHASE_ORDER if phase in selected
+            },
+            "configurations": {
+                phase: dict(selected[phase].get("configuration") or {})
+                for phase in _FLOW_PHASE_ORDER if phase in selected
+            },
+            "strategies": {
+                phase: str(selected[phase].get("strategy") or "")
+                for phase in _FLOW_PHASE_ORDER if phase in selected
+            },
             "techniques": techniques,
             "end_phase": end_phase,
             "complete": end_phase == "prompting" and all(
