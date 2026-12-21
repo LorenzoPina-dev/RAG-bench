@@ -272,13 +272,25 @@ def record_phase_configuration_nodes(
         if phase == "chunking" and eligibility_rows and not bool(
             eligibility_rows[0].get("eligible")
         ):
-            node_status = "skipped"
             eligibility = eligibility_rows[0]
-            skip_reason = str(eligibility.get("reason") or "configuration_not_eligible")
-            observed = eligibility.get("minimum_chunks_per_question")
-            required = eligibility.get("required_minimum")
-            if observed is not None and required is not None:
-                skip_reason += f": minimum observed={observed}, required={required}"
+            # Grid-search runs can deliberately include a below-threshold
+            # chunker. It is executable when every task has at least one
+            # chunk and its persisted task metrics are completed. Keep the
+            # threshold warning in the eligibility artifact, but do not
+            # overwrite a successfully executed branch as "skipped".
+            included_for_grid = (
+                bool(eligibility.get("execution_eligible"))
+                and metrics_statuses == {"completed"}
+            )
+            node_status = "completed" if included_for_grid else "skipped"
+            if not included_for_grid:
+                skip_reason = str(
+                    eligibility.get("reason") or "configuration_not_eligible"
+                )
+                observed = eligibility.get("minimum_chunks_per_question")
+                required = eligibility.get("required_minimum")
+                if observed is not None and required is not None:
+                    skip_reason += f": minimum observed={observed}, required={required}"
         elif phase == "query_processing":
             failed_transforms = []
             for metric_record in selected_metrics:
