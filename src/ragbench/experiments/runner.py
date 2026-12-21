@@ -839,6 +839,11 @@ def _run_question_major_phase(
     alignment_engine = GroundTruthAlignmentEngine(samples)
     alignment_cache: dict[str, Any] = {}
     index_build_observations: list[dict[str, Any]] = []
+    vector_similarity_count = len({
+        str(cfg.retrieval_similarity or "cosine")
+        for cfg in configs
+        if phase == "retrieval" and cfg.retrieval in {"dense", "hybrid"}
+    })
 
     for question_id, sample in enumerate(samples):
         task_id = str(
@@ -1082,9 +1087,7 @@ def _run_question_major_phase(
         result["question_major_execution"] = {
             "execution_order": "question_then_configuration",
             "index_scope": "one_physical_index_per_question",
-            "vector_indexes_built_per_question": (
-                len(vector_similarities) if samples else 0
-            ),
+            "vector_indexes_built_per_question": vector_similarity_count,
             "dense_hybrid_index_reused_by_similarity": True,
             "gold_alignments_precomputed": len(alignment_cache),
             "question_count": len(samples),
