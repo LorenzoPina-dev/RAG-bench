@@ -259,6 +259,7 @@ def valuta_su_dataset(
     dataset_load_and_audit_s: Optional[float] = None,
     dataset_load_and_normalize_s: Optional[float] = None,
     alignment_cache: Optional[Dict[str, Any]] = None,
+    task_metric_cache: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     cfg = pipeline.cfg
     k = cfg.k_effettivo
@@ -335,7 +336,24 @@ def valuta_su_dataset(
                 if int((node.metadata or {}).get("question_id", -1)) == idx
             ]
         )
-        common_embedding_state = valuta_embedding_comune(task_nodes)
+        task_cache_prefix = stable_hash({
+            "task_id": str(
+                getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
+            ),
+            "chunk_ids": [
+                str((getattr(node, "metadata", {}) or {}).get("chunk_id") or "")
+                for node in task_nodes
+            ],
+        }, 64)
+        embedding_common_key = f"{task_cache_prefix}:embedding-common"
+        common_embedding_state = (
+            task_metric_cache.get(embedding_common_key)
+            if task_metric_cache is not None else None
+        )
+        if common_embedding_state is None:
+            common_embedding_state = valuta_embedding_comune(task_nodes)
+            if task_metric_cache is not None:
+                task_metric_cache[embedding_common_key] = common_embedding_state
 
         # The retrieval run is shared: each annotator evaluates the exact same
         # ranked chunks against an independent gold set. Never union qrels.
@@ -368,27 +386,60 @@ def valuta_su_dataset(
                 # that need a representative structure; it is not a pooled
                 # or canonical metric pass.
                 alignment = variant_alignment
+            alignment_key = _gold_alignment_cache_key(
+                sample, alignment_nodes, variant
+            )
             if common_chunking_state is None:
-                common_chunking_state = valuta_chunking_comune(
-                    sample.documents,
-                    task_nodes,
-                    cfg,
-                    alignment=variant_alignment,
-                    task_id=str(getattr(sample, "task_id", "") or ""),
+                chunking_common_key = stable_hash({
+                    "task_cache_prefix": task_cache_prefix,
+                    "chunker": cfg.chunker,
+                    "chunker_kwargs": cfg.chunker_kwargs,
+                    "reference_gold_alignment": alignment_key,
+                    "kind": "chunking-common",
+                }, 64)
+                common_chunking_state = (
+                    task_metric_cache.get(chunking_common_key)
+                    if task_metric_cache is not None else None
                 )
+                if common_chunking_state is None:
+                    common_chunking_state = valuta_chunking_comune(
+                        sample.documents,
+                        task_nodes,
+                        cfg,
+                        alignment=variant_alignment,
+                        task_id=str(getattr(sample, "task_id", "") or ""),
+                    )
+                    if task_metric_cache is not None:
+                        task_metric_cache[chunking_common_key] = common_chunking_state
             variant_retrieval = valuta_retrieval(
                 retrieved_ids, variant_alignment, k, cfg.retrieval_mode
             )
-            variant_chunking_gold = valuta_chunking_gold(
-                sample.documents, task_nodes, variant_alignment, common_chunking_state
+            chunking_gold_key = f"{alignment_key}:chunking-gold"
+            variant_chunking_gold = (
+                task_metric_cache.get(chunking_gold_key)
+                if task_metric_cache is not None else None
             )
+            if variant_chunking_gold is None:
+                variant_chunking_gold = valuta_chunking_gold(
+                    sample.documents, task_nodes, variant_alignment, common_chunking_state
+                )
+                if task_metric_cache is not None:
+                    task_metric_cache[chunking_gold_key] = variant_chunking_gold
             variant_chunking = {
                 **common_chunking_state["metrics"],
                 "gold": variant_chunking_gold,
             }
-            variant_embedding_gold = valuta_embedding_gold(
-                task_nodes, variant_alignment, common_embedding_state
+            embedding_gold_key = f"{alignment_key}:embedding-gold"
+            variant_embedding_gold = (
+                task_metric_cache.get(embedding_gold_key)
+                if task_metric_cache is not None else None
             )
+            if variant_embedding_gold is None:
+                variant_embedding_gold = valuta_embedding_gold(
+                    task_nodes, variant_alignment, common_embedding_state
+                )
+                if task_metric_cache is not None:
+                    task_metric_cache[embedding_gold_key] = variant_embedding_gold
             variant_embedding = {
                 **common_embedding_state["metrics"],
                 **variant_embedding_gold,
