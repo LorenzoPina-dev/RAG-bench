@@ -85,8 +85,22 @@
     const constraints = Object.entries(selectedConfigurations || {})
       .filter(([, configurationId]) => Boolean(configurationId));
     return (sequences || []).find((sequence) => constraints.every(
-      ([phaseKey, configurationId]) =>
-        selectedConfigurationId(sequence, phaseKey) === String(configurationId)
+      ([phaseKey, configurationId]) => {
+        const actualId = selectedConfigurationId(sequence, phaseKey);
+        if (actualId === String(configurationId)) return true;
+        // Sparse/BM25 retrieval does not consume an embedding artifact.
+        // Preserve the selected embedding constraint for dense/hybrid paths,
+        // but do not reject a valid sparse lineage merely because it has no
+        // embedding ancestor.
+        if (phaseKey === 'embedding' && !actualId) {
+          const retrievalStrategy = String(
+            (sequence.strategies || {}).retrieval ||
+            (sequence.techniques || {}).retrieval || ''
+          ).toLowerCase().replace(/_/g, '-');
+          return !retrievalStrategy || retrievalStrategy === 'sparse';
+        }
+        return false;
+      }
     )) || null;
   }
 
