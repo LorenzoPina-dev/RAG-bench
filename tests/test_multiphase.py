@@ -741,3 +741,63 @@ def test_explicit_query_processing_selection_rejects_partial_transform_failure(t
             "query_processing",
             {"query_processing": ["rewriting-1"]},
         )
+
+
+
+def test_grid_search_can_select_chunkers_below_the_recommended_minimum():
+    from ragbench.experiments.upstream_selection import (
+        SelectionPolicy,
+        select_upstream_configurations,
+    )
+
+    def metric_record(configuration_id, eligible, score):
+        return {
+            "configuration_id": configuration_id,
+            "example_id": "task-1",
+            "strategy": "fixed" if configuration_id == "chunk-small" else "recursive",
+            "status": "completed",
+            "metrics": {
+                "chunking_eligibility": {"eligible": eligible},
+                "by_annotator": {
+                    "GPT": {
+                        "gold": {
+                            "gold_span_integrity_single_chunk": score,
+                            "gold_span_coverage": score,
+                        }
+                    }
+                },
+                "chunking": {
+                    "integrity": {
+                        "sentence_boundary_preservation_rate": score,
+                    },
+                    "gold": {
+                        "gold_sentence_fragmentation_rate": 1.0 - score,
+                    },
+                    "overlap_redundancy": {
+                        "word_duplication_rate": 1.0 - score,
+                        "unique_source_word_coverage": score,
+                    },
+                },
+            },
+        }
+
+    records = [
+        metric_record("chunk-small", False, 0.65),
+        metric_record("chunk-valid", True, 0.90),
+    ]
+
+    ordinary_selection = select_upstream_configurations(
+        records,
+        "chunking",
+        SelectionPolicy(mode="all"),
+    )
+    grid_selection = select_upstream_configurations(
+        records,
+        "chunking",
+        SelectionPolicy(mode="all", include_ineligible=True),
+    )
+
+    assert [row["configuration_id"] for row in ordinary_selection] == ["chunk-valid"]
+    assert {row["configuration_id"] for row in grid_selection} == {
+        "chunk-small", "chunk-valid"
+    }
