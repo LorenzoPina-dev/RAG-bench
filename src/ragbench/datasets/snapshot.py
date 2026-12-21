@@ -235,13 +235,20 @@ def persist_dataset_snapshot(
             or (getattr(sample, "metadata", None) or {}).get("gold_variants")
             or []
         )
+        span_models = {
+            str(key).split("|", 1)[0] or "Gold" for key in spans
+        }
+        if not span_models:
+            span_models = {
+                str(variant.get("generation_model_name")
+                    or variant.get("annotating_model_name") or "").strip()
+                for variant in variants
+            } - {""}
         records.append({
             "task_id": task_id,
             "question": str(getattr(sample, "question", "") or ""),
             "documents": documents,
-            "gold_models": sorted({
-                str(key).split("|", 1)[0] or "Gold" for key in spans
-            }),
+            "gold_models": sorted(span_models),
             "gold_variant_count": len(variants),
             "response_variants": response_variants,
             "gold_source_spans": spans,
