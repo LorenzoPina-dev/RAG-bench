@@ -1930,6 +1930,7 @@ def create_app(
                 "query_processing": "all",
                 "retrieval": "all",
                 "reranking": "all",
+                "prompting": "all",
             },
             # Studio grid searches include chunkers below the recommended
             # 20-chunk threshold when they still produce at least one chunk
