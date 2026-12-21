@@ -1226,8 +1226,14 @@ def build_live_analytics(
     seen_nodes: set[str] = set()
     chunking_rows: list[dict[str, Any]] = []
     phase_rows: list[dict[str, Any]] = []
+    branch_failures: list[dict[str, Any]] = []
 
     for store_path, metadata in stores:
+        branch_failures.extend(
+            dict(item)
+            for item in (metadata.get("branch_failures") or [])
+            if isinstance(item, Mapping)
+        )
         stages = metadata.get("stages") or {}
         by_artifact = {
             str(stage.get("artifact_id")): (str(name), stage)
@@ -1668,15 +1674,45 @@ def build_live_analytics(
         and int(row.get("task_count") or 0) > 0
         and row.get("upstream_chunker_configuration_id")
     }
-    missing_chunkers = [
-        {
-            "configuration_id": str(row.get("configuration_id") or ""),
+    failure_by_chunker = {
+        str(item.get("configuration_id") or ""): item
+        for item in branch_failures
+        if item.get("upstream_phase") == "chunking"
+    }
+    embedding_row_by_chunker = {
+        str(row.get("upstream_chunker_configuration_id") or ""): row
+        for row in phase_rows
+        if row.get("phase") == "embedding"
+        and row.get("upstream_chunker_configuration_id")
+    }
+    missing_chunkers = []
+    for row in expected_chunkers:
+        configuration_id = str(row.get("configuration_id") or "")
+        if configuration_id in embedded_chunker_ids:
+            continue
+        failed_branch = failure_by_chunker.get(configuration_id) or {}
+        embedding_row = embedding_row_by_chunker.get(configuration_id) or {}
+        missing_chunkers.append({
+            "configuration_id": configuration_id,
             "strategy": str(row.get("strategy") or "unknown"),
-            "label": str(row.get("label") or row.get("configuration_id") or ""),
-        }
-        for row in expected_chunkers
-        if str(row.get("configuration_id") or "") not in embedded_chunker_ids
-    ]
+            "label": str(row.get("label") or configuration_id),
+            "embedding_status": (
+                str(embedding_row.get("status"))
+                if embedding_row else (
+                    "failed" if failed_branch else "not_created"
+                )
+            ),
+            "branch_experiment_id": (
+                failed_branch.get("experiment_id")
+                or embedding_row.get("experiment_id")
+            ),
+            "failure_reason": (
+                failed_branch.get("error")
+                or embedding_row.get("skip_reason")
+            ),
+            "failure_type": failed_branch.get("error_type"),
+            "failed_phase": failed_branch.get("phase"),
+        })
     embedding_chunker_coverage = {
         "expected": len(expected_chunkers),
         "embedded": len({
@@ -1712,6 +1748,7 @@ def build_live_analytics(
         "chunking": chunking_rows,
         "phases": phase_rows,
         "embedding_chunker_coverage": embedding_chunker_coverage,
+        "branch_failures": branch_failures,
     }
 
 
