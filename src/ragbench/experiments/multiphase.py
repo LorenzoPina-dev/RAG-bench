@@ -635,6 +635,7 @@ def run_benchmark_candidates(
             result["next"] = execute(store, next_index, next_chunk_id, next_upstream)
             return result
 
+        branch_failures: list[dict[str, Any]] = []
         for candidate in selected:
             chosen_id = str(candidate["configuration_id"])
             child_id = _branch_id(store.experiment_id, phase, chosen_id)
@@ -648,24 +649,55 @@ def run_benchmark_candidates(
                 },
                 resume=resume,
             )
+
+            # Publish each attempted branch immediately. If a later child fails,
+            # the parent still exposes every branch already created, including
+            # the failed one, to progress and live-analytics readers.
+            branch_ids.append(child_id)
+            store.metadata["branch_experiments"] = list(
+                dict.fromkeys([
+                    *(store.metadata.get("branch_experiments") or []),
+                    child_id,
+                ])
+            )
+            store._save_metadata()
+
             next_chunk_id = chosen_id if phase == "chunking" else chunk_configuration_id
             try:
                 child_result = execute(
                     child, next_index, next_chunk_id,
                     {**dict(upstream_ids or {}), phase: chosen_id},
                 )
-            except Exception:
+            except Exception as exc:
                 child.finish("failed")
-                raise
-            branch_ids.append(child_id)
+                failure = {
+                    "phase": requested[next_index],
+                    "upstream_phase": phase,
+                    "configuration_id": chosen_id,
+                    "experiment_id": child_id,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                }
+                branch_failures.append(failure)
+                store.metadata.setdefault("branch_failures", []).append(failure)
+                result.setdefault("branches", []).append({
+                    "experiment_id": child_id,
+                    "configuration_id": chosen_id,
+                    "error": failure,
+                })
+                store._save_metadata()
+                continue
             result.setdefault("branches", []).append(
                 {"experiment_id": child_id, "configuration_id": chosen_id, "result": child_result}
             )
+
         store.metadata["branch_experiments"] = list(
             dict.fromkeys([*(store.metadata.get("branch_experiments") or []), *branch_ids])
         )
+        if branch_failures:
+            result["branch_failures"] = branch_failures
         store._save_metadata()
-        store.finish()
+        store.finish("failed" if branch_failures else "completed")
         return result
 
     def _query_processing_downstream_selection(
