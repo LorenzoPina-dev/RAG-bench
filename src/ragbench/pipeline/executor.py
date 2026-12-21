@@ -324,7 +324,7 @@ class PipelineRAG:
 
     def _riga(self, livello: str, sample_id: Optional[str]) -> Optional[Dict[str, Any]]:
         """Riga salvata del livello per un campione, se disponibile."""
-        if self._disable_artifact_cache or not sample_id:
+        if getattr(self, "_disable_artifact_cache", False) or not sample_id:
             return None
         righe = getattr(self, "_righe", None) or {}
         return (righe.get(livello) or {}).get(sample_id)
@@ -359,7 +359,7 @@ class PipelineRAG:
         contenuto: Dict[str, Any],
     ) -> None:
         """Salva la riga del livello e la tiene in memoria per i riusi successivi."""
-        if self._disable_artifact_cache:
+        if getattr(self, "_disable_artifact_cache", False):
             return
         righe = getattr(self, "_righe", None)
         if not sample_id or righe is None:
