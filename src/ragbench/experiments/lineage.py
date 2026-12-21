@@ -133,8 +133,12 @@ def record_configuration_node(
     }
     if failure_reason:
         node["failure_reason"] = failure_reason
-    if skip_reason or existing.get("skip_reason"):
-        node["skip_reason"] = skip_reason or existing.get("skip_reason")
+    if skip_reason:
+        node["skip_reason"] = skip_reason
+    elif status == "completed":
+        node.pop("skip_reason", None)
+    elif existing.get("skip_reason"):
+        node["skip_reason"] = existing["skip_reason"]
     nodes[node_id] = node
     store._save_metadata()
     return node
