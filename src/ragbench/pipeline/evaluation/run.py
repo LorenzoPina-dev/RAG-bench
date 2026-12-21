@@ -313,7 +313,12 @@ def valuta_su_dataset(
 
         t0 = time.perf_counter()
         esito = pipeline.esegui(question, question_id=idx)
-        totale = time.perf_counter() - t0
+        execution_elapsed = time.perf_counter() - t0
+        # Question-major staged runs construct the isolated index before the
+        # technique executes. Keep that cost visible and include it in the
+        # per-configuration end-to-end latency.
+        index_build_elapsed = esito.timings.get("index_build_s") or 0.0
+        totale = execution_elapsed + float(index_build_elapsed)
         latency_scope = _latency_scope(cfg, esito)
         latenze.append(totale)
         profiler.registra("total_observed", totale)
@@ -1017,7 +1022,11 @@ def valuta_su_dataset(
                 int(item.get("estimated_chunk_text_bytes_utf8") or 0)
                 for item in per_question_index_builds
             ),
-            "per_question_index_build_scope": "per_query_temporary_index_construction_included_in_retrieval_latency",
+            "per_question_index_build_scope": (
+                "isolated_index_prebuilt_per_task_and_similarity; "
+                "shared_by_compatible_dense_hybrid_configs; separately_reported "
+                "and included in per-configuration total latency"
+            ),
         })
 
     risultato = {
