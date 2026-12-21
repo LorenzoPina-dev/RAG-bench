@@ -639,16 +639,36 @@ def run_benchmark_candidates(
         for candidate in selected:
             chosen_id = str(candidate["configuration_id"])
             child_id = _branch_id(store.experiment_id, phase, chosen_id)
-            child = _copy_completed_prefix(
-                store, child_id, output_dir,
-                branch_metadata={
-                    "parent_experiment_id": store.experiment_id,
-                    "branch_from_phase": phase,
-                    "branch_configuration_id": chosen_id,
-                    "branch_selection": _policy_dict(effective_selection[phase]),
-                },
-                resume=resume,
-            )
+            try:
+                child = _copy_completed_prefix(
+                    store, child_id, output_dir,
+                    branch_metadata={
+                        "parent_experiment_id": store.experiment_id,
+                        "branch_from_phase": phase,
+                        "branch_configuration_id": chosen_id,
+                        "branch_selection": _policy_dict(effective_selection[phase]),
+                    },
+                    resume=resume,
+                )
+            except Exception as exc:
+                failure = {
+                    "phase": requested[next_index],
+                    "upstream_phase": phase,
+                    "configuration_id": chosen_id,
+                    "experiment_id": child_id,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                    "stage": "branch_initialization",
+                }
+                branch_failures.append(failure)
+                store.metadata.setdefault("branch_failures", []).append(failure)
+                result.setdefault("branches", []).append({
+                    "experiment_id": child_id,
+                    "configuration_id": chosen_id,
+                    "error": failure,
+                })
+                store._save_metadata()
+                continue
 
             # Publish each attempted branch immediately. If a later child fails,
             # the parent still exposes every branch already created, including
