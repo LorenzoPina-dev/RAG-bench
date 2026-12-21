@@ -490,7 +490,7 @@
     if (!comparisonEnabled) {
       content = renderPhase(phase, primaryPayload, '-primary');
     } else if (primary && secondary && primary.sequence && secondary.sequence &&
-        primaryNode === secondaryNode) {
+        primaryNode && primaryNode === secondaryNode) {
       content = '<div class="flow-shared-note">Questa fase usa lo stesso nodo persistito per entrambi i rami.</div>' +
         renderPhase(phase, primaryPayload || secondaryPayload, '-shared');
     } else {
