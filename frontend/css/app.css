@@ -805,6 +805,22 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
   letter-spacing: 0.04em;
   color: var(--ink-muted);
 }
+.studio-grid-toggle {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  max-width: 290px;
+  cursor: pointer;
+}
+.studio-grid-toggle input {
+  margin: 0;
+  accent-color: var(--accent, #2563eb);
+}
+.studio-grid-toggle .control-label {
+  text-transform: none;
+  letter-spacing: 0;
+  line-height: 1.35;
+}
 .phase-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -1347,4 +1363,49 @@ p.protocol-copy { font-size: 11.5px; line-height: 1.6; margin: 0 0 8px; }
   .flow-chunk-meta { flex-basis: calc(100% - 55px); }
   .flow-chunk-head > .flow-gold-badges { margin-left: 47px; }
   .flow-stepper { margin-left: -2px; margin-right: -2px; }
+}
+
+
+/* End-to-end technique selection and parallel lineage branches. */
+.flow-controls { grid-template-columns: minmax(240px, 1fr) minmax(0, 2fr); }
+.flow-technique-controls { margin-bottom: 14px; }
+.flow-technique-grid { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.flow-technique-row {
+  align-items: center; border-bottom: 1px solid var(--bench-border);
+  display: grid; gap: 10px; grid-template-columns: minmax(120px, .7fr) minmax(0, 1.4fr) minmax(0, 1.4fr);
+  padding: 8px 0;
+}
+.flow-technique-row:last-child { border-bottom: 0; }
+.flow-technique-row > strong { color: var(--bench-ink); font-size: 11px; }
+.flow-technique-select { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.flow-technique-select > span {
+  color: var(--bench-muted); font-size: 9px; font-weight: 760;
+  letter-spacing: .35px; text-transform: uppercase;
+}
+.flow-technique-select .flow-select { font-size: 10.5px; min-height: 34px; }
+.flow-phase-block { scroll-margin-top: 18px; }
+.flow-branch-pair {
+  align-items: start; display: grid; gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.flow-branch-column { min-width: 0; }
+.flow-branch-label {
+  background: #f2f5fa; border: 1px solid var(--bench-border); border-radius: 7px;
+  color: var(--bench-ink); font-size: 9px; font-weight: 800;
+  line-height: 1.4; margin: 0 0 8px; overflow-wrap: anywhere; padding: 8px 10px;
+}
+.flow-shared-note {
+  background: #f5f8fd; border: 1px solid #e6edf7; border-radius: 7px;
+  color: var(--bench-muted); font-size: 10px; margin: 0 0 8px; padding: 8px 10px;
+}
+.flow-branch-missing {
+  background: #fff8eb; border: 1px solid #f1dfb8; border-radius: 8px;
+  color: #825b14; font-size: 10.5px; line-height: 1.5; padding: 12px;
+}
+@media (max-width: 1000px) {
+  .flow-technique-row { grid-template-columns: minmax(100px, .65fr) minmax(0, 1.5fr) minmax(0, 1.5fr); }
+}
+@media (max-width: 720px) {
+  .flow-technique-row { align-items: stretch; grid-template-columns: minmax(0, 1fr); }
+  .flow-branch-pair { grid-template-columns: minmax(0, 1fr); }
 }

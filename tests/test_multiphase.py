@@ -699,6 +699,379 @@ def test_configuration_plan_persists_exact_runnable_ids_and_rejects_stale_ids():
 
 
 
+
+def test_grid_all_selection_keeps_completed_chunkers_without_rankable_metrics():
+    from ragbench.experiments.upstream_selection import (
+        SelectionPolicy,
+        select_upstream_configurations,
+    )
+
+    configuration_ids = ["fixed", "recursive", "sentence", "semantic"]
+    records = []
+    for configuration_id in configuration_ids:
+        for index in range(152):
+            metrics = {
+                "chunking_eligibility": {"eligible": True},
+            }
+            # Only one technique exposes the full scalar metric set required
+            # by ranking. All four have 152 completed task records and are
+            # eligible for downstream execution.
+            if configuration_id == "fixed":
+                metrics.update({
+                    "by_annotator": {
+                        "GPT": {
+                            "gold": {
+                                "gold_span_integrity_single_chunk": 0.8,
+                                "gold_span_coverage": 0.9,
+                            }
+                        }
+                    },
+                    "chunking": {
+                        "integrity": {
+                            "sentence_boundary_preservation_rate": 0.8,
+                        },
+                        "gold": {
+                            "gold_sentence_fragmentation_rate": 0.2,
+                        },
+                        "overlap_redundancy": {
+                            "word_duplication_rate": 0.1,
+                            "unique_source_word_coverage": 0.9,
+                        },
+                    },
+                })
+            records.append({
+                "configuration_id": configuration_id,
+                "example_id": f"task-{index}",
+                "strategy": configuration_id,
+                "status": "completed",
+                "metrics": metrics,
+            })
+
+    selected = select_upstream_configurations(
+        records,
+        "chunking",
+        SelectionPolicy(mode="all"),
+    )
+
+    assert {row["configuration_id"] for row in selected} == set(configuration_ids)
+    assert all(row["n"] == 152 for row in selected)
+    assert all(
+        row["selection_reason"]
+        == "all_completed_configurations_without_metric_ranking"
+        for row in selected
+    )
+
+
+
+def test_grid_search_runs_embedding_once_per_selected_chunker(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import ragbench.api as api
+    import ragbench.datasets.snapshot as dataset_snapshot
+    import ragbench.experiments.multiphase as multiphase
+    from ragbench.core.configuration import BenchmarkConfig, ExperimentSettings
+    from ragbench.experiments.lineage import record_configuration_node
+    from ragbench.experiments.upstream_selection import SelectionPolicy
+
+    settings = ExperimentSettings(
+        name="four-chunker-grid",
+        output_dir=str(tmp_path),
+        seed=7,
+        mode="staged",
+        dataset_id="ragbench",
+        revision="rev-1",
+        subsets=("techqa",),
+        split_roles={"comparison": "validation"},
+        minimum_chunks_per_question=20,
+        expected_sentence_gold_counts={},
+        embedding_model="BAAI/bge-small-en-v1.5",
+        llm="test-llm",
+    )
+    benchmark = BenchmarkConfig(
+        settings=settings,
+        grids={
+            "chunking": {
+                "fixed": {"variants": [{"chunk_size": 64, "chunk_overlap": 12}]},
+                "recursive": {"variants": [{"chunk_size": 64, "chunk_overlap": 12}]},
+                "sentence": {"variants": [{"sentences_per_chunk": 2}]},
+                "semantic": {"variants": [{"breakpoint_percentile_threshold": 95}]},
+            },
+            "embedding": {"embedding": {"batch_size": 64}},
+            "query_processing": {},
+            "retrieval": {},
+            "reranking": {},
+            "prompting": {},
+        },
+        config_dir=tmp_path,
+        default_phases=("chunking", "embedding"),
+    )
+    samples = [
+        SimpleNamespace(
+            task_id=f"task-{index}",
+            sample_id=f"task-{index}",
+            question=f"Question {index}?",
+            documents=[f"Document content for task {index}."],
+            gold_variants=[],
+            relevant_sentence_ids=[],
+            utilized_sentence_ids=[],
+            metadata={},
+        )
+        for index in range(2)
+    ]
+    monkeypatch.setattr(multiphase, "load_benchmark_config", lambda config_dir=None: benchmark)
+    monkeypatch.setattr(multiphase, "preflight", lambda config: {})
+    monkeypatch.setattr(api, "load_samples", lambda *args, **kwargs: list(samples))
+    monkeypatch.setattr(
+        dataset_snapshot,
+        "persist_dataset_snapshot",
+        lambda *args, **kwargs: {"schema_version": 1, "sample_count": len(samples)},
+    )
+    monkeypatch.setattr(
+        "ragbench.datasets.content_identity.build_content_catalog",
+        lambda _samples: {"summary": {}},
+    )
+    from ragbench.storage import content_cache
+    monkeypatch.setattr(content_cache, "save_content_catalog", lambda *args, **kwargs: "catalog.json")
+
+    chunker_rows = [
+        row for row in generate_phase_configs(benchmark, "chunking")
+        if row.get("runnable", True)
+    ]
+    embedding_row = generate_phase_configs(benchmark, "embedding")[0]
+    embedding_calls = []
+
+    def fake_prepare_chunk_input(store, phase_samples, subset, configuration_id):
+        del phase_samples, subset
+        return {
+            "configuration_id": configuration_id,
+            "artifact_id": f"chunk-artifact-{configuration_id}",
+            "records": [{
+                "configuration_id": configuration_id,
+                "chunk_id": f"chunk-{configuration_id}",
+                "text": f"Chunk generated by {configuration_id}",
+            }],
+        }
+
+    def fake_run_benchmark_phase(
+        phase,
+        phase_samples,
+        *,
+        benchmark_config,
+        configuration_ids=None,
+        store,
+        input_artifact_id=None,
+        chunk_records=None,
+        chunk_configuration_id=None,
+        **kwargs,
+    ):
+        del kwargs
+        if phase == "chunking":
+            metrics = []
+            for row in chunker_rows:
+                config_id = str(row["configuration_id"])
+                for sample in phase_samples:
+                    record_metrics = {
+                        "chunking_eligibility": {"eligible": True},
+                    }
+                    # Only one chunker has sufficient finite scalar metrics
+                    # for ranking. Every chunker is nevertheless completed
+                    # and has one metric record per selected task.
+                    if config_id == str(chunker_rows[0]["configuration_id"]):
+                        record_metrics.update({
+                            "by_annotator": {
+                                "GPT": {
+                                    "gold": {
+                                        "gold_span_integrity_single_chunk": 0.8,
+                                        "gold_span_coverage": 0.9,
+                                    }
+                                }
+                            },
+                            "chunking": {
+                                "integrity": {
+                                    "sentence_boundary_preservation_rate": 0.8,
+                                },
+                                "gold": {
+                                    "gold_sentence_fragmentation_rate": 0.2,
+                                },
+                                "overlap_redundancy": {
+                                    "word_duplication_rate": 0.1,
+                                    "unique_source_word_coverage": 0.9,
+                                },
+                            },
+                        })
+                    metrics.append({
+                        "configuration_id": config_id,
+                        "example_id": sample.task_id,
+                        "strategy": row["strategy"],
+                        "status": "completed",
+                        "metrics": record_metrics,
+                    })
+                chunk_artifact_id = store.write_parquet(
+                    "chunking",
+                    f"chunks_{config_id}",
+                    [{
+                        "configuration_id": config_id,
+                        "chunk_id": f"chunk-{config_id}",
+                        "text": f"Chunk generated by {config_id}",
+                    }],
+                    configuration_id=config_id,
+                    input_artifact_ids=["dataset-input"],
+                )
+                config_metrics = [
+                    item for item in metrics
+                    if item["configuration_id"] == config_id
+                ]
+                metrics_artifact_id = store.write_parquet(
+                    "chunking",
+                    f"metrics_{config_id}",
+                    config_metrics,
+                    configuration_id=config_id,
+                    input_artifact_ids=["dataset-input"],
+                )
+                record_configuration_node(
+                    store,
+                    phase="chunking",
+                    configuration_id=config_id,
+                    configuration=row["configuration"],
+                    strategy=row["strategy"],
+                    input_artifact_ids=["dataset-input"],
+                    output_artifact_ids=[chunk_artifact_id, metrics_artifact_id],
+                    metrics_artifact_id=metrics_artifact_id,
+                    status="completed",
+                )
+            aggregate_metrics_id = store.write_parquet(
+                "chunking",
+                "metrics",
+                metrics,
+                configuration_id="chunking-grid",
+                input_artifact_ids=["dataset-input"],
+            )
+            return {
+                "experiment_id": store.experiment_id,
+                "phase": "chunking",
+                "artifact_id": aggregate_metrics_id,
+                "results": [],
+            }
+
+        assert phase == "embedding"
+        assert configuration_ids is None
+        assert chunk_records
+        assert input_artifact_id == f"chunk-artifact-{chunk_configuration_id}"
+        embedding_calls.append({
+            "store_id": store.experiment_id,
+            "chunk_configuration_id": chunk_configuration_id,
+            "input_artifact_id": input_artifact_id,
+            "chunk_ids": [row["chunk_id"] for row in chunk_records],
+        })
+        metrics = [
+            {
+                "configuration_id": embedding_row["configuration_id"],
+                "example_id": sample.task_id,
+                "strategy": "embedding",
+                "status": "completed",
+                "execution_time": 0.0,
+                "metrics": {"embedding": {"invalid_vector_rate": 0.0}},
+            }
+            for sample in phase_samples
+        ]
+        metrics_artifact_id = store.write_parquet(
+            "embedding",
+            "metrics",
+            metrics,
+            configuration_id="embedding-grid",
+            input_artifact_ids=[input_artifact_id],
+        )
+        summary_artifact_id = store.write_parquet(
+            "embedding",
+            "configuration_summary",
+            [{
+                "configuration_id": embedding_row["configuration_id"],
+                "chunks": 1,
+                "unique_texts": 1,
+                "computed_unique_texts": 0,
+                "cache_hits": 1,
+                "batch_count": 0,
+                "resource_measurement_status": (
+                    "no_embedding_batches_executed_cache_only"
+                ),
+            }],
+            configuration_id="embedding-grid",
+            input_artifact_ids=[input_artifact_id],
+        )
+        record_configuration_node(
+            store,
+            phase="embedding",
+            configuration_id=str(embedding_row["configuration_id"]),
+            configuration=embedding_row["configuration"],
+            strategy="embedding",
+            input_artifact_ids=[input_artifact_id],
+            output_artifact_ids=[metrics_artifact_id, summary_artifact_id],
+            metrics_artifact_id=metrics_artifact_id,
+            status="completed",
+        )
+        return {
+            "experiment_id": store.experiment_id,
+            "phase": "embedding",
+            "artifact_id": metrics_artifact_id,
+            "results": [],
+        }
+
+    monkeypatch.setattr(multiphase, "prepare_chunk_input", fake_prepare_chunk_input)
+    monkeypatch.setattr(multiphase, "run_benchmark_phase", fake_run_benchmark_phase)
+
+    result = multiphase.run_benchmark_candidates(
+        subset="techqa",
+        split_role="comparison",
+        phases=["chunking", "embedding"],
+        num_samples=0,
+        selection={
+            "chunking": SelectionPolicy(mode="all"),
+            "embedding": SelectionPolicy(mode="all"),
+        },
+        output_root=str(tmp_path),
+        experiment_id="four-chunker-grid",
+        esegui_ragas=False,
+    )
+
+    expected_chunkers = {str(row["configuration_id"]) for row in chunker_rows}
+    assert len(embedding_calls) == 4
+    assert {call["chunk_configuration_id"] for call in embedding_calls} == expected_chunkers
+    assert len({call["input_artifact_id"] for call in embedding_calls}) == 4
+    assert all(len(call["chunk_ids"]) == 1 for call in embedding_calls)
+
+    assert len(result["branch_experiments"]) == 4
+    for branch_id in result["branch_experiments"]:
+        branch = ExperimentStore(tmp_path, branch_id, resume=True)
+        embedding_metrics = branch.read_parquet("embedding", "metrics")
+        assert len(embedding_metrics) == len(samples)
+        assert {
+            record["configuration_id"] for record in embedding_metrics
+        } == {str(embedding_row["configuration_id"])}
+
+    # The live dashboard must retain all four same-model embedding rows:
+    # each row is distinguished by its upstream chunking branch/input.
+    from ragbench.experiments.live_analytics import build_live_analytics
+    from ragbench.experiments.runtime import _stores
+
+    analytics = build_live_analytics(
+        tmp_path,
+        "four-chunker-grid",
+        _stores(tmp_path, "four-chunker-grid"),
+    )
+    embedding_rows = [
+        row for row in analytics["phases"] if row["phase"] == "embedding"
+    ]
+    assert len(embedding_rows) == 4
+    assert {row["branch"] for row in embedding_rows} == expected_chunkers
+    assert {
+        row["configuration_id"] for row in embedding_rows
+    } == {str(embedding_row["configuration_id"])}
+    assert all(
+        "Cache-only" in row["metrics_diagnostic"]
+        for row in embedding_rows
+    )
+
+
 def test_explicit_query_processing_selection_rejects_partial_transform_failure(tmp_path):
     import pytest
 
@@ -741,3 +1114,63 @@ def test_explicit_query_processing_selection_rejects_partial_transform_failure(t
             "query_processing",
             {"query_processing": ["rewriting-1"]},
         )
+
+
+
+def test_grid_search_can_select_chunkers_below_the_recommended_minimum():
+    from ragbench.experiments.upstream_selection import (
+        SelectionPolicy,
+        select_upstream_configurations,
+    )
+
+    def metric_record(configuration_id, eligible, score):
+        return {
+            "configuration_id": configuration_id,
+            "example_id": "task-1",
+            "strategy": "fixed" if configuration_id == "chunk-small" else "recursive",
+            "status": "completed",
+            "metrics": {
+                "chunking_eligibility": {"eligible": eligible},
+                "by_annotator": {
+                    "GPT": {
+                        "gold": {
+                            "gold_span_integrity_single_chunk": score,
+                            "gold_span_coverage": score,
+                        }
+                    }
+                },
+                "chunking": {
+                    "integrity": {
+                        "sentence_boundary_preservation_rate": score,
+                    },
+                    "gold": {
+                        "gold_sentence_fragmentation_rate": 1.0 - score,
+                    },
+                    "overlap_redundancy": {
+                        "word_duplication_rate": 1.0 - score,
+                        "unique_source_word_coverage": score,
+                    },
+                },
+            },
+        }
+
+    records = [
+        metric_record("chunk-small", False, 0.65),
+        metric_record("chunk-valid", True, 0.90),
+    ]
+
+    ordinary_selection = select_upstream_configurations(
+        records,
+        "chunking",
+        SelectionPolicy(mode="all"),
+    )
+    grid_selection = select_upstream_configurations(
+        records,
+        "chunking",
+        SelectionPolicy(mode="all", include_ineligible=True),
+    )
+
+    assert [row["configuration_id"] for row in ordinary_selection] == ["chunk-valid"]
+    assert {row["configuration_id"] for row in grid_selection} == {
+        "chunk-small", "chunk-valid"
+    }

@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-from functools import lru_cache
 import threading
 import time
 from dataclasses import asdict, is_dataclass
@@ -225,29 +224,6 @@ def _phase_status(nodes: list[Mapping[str, Any]]) -> str:
     return "pending"
 
 
-@lru_cache(maxsize=24)
-def _cached_dataset_samples(subset: str, split: str, sample_limit: int, seed: int,
-                            dataset_id: str, revision: str) -> tuple[Any, ...]:
-    """Cache normalized samples so profile and click-through detail share one dataset load."""
-    from ragbench.api import load_samples
-    samples = load_samples(
-        subset, split=split, num_samples=sample_limit or None, seed=seed,
-        sampling="seeded", unique=True, dataset_id=dataset_id, revision=revision,
-    )
-    return tuple(samples)
-
-
-@lru_cache(maxsize=24)
-def _cached_dataset_profile(subset: str, split: str, sample_limit: int, seed: int,
-                            dataset_id: str, revision: str) -> dict[str, Any]:
-    """Cache token-aware dataset profiles by immutable dataset and sampling settings."""
-    from ragbench.datasets.profile import load_dataset_profile
-    return load_dataset_profile(
-        subset, split, sample_limit=sample_limit, seed=seed,
-        dataset_id=dataset_id, revision=revision,
-    )
-
-
 _FLOW_PHASE_ORDER = (
     "chunking",
     "embedding",
@@ -355,6 +331,21 @@ def _flow_sequence_catalog(nodes: list[Mapping[str, Any]]) -> list[dict[str, Any
             "label": "-".join(label_parts),
             "node_ids": {
                 phase: str(selected[phase]["node_id"])
+                for phase in _FLOW_PHASE_ORDER if phase in selected
+            },
+            # Expose immutable configuration identity separately from the
+            # human-readable technique. The UI can then select exact persisted
+            # variants (e.g. fixed/64 vs fixed/128) without inventing a run.
+            "configuration_ids": {
+                phase: str(selected[phase].get("configuration_id") or "")
+                for phase in _FLOW_PHASE_ORDER if phase in selected
+            },
+            "configurations": {
+                phase: dict(selected[phase].get("configuration") or {})
+                for phase in _FLOW_PHASE_ORDER if phase in selected
+            },
+            "strategies": {
+                phase: str(selected[phase].get("strategy") or "")
                 for phase in _FLOW_PHASE_ORDER if phase in selected
             },
             "techniques": techniques,
@@ -497,117 +488,80 @@ def create_app(
     # -------------------------- dataset analysis -------------------------
     @app.get("/api/dataset-analysis")
     def api_dataset_analysis(
+        experiment: str | None = Query(default=None),
         subset: str | None = Query(default=None),
-        role: str = Query(default="comparison"),
-        samples: int = Query(default=200, ge=0, le=50000),
+        role: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        subsets = tuple(getattr(settings, "subsets", ()) or ())
-        selected_subset = subset or (subsets[0] if subsets else "")
-        if selected_subset not in subsets:
-            raise HTTPException(status_code=400, detail=f"Dataset non supportato: {selected_subset or '(vuoto)'}.")
-        split_roles = dict(getattr(settings, "split_roles", {}) or {})
-        if role not in split_roles:
-            raise HTTPException(status_code=400, detail=f"Split role non valido: {role}")
-        split = str(split_roles[role])
-        seed = int(getattr(settings, "seed", 42))
-        try:
-            profile = _cached_dataset_profile(
-                selected_subset, split, samples, seed,
-                str(getattr(settings, "dataset_id", "")),
-                str(getattr(settings, "revision", "")),
-            )
-        except Exception as exc:
+        from ragbench.datasets.snapshot import load_dataset_snapshot
+
+        experiment_id = require_experiment(experiment)
+        snapshot = load_dataset_snapshot(root, experiment_id)
+        if snapshot is None:
             raise HTTPException(
-                status_code=502,
-                detail=f"Analisi dataset non riuscita: {type(exc).__name__}: {exc}",
-            ) from exc
-        profile_view = dict(profile)
-        task_rows = list(profile_view.get("tasks") or [])
-        profile_view["tasks_total"] = len(task_rows)
-        profile_view["tasks_truncated"] = len(task_rows) > 200
-        profile_view["tasks"] = task_rows[:200]
+                status_code=409,
+                detail=(
+                    "Questa run non contiene uno snapshot del dataset. "
+                    "Le run precedenti a questa versione devono essere rieseguite "
+                    "per rendere la UI indipendente da Hugging Face."
+                ),
+            )
+        identity = snapshot["identity"]
+        selected_subset = str(identity.get("subset") or "")
+        selected_role = str(identity.get("split_role") or "")
+        if subset and subset != selected_subset:
+            raise HTTPException(status_code=409, detail="Il dataset selezionato non coincide con lo snapshot della run.")
+        if role and role != selected_role:
+            raise HTTPException(status_code=409, detail="La partizione selezionata non coincide con lo snapshot della run.")
+        profile = dict(snapshot["profile"])
+        task_rows = list(profile.get("tasks") or [])
+        profile["tasks_total"] = len(task_rows)
+        profile["tasks_truncated"] = len(task_rows) > 200
+        profile["tasks"] = task_rows[:200]
+        split = str(identity.get("split") or "")
         return _jsonable({
-            "profile": profile_view, "subset": selected_subset, "role": role,
-            "split": split, "sample_limit": samples, "seed": seed,
-            "split_options": [
-                {"value": key, "label": SPLIT_ROLE_LABELS.get(str(key), str(key)), "split": str(value)}
-                for key, value in split_roles.items()
-            ],
-            "subsets": list(subsets),
+            "experiment_id": experiment_id,
+            "profile": profile,
+            "subset": selected_subset,
+            "role": selected_role,
+            "split": split,
+            "sample_limit": int(identity.get("sample_limit") or 0),
+            "sample_count": int(snapshot["manifest"].get("sample_count") or 0),
+            "seed": int(identity.get("seed") or 0),
+            "split_options": [{
+                "value": selected_role,
+                "label": SPLIT_ROLE_LABELS.get(selected_role, selected_role),
+                "split": split,
+            }],
+            "subsets": [selected_subset],
         })
+
 
     @app.get("/api/dataset-task")
     def api_dataset_task(
         task_id: str = Query(min_length=1, max_length=256),
-        subset: str | None = Query(default=None),
-        role: str = Query(default="comparison"),
-        samples: int = Query(default=200, ge=0, le=50000),
+        experiment: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        from ragbench.datasets.profile import build_dataset_task_detail
-        from ragbench.storage.content_cache import (
-            load_analysis_artifact, save_analysis_artifact,
-        )
+        from ragbench.datasets.snapshot import load_dataset_snapshot, load_dataset_task
 
-        subsets = tuple(getattr(settings, "subsets", ()) or ())
-        selected_subset = subset or (subsets[0] if subsets else "")
-        if selected_subset not in subsets:
-            raise HTTPException(status_code=400, detail=f"Dataset non supportato: {selected_subset or '(vuoto)'}.")
-        split_roles = dict(getattr(settings, "split_roles", {}) or {})
-        if role not in split_roles:
-            raise HTTPException(status_code=400, detail=f"Split role non valido: {role}")
-        split = str(split_roles[role])
-        seed = int(getattr(settings, "seed", 42))
-        dataset_id = str(getattr(settings, "dataset_id", ""))
-        dataset_revision = str(getattr(settings, "revision", ""))
-        detail_cache_key = {
-            "dataset_id": dataset_id,
-            "dataset_revision": dataset_revision,
-            "subset": selected_subset,
-            "split": split,
-            "sample_limit": samples,
-            "seed": seed,
-            "sampling": "seeded",
-            "canonical_tasks": True,
-            "task_id": task_id,
-            "task_detail_version": 1,
-        }
-        try:
-            cached_detail = load_analysis_artifact(
-                "dataset_task_detail_by_cohort", detail_cache_key
-            )
-            if isinstance(cached_detail, dict):
-                return _jsonable({
-                    **cached_detail,
-                    "subset": selected_subset,
-                    "role": role,
-                    "split": split,
-                })
-            dataset_samples = _cached_dataset_samples(
-                selected_subset, split, samples, seed,
-                dataset_id, dataset_revision,
-            )
-        except Exception as exc:
+        experiment_id = require_experiment(experiment)
+        snapshot = load_dataset_snapshot(root, experiment_id, include_profile=False)
+        if snapshot is None:
             raise HTTPException(
-                status_code=502,
-                detail=f"Caricamento del dettaglio dataset non riuscito: {type(exc).__name__}: {exc}",
-            ) from exc
-        selected = next(
-            (sample for sample in dataset_samples
-             if str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")) == task_id),
-            None,
-        )
-        if selected is None:
-            raise HTTPException(status_code=404, detail=f"Task non trovato nel campione selezionato: {task_id}")
-        detail = build_dataset_task_detail(selected)
-        save_analysis_artifact(
-            "dataset_task_detail_by_cohort", detail_cache_key, detail
-        )
+                status_code=409,
+                detail="Dettaglio task non disponibile: la run non contiene uno snapshot del dataset.",
+            )
+        task = load_dataset_task(snapshot, task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail=f"Task non presente nello snapshot della run: {task_id}")
+        identity = snapshot["identity"]
         return _jsonable({
-            **detail,
-            "subset": selected_subset,
-            "role": role,
-            "split": split,
+            **(task.get("task_detail") or {}),
+            "subset": identity.get("subset"),
+            "role": identity.get("split_role"),
+            "split": identity.get("split"),
+            "experiment_id": experiment_id,
         })
+
 
     # ------------------------------ overview -----------------------------
     @app.get("/api/overview")
@@ -1070,7 +1024,7 @@ def create_app(
     ) -> dict[str, Any]:
         """Read one persisted question through one real lineage path."""
         from ragbench.experiments import runtime as ds
-        from ragbench.experiments.phase_engines import _gold_source_spans
+        from ragbench.datasets.snapshot import load_dataset_snapshot, load_dataset_task
 
         experiment_id = require_experiment(experiment)
         snapshot = ds.progress_snapshot(root, experiment_id)
@@ -1098,12 +1052,22 @@ def create_app(
         if sequence_id and selected_sequence["id"] != sequence_id:
             raise HTTPException(status_code=404, detail="Sequenza non trovata nell'esperimento.")
 
+        dataset_snapshot = load_dataset_snapshot(root, experiment_id, include_profile=False)
+        if dataset_snapshot is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Questa run non contiene lo snapshot degli input del dataset. "
+                    "Riesegui il benchmark con la versione aggiornata per usare il Flusso "
+                    "senza ricaricare Hugging Face."
+                ),
+            )
         root_metadata = snapshot.get("metadata") or {}
-        subset = str(root_metadata.get("subset") or root_metadata.get("dataset_id") or "")
-        split = str(root_metadata.get("split") or "")
-        seed = int(root_metadata.get("seed") or getattr(settings, "seed", 42))
-        dataset_id = str(root_metadata.get("dataset_id") or getattr(settings, "dataset_id", ""))
-        revision = str(root_metadata.get("dataset_revision") or getattr(settings, "revision", ""))
+        dataset_tasks = {
+            str(item.get("task_id") or ""): item
+            for item in (dataset_snapshot.get("tasks") or [])
+            if isinstance(item, Mapping) and item.get("task_id")
+        }
         chunk_node_id = str(selected_sequence["node_ids"].get("chunking") or "")
         try:
             task_ids = ds.load_node_task_ids(root, experiment_id, chunk_node_id)
@@ -1112,43 +1076,18 @@ def create_app(
                 status_code=500,
                 detail=f"Impossibile leggere l'indice dei task del chunking: {type(exc).__name__}: {exc}",
             ) from exc
-
-        try:
-            dataset_samples = _cached_dataset_samples(
-                subset, split, 0, seed, dataset_id, revision
-            )
-        except Exception as exc:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Caricamento delle domande del dataset non riuscito: {type(exc).__name__}: {exc}",
-            ) from exc
-
-        samples_by_id = {
-            str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")): sample
-            for sample in dataset_samples
-        }
         ordered_task_ids = [
-            task for task in task_ids if task in samples_by_id
+            str(current_task) for current_task in task_ids if str(current_task) in dataset_tasks
         ]
-        tasks = []
-        for current_task_id in ordered_task_ids:
-            sample = samples_by_id[current_task_id]
-            variants = list(
-                getattr(sample, "gold_variants", None)
-                or (getattr(sample, "metadata", None) or {}).get("gold_variants")
-                or []
-            )
-            generator_names = sorted({
-                str(variant.get("generation_model_name") or "").strip()
-                for variant in variants
-                if str(variant.get("generation_model_name") or "").strip()
-            })
-            tasks.append({
-                "task_id": current_task_id,
-                "question": str(getattr(sample, "question", "") or ""),
-                "gold_models": generator_names,
-                "gold_variant_count": len(variants),
-            })
+        tasks = [
+            {
+                "task_id": current_task,
+                "question": str(dataset_tasks[current_task].get("question") or ""),
+                "gold_models": list(dataset_tasks[current_task].get("gold_models") or []),
+                "gold_variant_count": int(dataset_tasks[current_task].get("gold_variant_count") or 0),
+            }
+            for current_task in ordered_task_ids
+        ]
         if not tasks:
             return _jsonable({
                 "experiment_id": experiment_id,
@@ -1157,20 +1096,17 @@ def create_app(
                 "tasks": [],
                 "selected_task_id": None,
                 "available": False,
-                "message": "Il nodo di chunking non contiene task associabili al dataset salvato.",
+                "message": "Il nodo di chunking non contiene task associati allo snapshot del dataset.",
             })
-
         selected_task_id = task_id or tasks[0]["task_id"]
-        if selected_task_id not in samples_by_id or selected_task_id not in set(ordered_task_ids):
+        if selected_task_id not in dataset_tasks or selected_task_id not in set(ordered_task_ids):
             raise HTTPException(status_code=404, detail="Domanda non presente nella sequenza selezionata.")
-        sample = samples_by_id[selected_task_id]
-        selected_question = str(getattr(sample, "question", "") or "")
-        original_data = dict(getattr(sample, "original_data", {}) or {})
-        task_metadata = dict(original_data.get("_ragbench_task") or {})
-        response_variants = list(task_metadata.get("response_variants") or [])
-        documents = [
-            str(value or "") for value in (getattr(sample, "documents", None) or [])
-        ]
+        task_snapshot = load_dataset_task(dataset_snapshot, selected_task_id)
+        if task_snapshot is None:
+            raise HTTPException(status_code=404, detail="Input persistito non disponibile per la domanda selezionata.")
+        selected_question = str(task_snapshot.get("question") or "")
+        response_variants = list(task_snapshot.get("response_variants") or [])
+        documents = [str(value or "") for value in (task_snapshot.get("documents") or [])]
 
         # Resolve one metric record plus linked phase artifacts for this task.
         phase_records: dict[str, dict[str, Any] | None] = {}
@@ -1235,19 +1171,17 @@ def create_app(
             for index, item in enumerate(chunk_records)
         }
 
-        # Exact character offsets are recovered from the same source sentence
-        # annotations used by evaluation. GPT and Claude ranges stay separate.
+        # Gold offsets were computed and persisted during the run; render is read-only.
         spans_by_model: dict[str, dict[int, list[tuple[int, int]]]] = {}
-        try:
-            for variant_key, per_document in _gold_source_spans(sample).items():
-                model = str(variant_key).split("|", 1)[0] or "Gold"
-                spans_by_model.setdefault(model, {})
-                for doc_index, spans in per_document.items():
-                    spans_by_model[model].setdefault(int(doc_index), []).extend(
-                        (int(start), int(end)) for start, end in spans
-                    )
-        except Exception:
-            spans_by_model = {}
+        for variant_key, per_document in (task_snapshot.get("gold_source_spans") or {}).items():
+            model = str(variant_key).split("|", 1)[0] or "Gold"
+            spans_by_model.setdefault(model, {})
+            for doc_index, ranges in (per_document or {}).items():
+                spans_by_model[model].setdefault(int(doc_index), []).extend(
+                    (int(item[0]), int(item[1]))
+                    for item in (ranges or [])
+                    if isinstance(item, (list, tuple)) and len(item) >= 2
+                )
 
         chunks = []
         chunk_gold_by_id: dict[str, list[str]] = {}
@@ -1996,7 +1930,15 @@ def create_app(
                 "query_processing": "all",
                 "retrieval": "all",
                 "reranking": "all",
+                "prompting": "all",
             },
+            # Studio grid searches include chunkers below the recommended
+            # 20-chunk threshold when they still produce at least one chunk
+            # for every task. Their reduced candidate availability is exposed
+            # in the chunking diagnostics instead of silently pruning them.
+            "include_ineligible_chunking": bool(
+                payload.get("include_ineligible_chunking", False)
+            ),
             "selection_k": 1,
             "chunking_metric_weights": metric_weights,
             "chunking_pareto": False,

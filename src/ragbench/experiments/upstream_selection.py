@@ -41,6 +41,7 @@ class SelectionPolicy:
     k: int = 3
     metric_weights: Mapping[str, float] = field(default_factory=lambda: dict(DEFAULT_CHUNKING_WEIGHTS))
     pareto: bool = True
+    include_ineligible: bool = False
 
     def __post_init__(self) -> None:
         if self.mode not in {"top", "best_k", "per_strategy", "all"}:
@@ -395,6 +396,109 @@ def rank_upstream_configurations(
     return _rank_by_primary_metric(records, phase, strategies=strategies)
 
 
+def _all_completed_configurations(
+    records: Sequence[Mapping[str, Any]],
+    phase: str,
+) -> list[dict[str, Any]]:
+    """Return every fully completed configuration without requiring rankable metrics.
+
+    Grid search is an execution policy, not a ranking policy. A completed
+    configuration must be propagated even when diagnostic metrics are
+    unavailable; otherwise all-mode silently degenerates into a partial grid.
+    """
+    grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    strategies = _record_strategies(records)
+    for record in records:
+        configuration_id = str(record.get("configuration_id") or "")
+        if configuration_id:
+            grouped[configuration_id].append(record)
+
+    selected = []
+    for configuration_id, configuration_records in grouped.items():
+        if any(
+            str(record.get("status", "completed")).lower() != "completed"
+            for record in configuration_records
+        ):
+            continue
+
+        # A failed query transformation must not be presented as a completed
+        # downstream candidate, even though its task-level metric row exists.
+        if phase == "query_processing":
+            failed_transform = False
+            for record in configuration_records:
+                metrics = record.get("metrics") or {}
+                query_metrics = (
+                    metrics.get("query_processing")
+                    or metrics.get("query_processing_metrics")
+                    or {}
+                )
+                strategy = str(
+                    record.get("strategy") or query_metrics.get("strategy") or ""
+                ).lower()
+                raw_attempted = query_metrics.get("transform_attempted")
+                success_value = query_metrics.get("transform_success")
+                try:
+                    succeeded = float(success_value) == 1.0
+                    failed_legacy_transform = float(success_value) == 0.0
+                except (TypeError, ValueError):
+                    succeeded = False
+                    failed_legacy_transform = False
+                attempted = (
+                    bool(raw_attempted)
+                    if raw_attempted is not None
+                    else (
+                        strategy not in {"none", "baseline", ""}
+                        and (
+                            failed_legacy_transform
+                            or bool(query_metrics.get("transform_error"))
+                        )
+                    )
+                )
+                if (
+                    query_metrics.get("transform_status") == "failed"
+                    or (attempted and not succeeded)
+                ):
+                    failed_transform = True
+                    break
+            if failed_transform:
+                continue
+
+        task_ids = sorted({
+            str(
+                record.get("example_id")
+                or record.get("task_id")
+                or record.get("sample_id")
+                or ""
+            )
+            for record in configuration_records
+            if (
+                record.get("example_id")
+                or record.get("task_id")
+                or record.get("sample_id")
+            )
+        })
+        selected.append({
+            "configuration_id": configuration_id,
+            "strategy": strategies.get(configuration_id),
+            "primary_metric": None,
+            "metric_path": None,
+            "direction": "none",
+            "mean": None,
+            "selection_reason": "all_completed_configurations_without_metric_ranking",
+            "rank": 0,
+            "n": len(task_ids),
+            "common_task_ids": task_ids,
+        })
+
+    selected.sort(key=lambda row: (
+        str(row.get("strategy") or ""),
+        str(row["configuration_id"]),
+    ))
+    for rank, row in enumerate(selected, start=1):
+        row["rank"] = rank
+    return selected
+
+
 def select_upstream_configurations(
     records: Sequence[Mapping[str, Any]],
     phase: str,
@@ -411,9 +515,42 @@ def select_upstream_configurations(
             k=int(policy.get("k", 3)),
             metric_weights=dict(policy.get("metric_weights") or DEFAULT_CHUNKING_WEIGHTS),
             pareto=bool(policy.get("pareto", True)),
+            include_ineligible=bool(policy.get("include_ineligible", False)),
         )
+    ranking_records = records
+    if phase == "chunking" and not resolved.include_ineligible:
+        # Grid runs can explicitly retain chunkers below the recommended
+        # minimum pool size. Ordinary selection/validation must still exclude
+        # them even though their per-task chunking diagnostics were completed.
+        ineligible_ids = {
+            str(record.get("configuration_id") or "")
+            for record in records
+            if (
+                (record.get("metrics") or {})
+                .get("chunking_eligibility", {})
+                .get("eligible") is False
+            )
+        }
+        if ineligible_ids:
+            ranking_records = [
+                record for record in records
+                if str(record.get("configuration_id") or "") not in ineligible_ids
+            ]
+    if resolved.mode == "all":
+        # Metric availability must never prune an exhaustive grid.
+        # Chunking eligibility above remains enforced for non-grid callers.
+        selected = _all_completed_configurations(ranking_records, phase)
+        if not selected:
+            raise ValueError(
+                f"No completed {phase} configuration is available for all-mode selection."
+            )
+        return selected
+
     ranked = rank_upstream_configurations(
-        records, phase, metric_weights=resolved.metric_weights, pareto=resolved.pareto
+        ranking_records,
+        phase,
+        metric_weights=resolved.metric_weights,
+        pareto=resolved.pareto,
     )
     if not ranked and phase == "prompting":
         # Datasets without verified reference answers cannot produce token_f1;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from types import SimpleNamespace
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
@@ -781,6 +782,483 @@ def _runtime_dataset_context(*, subset: str, split: str):
         runtime.RAGBENCH_CONFIG, runtime.RAGBENCH_SPLIT = old_subset, old_split
 
 
+def _run_question_major_phase(
+    *,
+    phase: str,
+    samples: Sequence[Any],
+    configs: Sequence[ConfigEsperimento],
+    selected_chunks: Sequence[Mapping[str, Any]],
+    embedding_records: Sequence[Mapping[str, Any]] | None,
+    query_embedding_records: Sequence[Mapping[str, Any]] | None,
+    chunker: str,
+    chunker_kwargs: Mapping[str, Any],
+    stage_inputs: Mapping[int, Mapping[str, Any]] | None,
+    subset: str,
+    experiment_id: str,
+    esegui_ragas: bool | None,
+    index_observer: Any = None,
+    on_result: Any = None,
+) -> list[dict[str, Any]]:
+    """Execute Retrieval/Reranking/Generation in task-major order.
+
+    Each question gets its own physical index. Dense and Hybrid configurations
+    share that question's vector index when their similarity function matches;
+    Sparse uses the same question-only nodes without needing Qdrant.
+    """
+    import copy
+    import time
+    from collections import defaultdict
+
+    from ragbench.api import build_index_from_chunks
+    from ragbench.evaluation.validation import GroundTruthAlignmentEngine
+    from ragbench.pipeline.evaluation.run import (
+        cache_task_gold_alignments,
+        valuta_su_dataset,
+    )
+    from ragbench.pipeline.executor import PipelineRAG
+    from ragbench.utils.hashing import stable_hash
+
+    samples = list(samples)
+    configs = list(configs)
+    chunks_by_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for record in selected_chunks:
+        metadata = dict(record.get("metadata") or {})
+        task_id = str(record.get("task_id") or metadata.get("task_id") or "")
+        if task_id:
+            chunks_by_task[task_id].append(dict(record))
+
+    vectors_by_chunk_id = {
+        str(record.get("chunk_id") or ""): dict(record)
+        for record in (embedding_records or [])
+        if record.get("chunk_id")
+    }
+    query_vectors_by_task = {
+        str(record.get("task_id") or ""): dict(record)
+        for record in (query_embedding_records or [])
+        if record.get("task_id")
+    }
+    outcomes_by_config: dict[str, dict[int, Any]] = {
+        cfg.nome: {} for cfg in configs
+    }
+    nodes_by_question: dict[int, list[Any]] = {}
+    all_nodes: list[Any] = []
+    alignment_engine = GroundTruthAlignmentEngine(samples)
+    alignment_cache: dict[str, Any] = {}
+    index_build_observations: list[dict[str, Any]] = []
+    def _config_needs_vector_index(cfg: ConfigEsperimento) -> bool:
+        return (
+            cfg.retrieval in {"dense", "hybrid"}
+            and (
+                phase == "retrieval"
+                or (
+                    phase == "prompting"
+                    and cfg.query_transform == "decomposition"
+                )
+            )
+        )
+
+    vector_similarity_count = len({
+        str(cfg.retrieval_similarity or "cosine")
+        for cfg in configs
+        if _config_needs_vector_index(cfg)
+    })
+    # Load rerankers, query transforms, prompt templates and LLM synthesizers
+    # once per technique configuration, not once per question.
+    shared_components = {
+        cfg.nome: PipelineRAG.build_shared_components(cfg)
+        for cfg in configs
+    }
+
+    shared_embedding_model = None
+    if vector_similarity_count:
+        import ragbench.config as runtime
+        embedding_model_names = {
+            str(record.get("embedding_model") or "")
+            for record in (embedding_records or [])
+            if record.get("embedding_model")
+        }
+        if len(embedding_model_names) > 1:
+            raise ValueError(
+                "Selected task embeddings contain more than one embedding model."
+            )
+        embedding_model_name = next(iter(embedding_model_names), runtime.EMBED_MODEL)
+        if embedding_model_name == runtime.EMBED_MODEL:
+            from ragbench.integrations.llamaindex.models import get_embed_model
+            shared_embedding_model = get_embed_model()
+        else:
+            from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+            shared_embedding_model = HuggingFaceEmbedding(
+                model_name=embedding_model_name
+            )
+
+    for question_id, sample in enumerate(samples):
+        task_started = time.perf_counter()
+        task_id = str(
+            getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
+        )
+        task_chunks = chunks_by_task.get(task_id, [])
+        if not task_chunks:
+            raise ValueError(
+                f"{phase} cannot build an isolated index: task {task_id!r} "
+                "has no persisted chunks."
+            )
+
+        # Rebase question_id to zero inside this one-task index. task_id and
+        # chunk_id remain stable and are checked by the index materializer.
+        local_chunks: list[dict[str, Any]] = []
+        for record in task_chunks:
+            local_record = dict(record)
+            metadata = dict(local_record.get("metadata") or {})
+            local_record["task_id"] = task_id
+            local_record["question_id"] = 0
+            metadata["task_id"] = task_id
+            metadata["question_id"] = 0
+            local_record["metadata"] = metadata
+            local_chunks.append(local_record)
+
+        local_chunk_ids = {
+            str(record.get("chunk_id") or "") for record in local_chunks
+        }
+        local_embeddings = [
+            vectors_by_chunk_id[chunk_id]
+            for chunk_id in local_chunk_ids
+            if chunk_id in vectors_by_chunk_id
+        ]
+
+        # Build every required Qdrant index before running any technique for
+        # this question. top_k and fusion settings are retriever parameters,
+        # not index properties, so compatible configs reuse the same index.
+        vector_similarities = sorted({
+            str(cfg.retrieval_similarity or "cosine")
+            for cfg in configs
+            if _config_needs_vector_index(cfg)
+        })
+        missing_vectors = local_chunk_ids - {
+            str(record.get("chunk_id") or "") for record in local_embeddings
+        }
+        if vector_similarities and missing_vectors:
+            raise ValueError(
+                f"Task {task_id!r} is missing {len(missing_vectors)} persisted "
+                "chunk embeddings required by Dense/Hybrid retrieval."
+            )
+
+        indices_by_similarity: dict[str, Any] = {}
+        index_build_s_by_similarity: dict[str, float] = {}
+        node_index = None
+        try:
+            # Materialize the question's chunk nodes exactly once. Persisted
+            # metadata already carries source offsets/sentence provenance, so
+            # no technique-specific provenance or gold synchronization is
+            # performed while constructing the vector collections.
+            from llama_index.core.schema import TextNode
+            from ragbench.framework import IndiceRAG
+            from ragbench.integrations.llamaindex.indexing import (
+                costruisci_indice_da_nodi,
+                qdrant_point_id,
+            )
+            from ragbench.storage.chunk_cache import validate_embedding
+
+            base_nodes = []
+            vectors_for_task = {
+                str(record.get("chunk_id") or ""): record
+                for record in local_embeddings
+            }
+            if vector_similarities and set(vectors_for_task) != local_chunk_ids:
+                raise ValueError(
+                    f"Task {task_id!r} embedding records do not exactly match "
+                    "its persisted chunk IDs."
+                )
+
+            for record in local_chunks:
+                metadata = dict(record.get("metadata") or {})
+                for field in (
+                    "chunk_id", "task_id", "question_id", "document_id",
+                    "doc_idx", "sentence_ids",
+                ):
+                    if record.get(field) is not None:
+                        metadata[field] = record[field]
+                chunk_id = str(metadata.get("chunk_id") or "")
+                node = TextNode(
+                    id_=qdrant_point_id(chunk_id),
+                    text=str(record.get("text") or ""),
+                    metadata=metadata,
+                )
+                node.excluded_embed_metadata_keys = list(metadata)
+                node.excluded_llm_metadata_keys = list(metadata)
+                if vector_similarities:
+                    vector_record = vectors_for_task[chunk_id]
+                    vector = validate_embedding(vector_record.get("vector"))
+                    if vector is None:
+                        raise ValueError(
+                            f"Task {task_id!r} chunk {chunk_id!r} has an invalid "
+                            "persisted embedding."
+                        )
+                    declared_dimension = vector_record.get("embedding_dimension")
+                    if declared_dimension is not None and int(declared_dimension) != len(vector):
+                        raise ValueError(
+                            f"Task {task_id!r} chunk {chunk_id!r} embedding dimension mismatch."
+                        )
+                    node.embedding = vector
+                base_nodes.append(node)
+
+            # This nodes-only IndiceRAG is the single canonical materialization
+            # used for Sparse, Reranking, Generation and metric evaluation.
+            # It deliberately has no Qdrant collection of its own.
+            node_index = IndiceRAG(
+                index=None,
+                nodes=base_nodes,
+                collection_name="",
+                client=None,
+                vector_store=None,
+                chunker_type=chunker,
+                chunker_kwargs=dict(chunker_kwargs),
+                persist=False,
+                alignment_engine=alignment_engine,
+                alignments={},
+            )
+            setattr(node_index, "_question_scoped", True)
+
+            # Build all required physical Qdrant collections now, before
+            # running any technique. Each collection receives a deep copy of
+            # the already-aligned task nodes and their persisted vectors.
+            node_materialization_s = time.perf_counter() - task_started
+            for similarity in vector_similarities:
+                started = time.perf_counter()
+                collection_key = stable_hash({
+                    "experiment_id": experiment_id,
+                    "phase": phase,
+                    "task_id": task_id,
+                    "similarity": similarity,
+                }, 20)
+                vector_nodes = [
+                    node.model_copy(deep=True)
+                    if callable(getattr(node, "model_copy", None))
+                    else copy.deepcopy(node)
+                    for node in base_nodes
+                ]
+                index = costruisci_indice_da_nodi(
+                    vector_nodes,
+                    collection_prefix=f"rb_{collection_key}",
+                    alignment_engine=None,
+                    alignments=None,
+                    vector_similarity=similarity,
+                    embedding_model=shared_embedding_model,
+                )
+                index.alignment_engine = alignment_engine
+                index.alignments = {}
+                setattr(index, "_question_scoped", True)
+                indices_by_similarity[similarity] = index
+                index_build_s_by_similarity[similarity] = (
+                    node_materialization_s + time.perf_counter() - started
+                )
+                index_build_observations.append({
+                    "task_id": task_id,
+                    "question_id": question_id,
+                    "similarity": similarity,
+                    "index_construction_s": index_build_s_by_similarity[similarity],
+                    "qdrant_collection_construction_s": time.perf_counter() - started,
+                    "n_indexed_chunks": len(index.nodes),
+                    "estimated_embedding_vector_bytes_float32": sum(
+                        len(record.get("vector") or []) * 4
+                        for record in local_embeddings
+                    ),
+                    "estimated_chunk_text_bytes_utf8": sum(
+                        len(str(record.get("text") or "").encode("utf-8"))
+                        for record in local_chunks
+                    ),
+                    "index_scope": "one_task_one_similarity",
+                    "provenance_alignment_reused": True,
+                })
+
+            node_only_build_s = node_materialization_s
+
+            # All per-question indices now exist. Execute every requested
+            # configuration before moving on to the next task.
+            task_stage_input = dict((stage_inputs or {}).get(question_id) or {})
+            if phase == "retrieval" and vector_similarity_count:
+                # The original-query vector from the embedding artifact is
+                # reused only when the effective retrieval text is identical.
+                # Rewritten queries/subqueries are embedded once here and then
+                # shared by Dense and Hybrid configurations for this task.
+                sample_query = str(getattr(sample, "question", "") or "")
+                raw_subquestions = task_stage_input.get("subquestions")
+                if isinstance(raw_subquestions, str):
+                    effective_query_texts = [raw_subquestions] if raw_subquestions.strip() else []
+                elif raw_subquestions:
+                    effective_query_texts = [
+                        str(value) for value in raw_subquestions if str(value).strip()
+                    ]
+                else:
+                    effective_query_texts = [
+                        str(task_stage_input.get("transformed_query") or sample_query)
+                    ]
+                query_embedding_map: dict[str, list[float]] = {}
+                query_record = query_vectors_by_task.get(task_id)
+                if (
+                    query_record
+                    and str(query_record.get("query_text") or "") == sample_query
+                    and query_record.get("status") == "completed"
+                    and query_record.get("vector")
+                ):
+                    query_embedding_map[sample_query] = [
+                        float(value) for value in query_record["vector"]
+                    ]
+                for query_text in dict.fromkeys(effective_query_texts):
+                    if query_text in query_embedding_map:
+                        continue
+                    vector = None
+                    for method_name in ("get_query_embedding", "get_text_embedding"):
+                        method = getattr(shared_embedding_model, method_name, None)
+                        if not callable(method):
+                            continue
+                        try:
+                            vector = [float(value) for value in method(query_text)]
+                            break
+                        except Exception:
+                            continue
+                    if vector:
+                        query_embedding_map[query_text] = vector
+                if query_embedding_map:
+                    task_stage_input["precomputed_query_embeddings"] = query_embedding_map
+            local_stage_inputs = (
+                {0: task_stage_input} if task_stage_input else {}
+            )
+            # One BM25 object per task is shared by Sparse and Hybrid configs;
+            # only similarity_top_k changes between sequential technique calls.
+            shared_retriever_cache: dict[str, Any] = {}
+            for cfg in configs:
+                if _config_needs_vector_index(cfg):
+                    active_index = indices_by_similarity[
+                        str(cfg.retrieval_similarity or "cosine")
+                    ]
+                    index_build_s = index_build_s_by_similarity[
+                        str(cfg.retrieval_similarity or "cosine")
+                    ]
+                else:
+                    active_index = node_index
+                    index_build_s = node_only_build_s
+
+                task_cfg = copy.deepcopy(cfg)
+                task_cfg.retrieval_mode = "per_question"
+                pipeline = PipelineRAG(
+                    active_index,
+                    task_cfg,
+                    samples=[sample],
+                    stage_inputs=local_stage_inputs,
+                    dataset_config=subset,
+                    scrivi_artefatti=False,
+                    esperimento=phase,
+                    shared_components=shared_components[cfg.nome],
+                    shared_retriever_cache=shared_retriever_cache,
+                    disable_artifact_cache=True,
+                )
+                outcome = pipeline.esegui(
+                    str(getattr(sample, "question", "") or ""),
+                    question_id=0,
+                )
+                outcome.timings["index_build_s"] = index_build_s
+                outcomes_by_config[cfg.nome][question_id] = outcome
+
+            # Restore the original dataset question index only after all
+            # task-local pipelines have completed their isolation checks.
+            unique_indices = list({
+                id(index): index
+                for index in [*indices_by_similarity.values(), node_index]
+            }.values())
+            for index in unique_indices:
+                for node in index.nodes:
+                    metadata = dict(getattr(node, "metadata", {}) or {})
+                    metadata["question_id"] = question_id
+                    metadata["task_id"] = task_id
+                    node.metadata = metadata
+
+            question_nodes = list(node_index.nodes)
+            nodes_by_question[question_id] = question_nodes
+            all_nodes.extend(question_nodes)
+
+            # Precompute source/gold alignment once per task. Every technique
+            # later reuses these alignment objects and only scores its own
+            # candidate/ranking/answer output.
+            cache_task_gold_alignments(
+                alignment_engine,
+                sample,
+                question_id,
+                question_nodes,
+                alignment_cache,
+            )
+
+            if index_observer is not None:
+                for cfg in configs:
+                    if _config_needs_vector_index(cfg):
+                        observed_index = indices_by_similarity[
+                            str(cfg.retrieval_similarity or "cosine")
+                        ]
+                    else:
+                        observed_index = node_index
+                    index_observer(cfg, observed_index)
+
+        finally:
+            # Release Qdrant collections/clients before loading the next task.
+            unique_indices = list({
+                id(index): index
+                for index in [*indices_by_similarity.values(), node_index]
+                if index is not None
+            }.values())
+            for index in unique_indices:
+                close = getattr(index, "chiudi", None)
+                if callable(close):
+                    try:
+                        close(force=True)
+                    except TypeError:
+                        close()
+
+    # Build lightweight evaluators over the already-computed task outputs.
+    # No index, query processing, retrieval, reranking or generation is repeated.
+    class _PrecomputedPipeline:
+        def __init__(self, cfg: ConfigEsperimento):
+            self.cfg = cfg
+            self.indice = SimpleNamespace(nodes=all_nodes)
+            self._nodi_per_domanda = nodes_by_question
+            self._engine = alignment_engine
+            self._outcomes = outcomes_by_config[cfg.nome]
+
+        def esegui(self, question: str, question_id: int | None = None):
+            if question_id is None or question_id not in self._outcomes:
+                raise ValueError(
+                    f"No precomputed {phase} result for question_id={question_id!r}."
+                )
+            return self._outcomes[question_id]
+
+    alignment_engine.per_question_index_build_observations = index_build_observations
+    results: list[dict[str, Any]] = []
+    task_metric_cache: dict[str, Any] = {}
+    for cfg in configs:
+        evaluator = _PrecomputedPipeline(cfg)
+        result = valuta_su_dataset(
+            evaluator,
+            samples,
+            esperimento=phase,
+            salva=False,
+            esegui_ragas=esegui_ragas,
+            dataset_config=subset,
+            alignment_cache=alignment_cache,
+            task_metric_cache=task_metric_cache,
+        )
+        result["question_major_execution"] = {
+            "execution_order": "question_then_configuration",
+            "index_scope": "one_physical_index_per_question",
+            "vector_indexes_built_per_question": vector_similarity_count,
+            "dense_hybrid_index_reused_by_similarity": True,
+            "gold_alignments_precomputed": len(alignment_cache),
+            "question_count": len(samples),
+        }
+        results.append(result)
+        if on_result is not None:
+            on_result(cfg, result)
+
+    return results
+
+
 def run_benchmark_phase(
     phase: str,
     samples: Sequence[Any],
@@ -796,10 +1274,13 @@ def run_benchmark_phase(
     chunk_configuration_id: str | None = None,
     embedding_records: Sequence[Mapping[str, Any]] | None = None,
     embedding_artifact_id: str | None = None,
+    query_embedding_records: Sequence[Mapping[str, Any]] | None = None,
+    query_embedding_artifact_id: str | None = None,
     stage_inputs: Mapping[int, Mapping[str, Any]] | None = None,
     stage_input_artifact_ids: Sequence[str] = (),
     upstream_configuration_id: str | None = None,
     resume: bool = False,
+    include_ineligible_chunkers: bool = False,
 ) -> dict[str, Any]:
     """Run one configured phase and persist its results as Parquet artifacts."""
     benchmark_config = benchmark_config or load_benchmark_config()
@@ -853,7 +1334,9 @@ def run_benchmark_phase(
         return run_chunking_phase(
             samples, benchmark_config=benchmark_config,
             configuration_ids=configuration_ids, store=store,
-            input_artifact_id=input_artifact_id, resume=resume,
+            input_artifact_id=input_artifact_id,
+            resume=resume,
+            include_ineligible=include_ineligible_chunkers,
         )
     if phase == "embedding":
         if not chunk_records or not input_artifact_id:
@@ -891,10 +1374,15 @@ def run_benchmark_phase(
         phase=phase,
         subset=subset,
         configuration_ids=configuration_ids,
-        retrieval_mode="controlled",
+        retrieval_mode="per_question",
     )
-    requires_embeddings = phase == "retrieval" and any(
-        cfg.retrieval in {"dense", "hybrid"} for cfg in configs
+    requires_embeddings = any(
+        cfg.retrieval in {"dense", "hybrid"}
+        and (
+            phase == "retrieval"
+            or (phase == "prompting" and cfg.query_transform == "decomposition")
+        )
+        for cfg in configs
     )
     if requires_embeddings and (not embedding_records or not embedding_artifact_id):
         raise ValueError(
@@ -953,11 +1441,13 @@ def run_benchmark_phase(
     artifact_input_ids = list(dict.fromkeys([
         input_id,
         *([embedding_artifact_id] if embedding_artifact_id else []),
+        *([query_embedding_artifact_id] if query_embedding_artifact_id else []),
         *stage_input_artifact_ids,
     ]))
-    configuration_fingerprint = stable_hash(
-        [row["configuration_id"] for row in rows], 64
-    )
+    configuration_fingerprint = stable_hash({
+        "configuration_ids": [row["configuration_id"] for row in rows],
+        "execution_protocol": "question-major-physical-isolation-v1",
+    }, 64)
     artifact_names = {
         "chunking": ("eligibility", "chunks", "configuration_summary", "metrics"),
         "query_processing": ("transformed_queries", "configuration_summary", "metrics"),
@@ -1063,8 +1553,8 @@ def run_benchmark_phase(
                 "llm_context_window": runtime.LLM_CONTEXT_WINDOW,
                 "llm_thinking": runtime.LLM_THINKING,
                 "llm_timeout": runtime.LLM_TIMEOUT,
-                "retrieval_scope": "question_id_filtered",
-                "checkpoint_algorithm_revision": 2,
+                "retrieval_scope": "physically_isolated_per_question_index",
+                "checkpoint_algorithm_revision": 3,
             },
             64,
         )
@@ -1202,22 +1692,40 @@ def run_benchmark_phase(
         raise ValueError(f"No configurations selected for {phase}.")
 
     with _runtime_dataset_context(subset=subset, split=phase_split):
-        from ragbench.experiments import esegui_esperimento
-
         if remaining_configs:
-            executed_results = esegui_esperimento(
-                phase,
-                list(samples),
-                salva=False,
-                esegui_ragas=esegui_ragas,
-                dataset_config=subset,
-                configurations=remaining_configs,
-                index_observer=observe_index,
-                index_factory=index_factory,
-                stage_inputs=stage_inputs,
-                on_result=persist_configuration_checkpoint,
-                retrieval_mode="controlled",
-            )
+            if phase in {"retrieval", "reranking", "prompting"}:
+                executed_results = _run_question_major_phase(
+                    phase=phase,
+                    samples=list(samples),
+                    configs=remaining_configs,
+                    selected_chunks=selected_chunks,
+                    embedding_records=embedding_records,
+                    query_embedding_records=query_embedding_records,
+                    chunker=selected_chunker or "recursive",
+                    chunker_kwargs=selected_chunker_kwargs or {},
+                    stage_inputs=stage_inputs,
+                    subset=subset,
+                    experiment_id=store.experiment_id,
+                    esegui_ragas=esegui_ragas,
+                    index_observer=observe_index,
+                    on_result=persist_configuration_checkpoint,
+                )
+            else:
+                from ragbench.experiments import esegui_esperimento
+
+                executed_results = esegui_esperimento(
+                    phase,
+                    list(samples),
+                    salva=False,
+                    esegui_ragas=esegui_ragas,
+                    dataset_config=subset,
+                    configurations=remaining_configs,
+                    index_observer=observe_index,
+                    index_factory=index_factory,
+                    stage_inputs=stage_inputs,
+                    on_result=persist_configuration_checkpoint,
+                    retrieval_mode="per_question",
+                )
             results.extend(executed_results)
     excluded_configurations = []
     if phase == "chunking":
@@ -1740,11 +2248,25 @@ def run_benchmark(
             or row["configuration_id"] in set((configuration_ids or {}).get("retrieval") or [])
         )
     ]
-    if (
+    retrieval_needs_embeddings = (
         "retrieval" in requested
         and any(row["strategy"] in {"dense", "hybrid"} for row in retrieval_rows)
-        and "embedding" not in requested
-    ):
+    )
+    prompting_rows = [
+        row for row in generate_phase_configs(benchmark, "prompting")
+        if row.get("runnable")
+        and (
+            not (configuration_ids or {}).get("prompting")
+            or row["configuration_id"] in set((configuration_ids or {}).get("prompting") or [])
+        )
+    ]
+    prompting_needs_embeddings = (
+        "prompting" in requested
+        and any(row["strategy"] == "query_decomposition" for row in prompting_rows)
+    )
+    if (
+        retrieval_needs_embeddings or prompting_needs_embeddings
+    ) and "embedding" not in requested:
         requested = ordered_phases(tuple((*requested, "embedding")), benchmark.default_phases)
     if subset not in benchmark.settings.subsets:
         raise ValueError(f"Unsupported subset {subset!r}.")
@@ -1865,6 +2387,25 @@ def run_benchmark(
     outputs = {}
     chunk_input = None
     try:
+        from ragbench.datasets.snapshot import persist_dataset_snapshot
+
+        dataset_snapshot = persist_dataset_snapshot(
+            store.root,
+            samples,
+            identity={
+                "dataset_id": benchmark.settings.dataset_id,
+                "dataset_revision": benchmark.settings.revision,
+                "subset": subset,
+                "split": benchmark.settings.split_roles[split_role],
+                "split_role": split_role,
+                "seed": benchmark.settings.seed,
+                "sample_limit": int(num_samples),
+            },
+        )
+        store.metadata["dataset_snapshot_version"] = dataset_snapshot["schema_version"]
+        store.metadata["dataset_snapshot_path"] = "dataset/manifest.json"
+        store.metadata["dataset_sample_count"] = dataset_snapshot["sample_count"]
+        store._save_metadata()
         for phase in requested:
             if phase in {"embedding", "retrieval", "reranking", "prompting"} and chunk_input is None:
                 chunk_input = prepare_chunk_input(
@@ -1880,11 +2421,13 @@ def run_benchmark(
                 upstream_configuration_ids,
             )
             embedding_input = None
-            if phase == "retrieval" and any(
-                row["strategy"] in {"dense", "hybrid"} for row in retrieval_rows
-            ):
+            phase_needs_embeddings = (
+                (phase == "retrieval" and retrieval_needs_embeddings)
+                or (phase == "prompting" and prompting_needs_embeddings)
+            )
+            if phase_needs_embeddings:
                 if chunk_input is None:
-                    raise ValueError("Vector retrieval requires completed chunking artifacts.")
+                    raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
                 from .phase_engines import prepare_embedding_input
                 embedding_input = prepare_embedding_input(
                     store, samples, chunk_input,
@@ -1919,6 +2462,12 @@ def run_benchmark(
                 ),
                 embedding_records=embedding_input["records"] if embedding_input else None,
                 embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
+                query_embedding_records=(
+                    embedding_input.get("query_records") if embedding_input else None
+                ),
+                query_embedding_artifact_id=(
+                    embedding_input.get("query_artifact_id") if embedding_input else None
+                ),
                 stage_inputs=stage_input["records"] if stage_input else None,
                 stage_input_artifact_ids=(
                     stage_input["artifact_ids"] if stage_input else ()

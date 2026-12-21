@@ -814,14 +814,15 @@ def load_dataset_profile(
     seed: int = 42,
     dataset_id: str | None = None,
     revision: str | None = None,
+    samples: Sequence[Any] | None = None,
     token_cache_dir: str | Path | None = None,
     refresh: bool = False,
 ) -> dict[str, Any]:
-    """Load a pinned split and return a durable cached dataset profile.
+    """Load or build a durable profile, optionally from samples already loaded by a run.
 
     The report cache is checked before loading Hugging Face rows or tokenizer
-    assets. Dataset revision, cohort selection, analysis version, tokenizer
-    revision and response-chunk settings all participate in the cache key.
+    assets. Supplying ``samples`` prevents a second dataset load when the run
+    already has its normalized cohort in memory.
     """
     from ragbench import config
     from ragbench.api import load_samples
@@ -848,16 +849,17 @@ def load_dataset_profile(
             result["analysis_cache"] = {"hit": True, "category": "dataset_profile"}
             return result
 
-    samples = load_samples(
-        subset,
-        split=split,
-        num_samples=sample_limit or None,
-        seed=seed,
-        sampling="seeded",
-        unique=True,
-        dataset_id=resolved_dataset_id,
-        revision=resolved_revision,
-    )
+    if samples is None:
+        samples = load_samples(
+            subset,
+            split=split,
+            num_samples=sample_limit or None,
+            seed=seed,
+            sampling="seeded",
+            unique=True,
+            dataset_id=resolved_dataset_id,
+            revision=resolved_revision,
+        )
     profile = summarize_dataset_samples(
         samples,
         subset=subset,

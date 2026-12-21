@@ -7,7 +7,7 @@ import re
 import time
 from collections import Counter
 from dataclasses import asdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 import ragbench.config as config
 from ragbench.evaluation.metrics import (
@@ -33,6 +33,7 @@ from ragbench.pipeline.executor import PipelineRAG
 from ragbench.pipeline.types import ConfigEsperimento, EsitoPipeline
 from ragbench.storage.runs import RunStore
 from ragbench.datasets.normalization import generation_model_family
+from ragbench.utils.hashing import stable_hash
 
 
 def config_dict_run(
@@ -189,6 +190,64 @@ def _latency_scope(cfg: ConfigEsperimento, esito: EsitoPipeline) -> str:
     return "full_pipeline"
 
 
+def _gold_variants_for_sample(sample: Any) -> list[dict[str, Any]]:
+    """Return independent annotator golds, with the same canonical fallback as evaluation."""
+    variants = list(
+        getattr(sample, "gold_variants", None)
+        or (sample.metadata or {}).get("gold_variants")
+        or []
+    )
+    if variants:
+        return variants
+    return [{
+        "sample_id": sample.sample_id,
+        "generation_model_name": (
+            (sample.metadata or {}).get("generation_model_name")
+            or (sample.original_data or {}).get("generation_model_name")
+        ),
+        "annotating_model_name": (sample.metadata or {}).get("annotating_model_name"),
+        "relevant_sentence_ids": list(sample.relevant_sentence_ids or []),
+        "utilized_sentence_ids": list(sample.utilized_sentence_ids or []),
+    }]
+
+
+def _gold_alignment_cache_key(
+    sample: Any, nodes: list[Any], variant: Mapping[str, Any]
+) -> str:
+    """Identify an alignment by task, exact chunk cohort and independent gold."""
+    chunk_identity = []
+    for node in nodes:
+        metadata = dict(getattr(node, "metadata", {}) or {})
+        chunk_identity.append({
+            "chunk_id": str(metadata.get("chunk_id") or getattr(node, "node_id", "")),
+            "start_offset": metadata.get("start_offset"),
+            "end_offset": metadata.get("end_offset"),
+        })
+    return stable_hash({
+        "task_id": str(
+            getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
+        ),
+        "chunks": chunk_identity,
+        "gold_variant": dict(variant),
+    }, 64)
+
+
+def cache_task_gold_alignments(
+    engine: Any,
+    sample: Any,
+    question_id: int,
+    nodes: list[Any],
+    cache: dict[str, Any],
+) -> None:
+    """Compute each task/gold-to-chunk alignment once for all technique configs."""
+    for variant in _gold_variants_for_sample(sample):
+        key = _gold_alignment_cache_key(sample, nodes, variant)
+        if key not in cache:
+            cache[key] = engine.align_index(
+                question_id, nodes, gold_variant=variant
+            )
+
+
 def valuta_su_dataset(
     pipeline: PipelineRAG,
     samples: List[Any],
@@ -199,6 +258,8 @@ def valuta_su_dataset(
     dataset_config: Optional[str] = None,
     dataset_load_and_audit_s: Optional[float] = None,
     dataset_load_and_normalize_s: Optional[float] = None,
+    alignment_cache: Optional[Dict[str, Any]] = None,
+    task_metric_cache: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     cfg = pipeline.cfg
     k = cfg.k_effettivo
@@ -252,7 +313,12 @@ def valuta_su_dataset(
 
         t0 = time.perf_counter()
         esito = pipeline.esegui(question, question_id=idx)
-        totale = time.perf_counter() - t0
+        execution_elapsed = time.perf_counter() - t0
+        # Question-major staged runs construct the isolated index before the
+        # technique executes. Keep that cost visible and include it in the
+        # per-configuration end-to-end latency.
+        index_build_elapsed = esito.timings.get("index_build_s") or 0.0
+        totale = execution_elapsed + float(index_build_elapsed)
         latency_scope = _latency_scope(cfg, esito)
         latenze.append(totale)
         profiler.registra("total_observed", totale)
@@ -275,26 +341,28 @@ def valuta_su_dataset(
                 if int((node.metadata or {}).get("question_id", -1)) == idx
             ]
         )
-        common_embedding_state = valuta_embedding_comune(task_nodes)
+        task_cache_prefix = stable_hash({
+            "task_id": str(
+                getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
+            ),
+            "chunk_ids": [
+                str((getattr(node, "metadata", {}) or {}).get("chunk_id") or "")
+                for node in task_nodes
+            ],
+        }, 64)
+        embedding_common_key = f"{task_cache_prefix}:embedding-common"
+        common_embedding_state = (
+            task_metric_cache.get(embedding_common_key)
+            if task_metric_cache is not None else None
+        )
+        if common_embedding_state is None:
+            common_embedding_state = valuta_embedding_comune(task_nodes)
+            if task_metric_cache is not None:
+                task_metric_cache[embedding_common_key] = common_embedding_state
 
         # The retrieval run is shared: each annotator evaluates the exact same
         # ranked chunks against an independent gold set. Never union qrels.
-        gold_variants = list(
-            getattr(sample, "gold_variants", None)
-            or (sample.metadata or {}).get("gold_variants")
-            or []
-        )
-        if not gold_variants:
-            gold_variants = [{
-                "sample_id": sample.sample_id,
-                "generation_model_name": (
-                    (sample.metadata or {}).get("generation_model_name")
-                    or (sample.original_data or {}).get("generation_model_name")
-                ),
-                "annotating_model_name": (sample.metadata or {}).get("annotating_model_name"),
-                "relevant_sentence_ids": list(sample.relevant_sentence_ids or []),
-                "utilized_sentence_ids": list(sample.utilized_sentence_ids or []),
-            }]
+        gold_variants = _gold_variants_for_sample(sample)
         annotator_details = []
         alignment = None
         alignment_nodes = task_nodes
@@ -307,35 +375,76 @@ def valuta_su_dataset(
                 or f"variant_{variant_index + 1}"
             )
             annotator = generation_model
-            variant_alignment = pipeline._engine.align_index(
-                idx, alignment_nodes, gold_variant=variant
+            alignment_key = _gold_alignment_cache_key(
+                sample, alignment_nodes, variant
             )
+            if alignment_cache is not None and alignment_key in alignment_cache:
+                variant_alignment = alignment_cache[alignment_key]
+            else:
+                variant_alignment = pipeline._engine.align_index(
+                    idx, alignment_nodes, gold_variant=variant
+                )
+                if alignment_cache is not None:
+                    alignment_cache[alignment_key] = variant_alignment
             if alignment is None:
                 # The first annotator's alignment is reused only for fields
                 # that need a representative structure; it is not a pooled
                 # or canonical metric pass.
                 alignment = variant_alignment
+            alignment_key = _gold_alignment_cache_key(
+                sample, alignment_nodes, variant
+            )
             if common_chunking_state is None:
-                common_chunking_state = valuta_chunking_comune(
-                    sample.documents,
-                    task_nodes,
-                    cfg,
-                    alignment=variant_alignment,
-                    task_id=str(getattr(sample, "task_id", "") or ""),
+                chunking_common_key = stable_hash({
+                    "task_cache_prefix": task_cache_prefix,
+                    "chunker": cfg.chunker,
+                    "chunker_kwargs": cfg.chunker_kwargs,
+                    "reference_gold_alignment": alignment_key,
+                    "kind": "chunking-common",
+                }, 64)
+                common_chunking_state = (
+                    task_metric_cache.get(chunking_common_key)
+                    if task_metric_cache is not None else None
                 )
+                if common_chunking_state is None:
+                    common_chunking_state = valuta_chunking_comune(
+                        sample.documents,
+                        task_nodes,
+                        cfg,
+                        alignment=variant_alignment,
+                        task_id=str(getattr(sample, "task_id", "") or ""),
+                    )
+                    if task_metric_cache is not None:
+                        task_metric_cache[chunking_common_key] = common_chunking_state
             variant_retrieval = valuta_retrieval(
                 retrieved_ids, variant_alignment, k, cfg.retrieval_mode
             )
-            variant_chunking_gold = valuta_chunking_gold(
-                sample.documents, task_nodes, variant_alignment, common_chunking_state
+            chunking_gold_key = f"{alignment_key}:chunking-gold"
+            variant_chunking_gold = (
+                task_metric_cache.get(chunking_gold_key)
+                if task_metric_cache is not None else None
             )
+            if variant_chunking_gold is None:
+                variant_chunking_gold = valuta_chunking_gold(
+                    sample.documents, task_nodes, variant_alignment, common_chunking_state
+                )
+                if task_metric_cache is not None:
+                    task_metric_cache[chunking_gold_key] = variant_chunking_gold
             variant_chunking = {
                 **common_chunking_state["metrics"],
                 "gold": variant_chunking_gold,
             }
-            variant_embedding_gold = valuta_embedding_gold(
-                task_nodes, variant_alignment, common_embedding_state
+            embedding_gold_key = f"{alignment_key}:embedding-gold"
+            variant_embedding_gold = (
+                task_metric_cache.get(embedding_gold_key)
+                if task_metric_cache is not None else None
             )
+            if variant_embedding_gold is None:
+                variant_embedding_gold = valuta_embedding_gold(
+                    task_nodes, variant_alignment, common_embedding_state
+                )
+                if task_metric_cache is not None:
+                    task_metric_cache[embedding_gold_key] = variant_embedding_gold
             variant_embedding = {
                 **common_embedding_state["metrics"],
                 **variant_embedding_gold,
@@ -913,7 +1022,11 @@ def valuta_su_dataset(
                 int(item.get("estimated_chunk_text_bytes_utf8") or 0)
                 for item in per_question_index_builds
             ),
-            "per_question_index_build_scope": "per_query_temporary_index_construction_included_in_retrieval_latency",
+            "per_question_index_build_scope": (
+                "isolated_index_prebuilt_per_task_and_similarity; "
+                "shared_by_compatible_dense_hybrid_configs; separately_reported "
+                "and included in per-configuration total latency"
+            ),
         })
 
     risultato = {

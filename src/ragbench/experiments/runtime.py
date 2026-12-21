@@ -15,7 +15,13 @@ from ragbench.storage.manager import ExperimentStore
 
 _ACTIVE: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
-_SELECTION_PHASES = ("chunking", "query_processing", "retrieval", "reranking")
+_SELECTION_PHASES = (
+    "chunking",
+    "query_processing",
+    "retrieval",
+    "reranking",
+    "prompting",
+)
 
 
 def validate_phase_dependencies(phases: Sequence[str]) -> tuple[str, ...]:
@@ -527,10 +533,14 @@ def _worker(args: dict[str, Any]) -> None:
         from ragbench.experiments.multiphase import run_benchmark_candidates
         policies = {
             phase: SelectionPolicy(
-                mode=args["selection_modes"][phase],
+                mode=(args.get("selection_modes") or {}).get(phase, "all"),
                 k=args["selection_k"],
                 metric_weights=args["chunking_metric_weights"],
                 pareto=args["chunking_pareto"],
+                include_ineligible=(
+                    phase == "chunking"
+                    and bool(args.get("include_ineligible_chunking", False))
+                ),
             )
             for phase in _SELECTION_PHASES
         }

@@ -1,8 +1,8 @@
-/* Dataset profiling: persistent Qwen token cache and synchronized gold comparison. */
+/* Read-only dataset snapshot produced during the benchmark run. */
 (function () {
   const RB = (window.RB = window.RB || {});
   const dom = RB.dom;
-  const state = { subset: null, role: 'comparison', samples: 200, requestId: 0 };
+  const state = { requestId: 0 };
 
   function fmt(value, digits) {
     if (value == null || !Number.isFinite(Number(value))) return '—';
@@ -281,17 +281,18 @@
     root.innerHTML = dom.pageHeading({
       eyebrow: '01 / DATASET',
       title: 'Analisi del dataset',
-      description: 'Documenti unici tokenizzati una sola volta, cache persistente e analisi separata delle risposte generate.',
-      actions: '<button type="button" class="btn btn-secondary" id="dataset-refresh">Aggiorna analisi</button>'
+      description: 'Profilo e annotazioni materializzati durante la run. Questa pagina legge esclusivamente gli artefatti locali, senza ricaricare il dataset.',
+      actions: '<span class="mini-tag">SNAPSHOT LOCALE</span>'
     }) +
     '<section class="bench-panel"><div class="dataset-filter-bar">' +
-      '<label class="control-group"><span class="control-label">Subset</span><select id="dataset-subset" class="param-input">' +
+      '<label class="control-group"><span class="control-label">Subset della run</span><select id="dataset-subset" class="param-input" disabled>' +
       data.subsets.map((value) => '<option value="' + dom.attr(value) + '"' +
         (value === data.subset ? ' selected' : '') + '>' + dom.esc(value) + '</option>').join('') +
-      '</select></label><label class="control-group"><span class="control-label">Partizione</span><select id="dataset-role" class="param-input">' +
-      roleOptions(data.split_options, data.role) + '</select></label><label class="control-group"><span class="control-label">Campioni (0 = tutti)</span>' +
+      '</select></label><label class="control-group"><span class="control-label">Partizione della run</span><select id="dataset-role" class="param-input" disabled>' +
+      roleOptions(data.split_options, data.role) + '</select></label><label class="control-group"><span class="control-label">Campioni nella run</span>' +
       '<input id="dataset-samples" type="number" min="0" max="50000" step="1" class="param-input" value="' +
-      dom.attr(data.sample_limit) + '"></label><span class="toolbar-meta">Seed ' +
+      dom.attr(data.sample_limit) + '" disabled></label><span class="toolbar-meta">' +
+      fmt(data.sample_count, 0) + ' task persistiti · Seed ' +
       fmt(data.seed, 0) + ' · split ' + dom.esc(splitLabel) + '</span></div></section>' +
     '<div class="bench-kpi-grid overview-kpis">' +
       kpi('Task analizzati', fmt(total, 0), fmt(summary.unique_tasks, 0) + ' task univoci') +
@@ -326,19 +327,6 @@
     '<p class="fine-print">Cache persistente: ' + dom.esc((profile.token_cache || {}).directory || 'results/dataset_analysis/token_counts') +
       '. I documenti identici condividono lo stesso conteggio SHA-256; i token del corpus sono la somma dei documenti unici.</p>';
 
-    const reload = async () => {
-      state.subset = root.querySelector('#dataset-subset').value;
-      state.role = root.querySelector('#dataset-role').value;
-      state.samples = Math.max(0, Number.parseInt(
-        root.querySelector('#dataset-samples').value || '0', 10
-      ) || 0);
-      await load(root, ctx);
-    };
-    ['#dataset-refresh', '#dataset-subset', '#dataset-role', '#dataset-samples'].forEach((selector) => {
-      const element = root.querySelector(selector);
-      element.addEventListener(selector === '#dataset-refresh' ? 'click' : 'change', reload);
-    });
-
     let detailRequestId = 0;
     const detailHost = root.querySelector('#dataset-task-detail');
     async function openTask(taskId, button) {
@@ -348,7 +336,7 @@
       );
       detailHost.innerHTML = '<p class="chart-empty">Caricamento dei testi e delle annotazioni…</p>';
       try {
-        const detail = await RB.api.getDatasetTask(data.subset, data.role, data.sample_limit, taskId);
+        const detail = await RB.api.getDatasetTask(data.experiment_id, taskId);
         if (requestId !== detailRequestId) return;
         detailHost.innerHTML = taskDetailMarkup(detail);
         bindSynchronizedScroll(detailHost);
@@ -371,21 +359,19 @@
       '<div class="skeleton-panels"><div class="skeleton-panel"></div>' +
       '<div class="skeleton-panel"></div></div></div>';
     try {
-      const subsets = (ctx.context.dataset && ctx.context.dataset.subsets) || ['techqa'];
-      if (!state.subset || !subsets.includes(state.subset)) state.subset = subsets[0];
-      const data = await RB.api.getDatasetAnalysis(state.subset, state.role, state.samples);
+      const experiment = ctx.experiment ||
+        (ctx.context && ctx.context.selected_experiment);
+      if (!experiment) throw new Error('Nessuna run selezionata: avvia prima un benchmark.');
+      const data = await RB.api.getDatasetAnalysis(experiment);
       if (requestId === state.requestId) render(root, ctx, data);
     } catch (error) {
       if (requestId !== state.requestId) return;
       root.innerHTML = dom.pageHeading({
         title: 'Analisi del dataset',
-        description: 'Non è stato possibile generare il profilo richiesto.'
+        description: 'Snapshot locale non disponibile per la run selezionata.'
       }) + '<section class="bench-panel error-panel">' +
-        dom.emptyState('Analisi non disponibile', error.message || String(error),
-          '<button type="button" class="btn btn-primary" id="dataset-retry">Riprova</button>') +
+        dom.emptyState('Analisi non disponibile', error.message || String(error)) +
         '</section>';
-      const retry = root.querySelector('#dataset-retry');
-      if (retry) retry.addEventListener('click', () => load(root, ctx));
     }
   }
 

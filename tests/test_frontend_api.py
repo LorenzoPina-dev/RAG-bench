@@ -401,26 +401,87 @@ def test_run_endpoint_adds_embeddings_only_for_selected_vector_retrievers(
         runtime._ACTIVE.pop(response.json()["experiment_id"], None)
 
 
-def test_dataset_analysis_rejects_unknown_split_role(client: TestClient) -> None:
-    response = client.get("/api/dataset-analysis", params={"role": "unknown"})
-    assert response.status_code == 400
-    assert "Split role non valido" in response.json()["detail"]
+def test_dataset_analysis_rejects_mismatched_split_role(tmp_path) -> None:
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+    from ragbench.storage.manager import ExperimentStore
+
+    output_root = tmp_path / "experiments"
+    experiment_id = "dataset-role-snapshot"
+    store = ExperimentStore(output_root, experiment_id, metadata={})
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 42,
+            "sample_limit": 0,
+        },
+        tasks=[],
+        profile={"summary": {}, "tasks": []},
+    )
+    with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as isolated_client:
+        response = isolated_client.get(
+            "/api/dataset-analysis",
+            params={"experiment": experiment_id, "role": "unknown"},
+        )
+    assert response.status_code == 409
+    assert "partizione selezionata" in response.json()["detail"]
 
 
-def test_dataset_analysis_returns_a_capped_task_preview(client: TestClient, monkeypatch) -> None:
-    def fake_profile(subset, split, sample_limit, seed, dataset_id, revision):
-        return {
-            "dataset": subset,
-            "split": split,
-            "dataset_id": dataset_id,
-            "revision": revision,
-            "summary": {"tasks": 205, "unique_tasks": 205},
-            "distributions": {"document_words": [], "documents_per_task": [], "sentences_per_task": []},
-            "tasks": [{"task_id": str(index)} for index in range(205)],
+def test_dataset_analysis_returns_a_capped_task_preview(tmp_path) -> None:
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+    from ragbench.storage.manager import ExperimentStore
+
+    output_root = tmp_path / "experiments"
+    experiment_id = "dataset-profile-preview"
+    store = ExperimentStore(output_root, experiment_id, metadata={})
+    tasks = [
+        {
+            "task_id": str(index),
+            "question": f"Question {index}",
+            "gold_models": ["GPT"],
+            "gold_variant_count": 1,
+            "documents": [],
+            "response_variants": [],
+            "gold_source_spans": {},
+            "task_detail": {},
         }
-
-    monkeypatch.setattr(frontend_server, "_cached_dataset_profile", fake_profile)
-    response = client.get("/api/dataset-analysis", params={"subset": "techqa", "role": "comparison", "samples": 0})
+        for index in range(205)
+    ]
+    profile_tasks = [
+        {"task_id": str(index), "question": f"Question {index}"}
+        for index in range(205)
+    ]
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 42,
+            "sample_limit": 205,
+        },
+        tasks=tasks,
+        profile={
+            "dataset": "techqa",
+            "split": "validation",
+            "summary": {"tasks": 205, "unique_tasks": 205},
+            "distributions": {},
+            "tokenizers": {},
+            "token_cache": {},
+            "response_chunk_configs": [],
+            "tasks": profile_tasks,
+        },
+    )
+    with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as isolated_client:
+        response = isolated_client.get(
+            "/api/dataset-analysis", params={"experiment": experiment_id}
+        )
     assert response.status_code == 200
     profile = response.json()["profile"]
     assert profile["tasks_total"] == 205
@@ -440,8 +501,12 @@ def test_dataset_page_exposes_token_gold_inspection_contract():
     assert "Qwen3.5-9B" in page_js
 
 
-def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(client, monkeypatch):
+def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
+    from ragbench.datasets.profile import build_dataset_task_detail
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+    from ragbench.storage.manager import ExperimentStore
 
     sample = SimpleNamespace(
         sample_id="source-row",
@@ -469,21 +534,46 @@ def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(client, monke
             }
         ],
     )
+    output_root = tmp_path / "experiments"
+    experiment_id = "dataset-task-snapshot"
+    store = ExperimentStore(output_root, experiment_id, metadata={
+        "subset": "techqa", "split": "validation", "split_role": "comparison",
+        "dataset_id": "galileo-ai/ragbench", "dataset_revision": "test-revision",
+        "seed": 42,
+    })
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 42,
+            "sample_limit": 1,
+        },
+        tasks=[{
+            "task_id": "task-42",
+            "question": sample.question,
+            "documents": ["This agreement is governed by New York law. The parties submit to exclusive jurisdiction."],
+            "gold_models": ["GPT"],
+            "gold_variant_count": 1,
+            "response_variants": [],
+            "gold_source_spans": {},
+            "task_detail": build_dataset_task_detail(sample),
+        }],
+        profile={},
+    )
     monkeypatch.setattr(
-        frontend_server,
-        "_cached_dataset_samples",
-        lambda *_args: (sample,),
+        "ragbench.api.load_samples",
+        lambda *_args, **_kwargs: pytest.fail("The Dataset UI must not load Hugging Face samples."),
     )
 
-    response = client.get(
-        "/api/dataset-task",
-        params={
-            "task_id": "task-42",
-            "subset": "techqa",
-            "role": "comparison",
-            "samples": 200,
-        },
-    )
+    with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as snapshot_client:
+        response = snapshot_client.get(
+            "/api/dataset-task",
+            params={"task_id": "task-42", "experiment": experiment_id},
+        )
     assert response.status_code == 200
     detail = response.json()
     assert detail["question"] == "Which sentence states the governing law?"
@@ -493,6 +583,58 @@ def test_dataset_task_endpoint_returns_exact_gold_sentence_mapping(client, monke
     assert variant["documents"][0]["sentences"][0]["is_gold"] is False
     assert variant["documents"][0]["sentences"][1]["is_gold"] is True
 
+
+def test_dataset_analysis_endpoint_reads_profile_snapshot_without_huggingface(tmp_path, monkeypatch):
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+    from ragbench.storage.manager import ExperimentStore
+
+    output_root = tmp_path / "experiments"
+    experiment_id = "dataset-profile-snapshot"
+    store = ExperimentStore(output_root, experiment_id, metadata={
+        "subset": "techqa", "split": "validation", "split_role": "comparison",
+        "dataset_id": "galileo-ai/ragbench", "dataset_revision": "test-revision",
+        "seed": 42,
+    })
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 42,
+            "sample_limit": 1,
+        },
+        tasks=[{
+            "task_id": "task-1", "question": "Question from file",
+            "gold_models": ["GPT"], "gold_variant_count": 1,
+            "documents": [], "response_variants": [],
+            "gold_source_spans": {}, "task_detail": {},
+        }],
+        profile={
+            "summary": {"tasks": 1},
+            "distributions": {},
+            "tokenizers": {},
+            "token_cache": {},
+            "response_chunk_configs": [],
+            "tasks": [{"task_id": "task-1", "question": "Question from file"}],
+        },
+    )
+    monkeypatch.setattr(
+        "ragbench.api.load_samples",
+        lambda *_args, **_kwargs: pytest.fail("The Dataset UI must not load Hugging Face samples."),
+    )
+
+    with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as snapshot_client:
+        response = snapshot_client.get(
+            "/api/dataset-analysis", params={"experiment": experiment_id}
+        )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["profile"]["tasks"][0]["question"] == "Question from file"
+    assert payload["sample_count"] == 1
+    assert payload["experiment_id"] == experiment_id
 
 
 def test_studio_returns_one_default_configuration_per_technique(client: TestClient) -> None:
@@ -561,25 +703,42 @@ def test_static_shell_exposes_end_to_end_flow_page():
     assert "getFlow:" in api_js
     assert "Distanza coseno" in page_js
     assert "rankings_before" not in page_js  # the page renders normalized API payloads
+    assert "data-flow-selector" in page_js
+    assert "Nessun confronto" in page_js
+    assert "resolveBranches" in page_js
+    assert "flow-branch-pair" in page_js
 
 
 def test_flow_sequence_catalog_uses_only_real_lineage_ancestors():
     from frontend.server import _flow_sequence_catalog
 
     nodes = [
-        {"node_id": "chunk", "phase": "chunking", "strategy": "fixed",
-         "metrics_artifact_id": "m-chunk", "parent_node_ids": []},
-        {"node_id": "query", "phase": "query_processing", "strategy": "rewriting",
-         "metrics_artifact_id": "m-query", "parent_node_ids": []},
-        {"node_id": "retrieval", "phase": "retrieval", "strategy": "dense",
-         "metrics_artifact_id": "m-retrieval", "parent_node_ids": ["chunk", "query"]},
-        {"node_id": "rerank", "phase": "reranking", "strategy": "cross_encoder",
-         "metrics_artifact_id": "m-rerank", "parent_node_ids": ["retrieval"]},
-        {"node_id": "prompt", "phase": "prompting", "strategy": "zero_shot",
-         "metrics_artifact_id": "m-prompt", "parent_node_ids": ["rerank"]},
+        {"node_id": "chunk", "phase": "chunking", "configuration_id": "cfg-fixed-64",
+         "configuration": {"chunk_size": 64, "overlap_ratio": 0.2},
+         "strategy": "fixed", "metrics_artifact_id": "m-chunk", "parent_node_ids": []},
+        {"node_id": "embedding", "phase": "embedding", "configuration_id": "cfg-bge",
+         "configuration": {"model": "BAAI/bge-small-en-v1.5"},
+         "strategy": "dense", "metrics_artifact_id": "m-embedding",
+         "parent_node_ids": ["chunk"]},
+        {"node_id": "query", "phase": "query_processing", "configuration_id": "cfg-rewrite",
+         "configuration": {"num_rewrites": 1},
+         "strategy": "rewriting", "metrics_artifact_id": "m-query", "parent_node_ids": []},
+        {"node_id": "retrieval", "phase": "retrieval", "configuration_id": "cfg-dense",
+         "configuration": {"top_k": 5, "candidate_k": 20},
+         "strategy": "dense", "metrics_artifact_id": "m-retrieval",
+         "parent_node_ids": ["embedding", "query"]},
+        {"node_id": "rerank", "phase": "reranking", "configuration_id": "cfg-cross",
+         "configuration": {"candidate_k": 20, "final_k": 5},
+         "strategy": "cross_encoder", "metrics_artifact_id": "m-rerank",
+         "parent_node_ids": ["retrieval"]},
+        {"node_id": "prompt", "phase": "prompting", "configuration_id": "cfg-zero",
+         "configuration": {"prompt_template": "basic"},
+         "strategy": "zero_shot", "metrics_artifact_id": "m-prompt",
+         "parent_node_ids": ["rerank"]},
         # An unrelated branch must never be merged into the prompt sequence.
-        {"node_id": "other-query", "phase": "query_processing", "strategy": "hyde",
-         "metrics_artifact_id": "m-other-query", "parent_node_ids": []},
+        {"node_id": "other-query", "phase": "query_processing", "configuration_id": "cfg-hyde",
+         "configuration": {"hypothetical_document_count": 1},
+         "strategy": "hyde", "metrics_artifact_id": "m-other-query", "parent_node_ids": []},
     ]
 
     sequences = _flow_sequence_catalog(nodes)
@@ -590,11 +749,25 @@ def test_flow_sequence_catalog_uses_only_real_lineage_ancestors():
     assert sequence["label"] == "fixed-rewrite-dense-cross-encoder-zero-shot"
     assert sequence["node_ids"] == {
         "chunking": "chunk",
+        "embedding": "embedding",
         "query_processing": "query",
         "retrieval": "retrieval",
         "reranking": "rerank",
         "prompting": "prompt",
     }
+    assert sequence["configuration_ids"] == {
+        "chunking": "cfg-fixed-64",
+        "embedding": "cfg-bge",
+        "query_processing": "cfg-rewrite",
+        "retrieval": "cfg-dense",
+        "reranking": "cfg-cross",
+        "prompting": "cfg-zero",
+    }
+    assert sequence["configurations"]["chunking"] == {
+        "chunk_size": 64, "overlap_ratio": 0.2,
+    }
+    assert sequence["strategies"]["retrieval"] == "dense"
+    assert sequence["configuration_ids"]["query_processing"] != "cfg-hyde"
 
 
 def test_flow_api_returns_real_chunks_and_exact_generator_gold_offsets(tmp_path, monkeypatch):
@@ -690,15 +863,43 @@ def test_flow_api_returns_real_chunks_and_exact_generator_gold_offsets(tmp_path,
         }],
         metadata={},
     )
-    monkeypatch.setattr(
-        frontend_server,
-        "_cached_dataset_samples",
-        lambda *_args: (sample,),
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 7,
+            "sample_limit": 1,
+        },
+        tasks=[{
+            "task_id": "task-1",
+            "question": "Which word is highlighted?",
+            "documents": [source_text],
+            "gold_models": ["GPT"],
+            "gold_variant_count": 1,
+            "response_variants": [{
+                "source_record_id": "source-row",
+                "generation_model_name": "gpt-4.1",
+                "response": "TARGET",
+            }],
+            "gold_source_spans": {"GPT|source-row": {"0": [[6, 12]]}},
+            "task_detail": {
+                "task_id": "task-1",
+                "question": "Which word is highlighted?",
+                "gold_variants": [],
+            },
+        }],
+        profile={},
     )
+
     monkeypatch.setattr(
-        phase_engines,
-        "_gold_source_spans",
-        lambda _sample: {"GPT|source-row": {0: [(6, 12)]}},
+        "ragbench.api.load_samples",
+        lambda *_args, **_kwargs: pytest.fail("The Flow UI must not load Hugging Face samples."),
     )
 
     with TestClient(create_app(str(root), str(CONFIG_DIR))) as flow_client:
@@ -979,12 +1180,45 @@ def test_flow_api_reconstructs_all_stages_from_one_persisted_lineage_path(tmp_pa
         }],
         metadata={},
     )
-    monkeypatch.setattr(
-        frontend_server, "_cached_dataset_samples", lambda *_args: (sample,)
+    from ragbench.datasets.snapshot import write_dataset_snapshot
+
+    write_dataset_snapshot(
+        store.root,
+        identity={
+            "dataset_id": "galileo-ai/ragbench",
+            "dataset_revision": "test-revision",
+            "subset": "techqa",
+            "split": "validation",
+            "split_role": "comparison",
+            "seed": 11,
+            "sample_limit": 1,
+        },
+        tasks=[{
+            "task_id": task_id,
+            "question": "Where is the gold evidence?",
+            "documents": [source_text],
+            "gold_models": ["GPT"],
+            "gold_variant_count": 1,
+            "response_variants": [{
+                "source_record_id": "source-row",
+                "generation_model_name": "gpt-4.1",
+                "response": "Original GPT reference answer.",
+            }],
+            "gold_source_spans": {"GPT|source-row": {
+                "0": [[0, len("Gold evidence")]]
+            }},
+            "task_detail": {
+                "task_id": task_id,
+                "question": "Where is the gold evidence?",
+                "gold_variants": [],
+            },
+        }],
+        profile={},
     )
+
     monkeypatch.setattr(
-        phase_engines, "_gold_source_spans",
-        lambda _sample: {"GPT|source-row": {0: [(0, len("Gold evidence"))]}},
+        "ragbench.api.load_samples",
+        lambda *_args, **_kwargs: pytest.fail("The Flow UI must not load Hugging Face samples."),
     )
 
     with TestClient(create_app(str(output_root), str(CONFIG_DIR))) as flow_client:

@@ -11,6 +11,7 @@
     splitRole: 'comparison',
     samples: 0,
     runMode: 'isolated',
+    includeIneligibleChunking: true,
     activePhase: 'chunking',
     configsByPhase: {},
     strategyDefaultsByPhase: {},
@@ -85,6 +86,13 @@
     return EDITABLE_PHASES.reduce((acc, p) => acc + enabledCount(p), 0);
   }
 
+  function totalGridCombinations() {
+    const selectedCounts = EDITABLE_PHASES
+      .map((phase) => enabledCount(phase))
+      .filter((count) => count > 0);
+    return selectedCounts.reduce((product, count) => product * count, 1);
+  }
+
   function paramInputHtml(phase, idx, key, value) {
     if (Array.isArray(value)) {
       return `<label class="param-field"><span>${dom.esc(key)}</span><input type="text" class="param-input param-input-wide" data-phase="${dom.attr(phase)}" data-idx="${idx}" data-key="${dom.attr(key)}" data-type="array" value="${dom.attr(JSON.stringify(value))}" readonly title="Lista separatori"></label>`;
@@ -113,7 +121,7 @@
     root.innerHTML = `
       ${dom.pageHeading({
         title: 'Studio & Parametri',
-        description: 'Ogni tecnica parte da una configurazione: aggiungi varianti con +, modifica i parametri e rimuovi quelle che non ti servono. Il Test richiede uno snapshot Validation congelato.',
+        description: 'La Grid Search combina tutte le configurazioni abilitate tra le fasi: il conteggio mostra il prodotto teorico dei rami completi. Parti da una configurazione per tecnica, aggiungi varianti con +. Il Test richiede uno snapshot Validation congelato.',
         actions: `<button type="button" class="btn btn-secondary" id="studio-reset">Ripristina default</button>`,
       })}
 
@@ -146,9 +154,13 @@
               <label class="control-group">
                 <span class="control-label">Modalità</span>
                 <select id="studio-mode" class="param-input">
-                  <option value="isolated"${state.runMode === 'isolated' ? ' selected' : ''}>Esperimenti isolati (${totalIsolatedCount()})</option>
+                  <option value="isolated"${state.runMode === 'isolated' ? ' selected' : ''}>Grid Search (${totalGridCombinations()} combinazioni · ${totalIsolatedCount()} configurazioni/fase)</option>
                   <option value="baseline"${state.runMode === 'baseline' ? ' selected' : ''}>Baseline unica</option>
                 </select>
+              </label>
+              <label class="control-group studio-grid-toggle" title="Le configurazioni sotto 20 chunk per domanda restano nella grid se producono almeno un chunk per ogni task.">
+                <input id="studio-include-ineligible" type="checkbox"${state.includeIneligibleChunking ? ' checked' : ''}${state.runMode === 'baseline' ? ' disabled' : ''}>
+                <span class="control-label">Includi chunker sotto 20 chunk/task</span>
               </label>
             </div>
           </section>
@@ -242,6 +254,17 @@
       state.runMode = e.target.value;
       render(root, data);
     });
+    const includeIneligibleToggle = root.querySelector('#studio-include-ineligible');
+    if (includeIneligibleToggle) {
+      includeIneligibleToggle.addEventListener('change', () => {
+        state.includeIneligibleChunking = includeIneligibleToggle.checked;
+      });
+    }
+    root.querySelector('#studio-mode').addEventListener('change', (event) => {
+      state.runMode = event.target.value;
+      render(root, data);
+    });
+
     root.querySelectorAll('[data-phase-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.activePhase = btn.dataset.phaseTab;
@@ -313,6 +336,9 @@
           samples: state.samples,
           phases: phasesToRun,
           custom_configs: customConfigs,
+          include_ineligible_chunking: (
+            state.runMode === 'isolated' && state.includeIneligibleChunking
+          ),
           disable_ragas: true,
         });
         RB.app.setExperiment(res.experiment_id);

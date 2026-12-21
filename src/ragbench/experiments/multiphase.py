@@ -211,6 +211,7 @@ def _policy_dict(policy: SelectionPolicy | Mapping[str, Any]) -> dict[str, Any]:
         "k": policy.k,
         "metric_weights": dict(policy.metric_weights),
         "pareto": policy.pareto,
+        "include_ineligible": policy.include_ineligible,
     }
 
 
@@ -412,7 +413,21 @@ def run_benchmark_candidates(
         "retrieval" in requested
         and any(row["strategy"] in {"dense", "hybrid"} for row in retrieval_rows)
     )
-    if retrieval_needs_embeddings and "embedding" not in requested:
+    prompting_rows = [
+        row for row in generate_phase_configs(benchmark, "prompting")
+        if row.get("runnable")
+        and (
+            not (configuration_ids or {}).get("prompting")
+            or row["configuration_id"] in set((configuration_ids or {}).get("prompting") or [])
+        )
+    ]
+    prompting_needs_embeddings = (
+        "prompting" in requested
+        and any(row["strategy"] == "query_decomposition" for row in prompting_rows)
+    )
+    if (
+        retrieval_needs_embeddings or prompting_needs_embeddings
+    ) and "embedding" not in requested:
         requested = ordered_phases(tuple((*requested, "embedding")), benchmark.default_phases)
     output_dir = output_root or benchmark.settings.output_dir
 
@@ -515,6 +530,25 @@ def run_benchmark_candidates(
             sampling="seeded", unique=True, dataset_id=benchmark.settings.dataset_id,
             revision=benchmark.settings.revision,
         )
+        from ragbench.datasets.snapshot import persist_dataset_snapshot
+
+        dataset_snapshot = persist_dataset_snapshot(
+            root.root,
+            samples,
+            identity={
+                "dataset_id": benchmark.settings.dataset_id,
+                "dataset_revision": benchmark.settings.revision,
+                "subset": subset,
+                "split": split,
+                "split_role": split_role,
+                "seed": benchmark.settings.seed,
+                "sample_limit": int(num_samples),
+            },
+        )
+        root.metadata["dataset_snapshot_version"] = dataset_snapshot["schema_version"]
+        root.metadata["dataset_snapshot_path"] = "dataset/manifest.json"
+        root.metadata["dataset_sample_count"] = dataset_snapshot["sample_count"]
+        root._save_metadata()
     except Exception:
         root.finish("failed")
         raise
@@ -763,9 +797,13 @@ def run_benchmark_candidates(
             store, phase, samples, benchmark, subset, chunk_input, upstream_ids
         )
         embedding_input = None
-        if phase == "retrieval" and retrieval_needs_embeddings:
+        phase_needs_embeddings = (
+            (phase == "retrieval" and retrieval_needs_embeddings)
+            or (phase == "prompting" and prompting_needs_embeddings)
+        )
+        if phase_needs_embeddings:
             if chunk_input is None:
-                raise ValueError("Vector retrieval requires a completed chunking phase.")
+                raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
             from .phase_engines import prepare_embedding_input
             embedding_input = prepare_embedding_input(
                 store, samples, chunk_input,
@@ -796,10 +834,20 @@ def run_benchmark_candidates(
                 chunk_configuration_id=chunk_input["configuration_id"] if chunk_input else None,
                 embedding_records=embedding_input["records"] if embedding_input else None,
                 embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
+                query_embedding_records=(
+                    embedding_input.get("query_records") if embedding_input else None
+                ),
+                query_embedding_artifact_id=(
+                    embedding_input.get("query_artifact_id") if embedding_input else None
+                ),
                 stage_inputs=stage_input["records"] if stage_input else None,
                 stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
                 upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
                 resume=resume,
+                include_ineligible_chunkers=(
+                    bool(_policy_dict(effective_selection["chunking"]).get("include_ineligible"))
+                    if phase == "chunking" else False
+                ),
             )
         except Exception as exc:
             from .lineage import mark_running_configuration_nodes_failed

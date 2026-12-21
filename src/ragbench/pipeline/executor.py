@@ -104,8 +104,15 @@ class PipelineRAG:
         dataset_config: Optional[str] = None,
         scrivi_artefatti: bool = True,
         esperimento: str = "",
+        shared_components: Optional[Mapping[str, Any]] = None,
+        shared_retriever_cache: Optional[Dict[str, Any]] = None,
+        disable_artifact_cache: bool = False,
     ):
         self.indice = indice
+        self._disable_artifact_cache = bool(disable_artifact_cache)
+        self._shared_retriever_cache = (
+            shared_retriever_cache if shared_retriever_cache is not None else {}
+        )
         self.cfg = cfg
         self.samples = samples or []
         self._stage_inputs = {}
@@ -157,37 +164,67 @@ class PipelineRAG:
             task_ids=self._task_ids,
             alignments=self._alignments,
             alignment_engine=self._engine,
+            shared_retriever_cache=self._shared_retriever_cache,
         )
         # Backward-compat aliases (internal state owned by runtime).
         self._retrievers = self._retrieval_runtime._retrievers
         self._indici_temporanei = self._retrieval_runtime._temp_indices
-        self.postprocessors = costruisci_postprocessors(
+        components = (
+            dict(shared_components)
+            if shared_components is not None
+            else self.build_shared_components(cfg)
+        )
+        self.postprocessors = components["postprocessors"]
+        self.query_transform = components["query_transform"]
+        self.prompt = components["prompt"]
+        self.synthesizer = components["synthesizer"]
+        self._prompt_capture_handler = components.get("prompt_capture_handler")
+
+
+        self._artefatti = Artefatti(scrivi=(scrivi_artefatti and not self._disable_artifact_cache))
+        self._artifact_adapter = StageArtifactAdapter(self._artefatti)
+        if self._disable_artifact_cache:
+            # Staged runs consume their explicit immutable stage inputs. Do not
+            # reopen legacy per-question artifacts for every technique/task.
+            self._chiavi = {}
+            self._righe = {}
+        else:
+            self._chiavi = self._chiavi_livelli()
+            self._righe = {
+                livello: self._artifact_adapter.load_rows(livello, chiave)
+                for livello, chiave in self._chiavi.items()
+            }
+
+    @staticmethod
+    def build_shared_components(cfg: ConfigEsperimento) -> Dict[str, Any]:
+        """Build model-backed technique components once for reuse across tasks."""
+        postprocessors = costruisci_postprocessors(
             cfg.reranker,
             top_n=cfg.rerank_top_n,
             get_llm=get_llm if cfg.reranker == "llm" else None,
             model=cfg.reranker_model,
         )
-        self.query_transform = costruisci_query_transform(
+        query_transform = costruisci_query_transform(
             cfg.query_transform, get_llm, **cfg.query_processing_kwargs
         )
-        self.prompt = costruisci_prompt(cfg.prompting, **cfg.prompting_kwargs)
+        prompt = costruisci_prompt(cfg.prompting, **cfg.prompting_kwargs)
+        prompt_capture_handler = None
         if cfg.retrieval_only:
-            self.synthesizer = None
+            synthesizer = None
         else:
             Settings.llm = get_llm()
-            self._prompt_capture_handler = PromptCaptureHandler()
-            self.synthesizer = get_response_synthesizer(
+            prompt_capture_handler = PromptCaptureHandler()
+            synthesizer = get_response_synthesizer(
                 llm=Settings.llm,
-                text_qa_template=self.prompt,
+                text_qa_template=prompt,
                 response_mode=ResponseMode.COMPACT,
             )
-
-        self._artefatti = Artefatti(scrivi=scrivi_artefatti)
-        self._artifact_adapter = StageArtifactAdapter(self._artefatti)
-        self._chiavi = self._chiavi_livelli()
-        self._righe = {
-            livello: self._artifact_adapter.load_rows(livello, chiave)
-            for livello, chiave in self._chiavi.items()
+        return {
+            "postprocessors": postprocessors,
+            "query_transform": query_transform,
+            "prompt": prompt,
+            "synthesizer": synthesizer,
+            "prompt_capture_handler": prompt_capture_handler,
         }
 
     # ---------- artefatti ----------
@@ -287,7 +324,7 @@ class PipelineRAG:
 
     def _riga(self, livello: str, sample_id: Optional[str]) -> Optional[Dict[str, Any]]:
         """Riga salvata del livello per un campione, se disponibile."""
-        if not sample_id:
+        if getattr(self, "_disable_artifact_cache", False) or not sample_id:
             return None
         righe = getattr(self, "_righe", None) or {}
         return (righe.get(livello) or {}).get(sample_id)
@@ -322,6 +359,8 @@ class PipelineRAG:
         contenuto: Dict[str, Any],
     ) -> None:
         """Salva la riga del livello e la tiene in memoria per i riusi successivi."""
+        if getattr(self, "_disable_artifact_cache", False):
+            return
         righe = getattr(self, "_righe", None)
         if not sample_id or righe is None:
             return
@@ -359,6 +398,7 @@ class PipelineRAG:
                 task_ids=getattr(self, "_task_ids", {}),
                 alignments=getattr(self, "_alignments", {}),
                 alignment_engine=getattr(self, "_engine", None),
+                shared_retriever_cache=getattr(self, "_shared_retriever_cache", {}),
             )
             self._retrieval_runtime = rt
             self._retrievers = rt._retrievers
@@ -401,13 +441,24 @@ class PipelineRAG:
     # ---------- esecuzione ----------
 
     def esegui(self, question: str, question_id: Optional[int] = None) -> EsitoPipeline:
-        original_bundle = QueryBundle(query_str=question)
         qid = int(question_id) if question_id is not None else None
         stage_inputs = getattr(self, "_stage_inputs", {})
         stage_input = stage_inputs.get(qid, {}) if qid is not None else {}
         # Decomposition changes retrieval, so it cannot reuse a saved candidate pool.
         if self.cfg.query_transform == "decomposition" and "candidate_ids" in stage_input:
             stage_input = {}
+        precomputed_query_embeddings = (
+            stage_input.get("precomputed_query_embeddings") or {}
+        )
+
+        def _query_bundle(query_text: str) -> QueryBundle:
+            vector = precomputed_query_embeddings.get(query_text)
+            return QueryBundle(
+                query_str=query_text,
+                embedding=list(vector) if vector else None,
+            )
+
+        original_bundle = _query_bundle(question)
         stage_query = stage_input.get("transformed_query")
         sid = getattr(self, "_artifact_ids", {}).get(qid) if qid is not None else None
         timings: Dict[str, Optional[float]] = {}
@@ -537,13 +588,13 @@ class PipelineRAG:
 
         if candidati is None:
             if stage_query is not None:
-                retrieval_bundle = QueryBundle(query_str=str(stage_query))
+                retrieval_bundle = _query_bundle(str(stage_query))
                 timings["query_processing_s"] = None
             else:
                 riga_qp = self._riga("query_processing", sid)
                 if riga_qp is not None:
-                    retrieval_bundle = QueryBundle(
-                        query_str=str(riga_qp.get("query_str") or question)
+                    retrieval_bundle = _query_bundle(
+                        str(riga_qp.get("query_str") or question)
                     )
                     subquestions = riga_qp.get("subquestions")
                     timings["query_processing_s"] = 0.0
@@ -584,6 +635,7 @@ class PipelineRAG:
                         subquestions,
                         self.cfg.pool_size,
                         return_diagnostics=True,
+                        query_embeddings=precomputed_query_embeddings,
                     )
                 else:
                     search_bundle = retrieval_bundle
@@ -592,7 +644,7 @@ class PipelineRAG:
                         and len(subquestions) == 1
                         and str(subquestions[0]).strip()
                     ):
-                        search_bundle = QueryBundle(query_str=str(subquestions[0]))
+                        search_bundle = _query_bundle(str(subquestions[0]))
                     candidati = retriever.retrieve(search_bundle)
             finally:
                 if self.cfg.retrieval_mode == "per_question":
@@ -790,13 +842,21 @@ def _retrieve_rrf(
     k_rrf: int = 60,
     *,
     return_diagnostics: bool = False,
+    query_embeddings: Optional[Mapping[str, List[float]]] = None,
 ):
     """Retrieve for each subquery and fuse with RRF, preserving provenance."""
     scores: Dict[str, float] = {}
     nodes_by_id: Dict[str, Any] = {}
     per_subquery_ids: List[List[str]] = []
+    query_embeddings = query_embeddings or {}
     for subquery_index, subquery in enumerate(subquestions):
-        results = retriever.retrieve(QueryBundle(query_str=subquery))
+        vector = query_embeddings.get(subquery)
+        results = retriever.retrieve(
+            QueryBundle(
+                query_str=subquery,
+                embedding=list(vector) if vector else None,
+            )
+        )
         ids = []
         for rank, node_with_score in enumerate(results, 1):
             node = getattr(node_with_score, "node", node_with_score)

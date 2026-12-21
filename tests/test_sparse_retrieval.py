@@ -64,3 +64,45 @@ def test_sparse_retrieval_uses_question_scoped_bm25_without_vector_index(
     assert calls[0][2] is not None
     assert calls[0][2].parts[-2] == ".bm25-cache"
     assert runtime._temp_indices == {}
+
+
+
+def test_bm25_retriever_is_loaded_once_and_reused_across_task_techniques(monkeypatch):
+    shared_cache = {}
+    node = _node(0, "task-a", "chunk-a")
+    indice = SimpleNamespace(index=None, nodes=[node])
+    calls = []
+
+    class FakeBM25:
+        def __init__(self, top_k):
+            self.similarity_top_k = top_k
+
+    def fake_bm25(nodes, top_k, *, persist_dir=None):
+        calls.append((list(nodes), top_k, persist_dir))
+        return FakeBM25(top_k)
+
+    monkeypatch.setattr(retrieval_runtime, "build_bm25_retriever", fake_bm25)
+
+    first_runtime = RetrievalRuntime(
+        indice,
+        _sparse_config("per_question"),
+        nodes_by_question={0: [node]},
+        task_ids={0: "task-a"},
+        alignments={},
+        shared_retriever_cache=shared_cache,
+    )
+    second_runtime = RetrievalRuntime(
+        indice,
+        _sparse_config("per_question"),
+        nodes_by_question={0: [node]},
+        task_ids={0: "task-a"},
+        alignments={},
+        shared_retriever_cache=shared_cache,
+    )
+
+    first = first_runtime._shared_bm25_retriever([node], 5)
+    second = second_runtime._shared_bm25_retriever([node], 12)
+
+    assert first is second
+    assert len(calls) == 1
+    assert second.similarity_top_k == 12

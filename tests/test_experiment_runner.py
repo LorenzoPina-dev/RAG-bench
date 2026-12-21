@@ -35,7 +35,7 @@ def test_phase_runner_persists_results_and_skips_matching_completed_stage(
     calls = []
 
     def fake_chunking(samples, *, benchmark_config, configuration_ids, store,
-                      input_artifact_id=None, resume=False):
+                      input_artifact_id=None, resume=False, include_ineligible=False):
         config_id = configuration_ids[0]
         fingerprint = stable_hash([config_id], 64)
         source_id = input_artifact_id or _dataset_input_id(
@@ -130,40 +130,31 @@ def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
         if row["runnable"]
     )
     sample = SimpleNamespace(task_id="task-1", sample_id="task-1")
-    node = SimpleNamespace(
-        metadata={"chunk_id": "chunk-1", "task_id": "task-1", "question_id": 0},
-        get_content=lambda: "Persisted chunk",
-    )
-    index = SimpleNamespace(nodes=[node])
-    built = {}
     observed = {}
 
-    def fake_build(chunks, samples, **kwargs):
-        built.update(chunks=chunks, samples=samples, **kwargs)
-        return index
+    def fake_question_major(**kwargs):
+        observed.update(kwargs)
+        cfg = kwargs["configs"][0]
+        result = {
+            "config": asdict(cfg),
+            "dettagli": [
+                {
+                    "question_id": 0,
+                    "task_id": "task-1",
+                    "sample_id": "task-1",
+                    "question": "Question?",
+                    "retrieved": [],
+                    "candidate_pool": [],
+                    "retrieval": {"sentence": {"evaluable": True}},
+                    "total_latency_s": 0.1,
+                    "timings": {"retrieval_s": 0.05},
+                }
+            ],
+        }
+        kwargs["on_result"](cfg, result)
+        return [result]
 
-    monkeypatch.setattr("ragbench.api.build_index_from_chunks", fake_build)
-
-    def fake_run(phase, samples, **kwargs):
-        observed["stage_inputs"] = kwargs["stage_inputs"]
-        cfg = kwargs["configurations"][0]
-        kwargs["index_observer"](cfg, kwargs["index_factory"](cfg))
-        return [
-            {
-                "config": asdict(cfg),
-                "dettagli": [
-                    {
-                        "task_id": "task-1",
-                        "question": "Question?",
-                        "retrieved": [],
-                        "retrieval": {"sentence": {"evaluable": True}},
-                        "total_latency_s": 0.1,
-                    }
-                ],
-            }
-        ]
-
-    monkeypatch.setattr("ragbench.experiments.esegui_esperimento", fake_run)
+    monkeypatch.setattr(runner, "_run_question_major_phase", fake_question_major)
     store = ExperimentStore(tmp_path, "saved-chunks")
     records = [
         {
@@ -180,6 +171,14 @@ def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
             },
         }
     ]
+    embeddings = [{
+        "configuration_id": "embedding-config",
+        "chunk_id": "chunk-1",
+        "task_id": "task-1",
+        "embedding_model": benchmark.settings.embedding_model,
+        "embedding_dimension": 2,
+        "vector": [0.1, 0.2],
+    }]
 
     result = run_benchmark_phase(
         "retrieval",
@@ -190,13 +189,7 @@ def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
         input_artifact_id="sha256:selected-chunks",
         chunk_records=records,
         chunk_configuration_id="chunking-baseline",
-        embedding_records=[{
-            "configuration_id": "embedding-config",
-            "chunk_id": "chunk-1",
-            "task_id": "task-1",
-            "embedding_model": benchmark.settings.embedding_model,
-            "vector": [0.1, 0.2],
-        }],
+        embedding_records=embeddings,
         embedding_artifact_id="sha256:embedding-artifact",
         stage_inputs={0: {"transformed_query": "persisted question"}},
         stage_input_artifact_ids=["sha256:query-output"],
@@ -204,12 +197,11 @@ def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
     )
 
     assert result["chunk_configuration_id"] == "chunking-baseline"
-    assert built["chunks"] == records
-    assert built["samples"] == [sample]
-    assert built["chunker"] == "recursive"
-    assert built["chunker_kwargs"] == {"chunk_size": 128, "chunk_overlap": 16}
-    assert built["embedding_records"][0]["vector"] == [0.1, 0.2]
-    assert built["build_vector_index"] is True
+    assert observed["samples"] == [sample]
+    assert observed["selected_chunks"] == records
+    assert observed["embedding_records"] == embeddings
+    assert observed["chunker"] == "recursive"
+    assert observed["chunker_kwargs"] == {"chunk_size": 128, "chunk_overlap": 16}
     assert observed["stage_inputs"] == {0: {"transformed_query": "persisted question"}}
     assert store.read_parquet("retrieval", "metrics")[0]["input_artifact_id"] == (
         "sha256:selected-chunks"
@@ -706,3 +698,33 @@ def test_phase_task_coverage_accepts_one_row_per_selected_task():
         {"dettagli": [{"task_id": "task-1"}, {"task_id": "task-2"}]},
         samples,
     )
+
+
+
+def test_chunking_phase_forwards_grid_search_ineligible_policy(tmp_path, monkeypatch):
+    benchmark = load_benchmark_config()
+    sample = SimpleNamespace(task_id="task-1", sample_id="task-1")
+    store = ExperimentStore(tmp_path, "grid-search-ineligible")
+    observed = {}
+
+    def fake_chunking(
+        samples, *, benchmark_config, configuration_ids, store,
+        input_artifact_id=None, resume=False, include_ineligible=False,
+    ):
+        observed["include_ineligible"] = include_ineligible
+        return {"phase": "chunking", "results": []}
+
+    monkeypatch.setattr(
+        "ragbench.experiments.phase_engines.run_chunking_phase",
+        fake_chunking,
+    )
+
+    runner.run_benchmark_phase(
+        "chunking",
+        [sample],
+        benchmark_config=benchmark,
+        store=store,
+        include_ineligible_chunkers=True,
+    )
+
+    assert observed["include_ineligible"] is True

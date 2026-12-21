@@ -169,7 +169,14 @@ def _node_record(node: Any, configuration_id: str) -> dict[str, Any]:
 
 
 def _gold_source_spans(sample: Any) -> dict[str, dict[int, list[tuple[int, int]]]]:
-    """Resolve relevant sentence keys to exact source character spans per gold variant."""
+    """Resolve relevant sentence keys to exact source character spans per gold variant.
+
+    The same source offsets are needed by snapshot persistence and chunk labeling.
+    Keep the result on the in-memory sample so the run computes the mapping once.
+    """
+    cached = getattr(sample, "_ragbench_gold_source_spans_cache", None)
+    if isinstance(cached, dict):
+        return cached
     from ragbench.offsets import collapse_ws, locate_span, normalize_with_map, source_offsets
 
     documents = list(getattr(sample, "documents", None) or [])
@@ -228,6 +235,10 @@ def _gold_source_spans(sample: Any) -> dict[str, dict[int, list[tuple[int, int]]
                 if str(sentence_id) in relevant and start is not None and end is not None:
                     per_document[doc_idx].append((int(start), int(end)))
         result[variant_key] = dict(per_document)
+    try:
+        setattr(sample, "_ragbench_gold_source_spans_cache", result)
+    except (AttributeError, TypeError):
+        pass
     return result
 
 
@@ -684,8 +695,15 @@ def run_chunking_phase(
     configuration_ids: Sequence[str] | None = None,
     store: ExperimentStore, input_artifact_id: str | None = None,
     resume: bool = False,
+    include_ineligible: bool = False,
 ) -> dict[str, Any]:
-    """Chunk source documents and evaluate chunk-native metrics only."""
+    """Chunk source documents and evaluate chunk-native metrics only.
+
+    When include_ineligible is enabled, configurations below the preferred
+    20-chunk pool threshold are still persisted and can enter a grid search as
+    long as every task produced at least one chunk. The threshold remains a
+    diagnostic, not a reason to discard a candidate.
+    """
     from ragbench.chunking import crea_splitter
     from ragbench.evaluation.validation import GroundTruthAlignmentEngine
     from ragbench.integrations.llamaindex.indexing import _annota_provenienza
@@ -702,7 +720,14 @@ def run_chunking_phase(
         phase="chunking",
         model_name=benchmark_config.settings.embedding_model,
     )
-    config_fingerprint = _artifact_fingerprint(rows)
+    base_config_fingerprint = _artifact_fingerprint(rows)
+    config_fingerprint = (
+        stable_hash({
+            "configurations": base_config_fingerprint,
+            "include_ineligible_chunkers": True,
+        }, 64)
+        if include_ineligible else base_config_fingerprint
+    )
     artifact_names = ("eligibility", "chunks", "configuration_summary", "corpus_metrics", "metrics")
     if resume:
         reusable = _reusable(store, "chunking", artifact_names, config_fingerprint, [input_id])
@@ -748,7 +773,12 @@ def run_chunking_phase(
         configuration_id = str(row["configuration_id"])
         per_config_names = {
             "eligibility": f"eligibility_{configuration_id}",
-            "chunks": f"chunks_{configuration_id}",
+            # A separate artifact name prevents resume from reusing a legacy
+            # empty chunks_<id> artifact created when this candidate was skipped.
+            "chunks": (
+                f"chunks_grid_{configuration_id}"
+                if include_ineligible else f"chunks_{configuration_id}"
+            ),
             "configuration_summary": f"summary_{configuration_id}",
             "corpus_metrics": f"corpus_metrics_{configuration_id}",
             "metrics": f"metrics_{configuration_id}",
@@ -982,9 +1012,17 @@ def run_chunking_phase(
             })
 
         configuration_elapsed = time.perf_counter() - config_started
-        eligible_config = (
+        has_chunks_for_every_task = (
             len(task_chunk_counts) == len(samples)
+            and all(count > 0 for count in task_chunk_counts)
+        )
+        eligible_config = (
+            has_chunks_for_every_task
             and all(count >= min_chunks for count in task_chunk_counts)
+        )
+        runnable_for_downstream = (
+            has_chunks_for_every_task
+            and (eligible_config or include_ineligible)
         )
         minimum_observed = min(task_chunk_counts) if task_chunk_counts else 0
         under_minimum_tasks = [
@@ -1006,6 +1044,7 @@ def run_chunking_phase(
             "configuration_id": row["configuration_id"],
             "strategy": strategy,
             "eligible": eligible_config,
+            "execution_eligible": has_chunks_for_every_task,
             "minimum_chunks_per_question": minimum_observed,
             "chunk_counts_by_question": task_chunk_counts,
             "under_minimum_tasks": under_minimum_tasks,
@@ -1015,11 +1054,22 @@ def run_chunking_phase(
         })
         config_chunk_records = (
             [_node_record(node, configuration_id) for node in nodes]
-            if eligible_config else []
+            if runnable_for_downstream else []
         )
-        if not eligible_config:
-            for record in task_rows:
-                record["status"] = "skipped"
+        for record in task_rows:
+            record["metrics"]["chunking_eligibility"] = {
+                "eligible": eligible_config,
+                "execution_eligible": has_chunks_for_every_task,
+                "minimum_chunks_per_question": minimum_observed,
+                "required_minimum": min_chunks,
+                "included_below_threshold_for_grid_search": bool(
+                    include_ineligible and runnable_for_downstream and not eligible_config
+                ),
+                "reason": eligibility_reason,
+            }
+            record["status"] = (
+                "completed" if runnable_for_downstream else "skipped"
+            )
 
         metric_sections = [record["metrics"]["chunking"] for record in task_rows]
         gold_sections = [section.get("gold") or {} for section in metric_sections]
@@ -1027,6 +1077,10 @@ def run_chunking_phase(
             "configuration_id": row["configuration_id"],
             "strategy": strategy,
             "eligible": eligible_config,
+            "execution_eligible": has_chunks_for_every_task,
+            "included_below_threshold_for_grid_search": bool(
+                include_ineligible and runnable_for_downstream and not eligible_config
+            ),
             "tasks": len(task_rows),
             "total_chunks": sum(task_chunk_counts),
             **chunk_cache_stats,
@@ -1098,8 +1152,8 @@ def run_chunking_phase(
             input_artifact_ids=[input_id],
             output_artifact_ids=per_config_artifact_ids,
             metrics_artifact_id=per_config_artifact_ids[-1],
-            status="completed" if eligible_config else "skipped",
-            skip_reason=eligibility_reason,
+            status="completed" if runnable_for_downstream else "skipped",
+            skip_reason=None if runnable_for_downstream else eligibility_reason,
         )
         store.update_phase_progress(
             "chunking", status="running", total_configurations=len(rows),
@@ -1123,6 +1177,11 @@ def run_chunking_phase(
             "tasks": len(samples),
             "eligible_configurations": sum(bool(item["eligible"]) for item in eligibility),
             "ineligible_configurations": sum(not bool(item["eligible"]) for item in eligibility),
+            "execution_eligible_configurations": sum(
+                bool(item.get("execution_eligible"))
+                for item in eligibility
+            ),
+            "grid_search_includes_below_minimum": bool(include_ineligible),
             "metrics_scope": "chunking_only_no_embedding_index_retrieval_reranking_or_generation",
             "gold_policy": "annotator_variants_evaluated_independently_no_union",
         },
@@ -1131,6 +1190,16 @@ def run_chunking_phase(
         "experiment_id": store.experiment_id, "phase": "chunking",
         "results": [], "artifact_id": metrics_id, "directory": str(store.root),
         "eligible_configurations": [x["configuration_id"] for x in eligibility if x["eligible"]],
+        "execution_eligible_configurations": [
+            x["configuration_id"]
+            for x in eligibility
+            if x.get("execution_eligible")
+        ],
+        "included_below_threshold_configurations": [
+            x["configuration_id"]
+            for x in eligibility
+            if include_ineligible and x.get("execution_eligible") and not x["eligible"]
+        ],
     }
 
 
@@ -2566,8 +2635,58 @@ def prepare_embedding_input(
         configuration_id=configuration_id,
         input_artifact_ids=[str(stage["artifact_id"]), chunk_artifact_id],
     )
+
+    # Query vectors are optional for backwards compatibility, but when
+    # available they are selected and validated with the same task cohort.
+    # They are passed to the retriever as QueryBundle embeddings, never stored
+    # as Qdrant corpus points.
+    query_stage = store.metadata.get("stages", {}).get("embedding/query_vectors")
+    query_records: list[dict[str, Any]] = []
+    query_artifact_id = None
+    if (
+        query_stage
+        and query_stage.get("status") == "completed"
+        and chunk_artifact_id in (query_stage.get("input_artifact_ids") or [])
+    ):
+        query_records = [
+            row for row in store.read_parquet("embedding", "query_vectors")
+            if str(row.get("configuration_id") or "") == configuration_id
+        ]
+        expected_task_order = [_task_id(sample) for sample in samples]
+        actual_task_order = [
+            str(row.get("task_id") or "") for row in query_records
+        ]
+        if (
+            len(actual_task_order) != len(expected_task_order)
+            or actual_task_order != expected_task_order
+        ):
+            raise ValueError(
+                "Persisted query embeddings do not contain exactly one ordered "
+                "record for every selected task."
+            )
+        if any(
+            str(row.get("embedding_model") or "") != str(
+                records[0].get("embedding_model") or ""
+            )
+            for row in query_records
+        ):
+            raise ValueError(
+                "Chunk and query embeddings use different embedding models."
+            )
+        query_artifact_id = store.write_parquet(
+            "embedding", f"selected_query_vectors_{configuration_id}",
+            query_records,
+            configuration_id=configuration_id,
+            input_artifact_ids=[
+                str(query_stage["artifact_id"]),
+                chunk_artifact_id,
+            ],
+        )
+
     return {
         "configuration_id": configuration_id,
         "artifact_id": artifact_id,
         "records": records,
+        "query_artifact_id": query_artifact_id,
+        "query_records": query_records,
     }
