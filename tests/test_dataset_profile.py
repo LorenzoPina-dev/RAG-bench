@@ -322,6 +322,58 @@ def test_load_dataset_profile_persistent_cache_skips_dataset_load_after_restart(
     assert second["distributions"] == first["distributions"]
 
 
+def test_profile_uses_samples_already_loaded_by_the_run(monkeypatch, tmp_path):
+    from ragbench.datasets.schemas import DatasetSample
+
+    monkeypatch.setenv("RAGBENCH_CONTENT_CACHE_DIR", str(tmp_path / "content"))
+    monkeypatch.setattr(dataset_profile, "_default_token_cache_dir", lambda: tmp_path / "tokens")
+    monkeypatch.setattr(dataset_profile, "_load_tokenizer", lambda _model: FakeTokenizer())
+    monkeypatch.setattr(
+        "ragbench.api.load_samples",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("A run-provided sample cohort must not be loaded again.")
+        ),
+    )
+    sample = DatasetSample(
+        sample_id="run-sample-1",
+        task_id="run-sample-1",
+        question="What happened?",
+        documents=["One source document."],
+        original_generated_response="Generated answer.",
+        verified_reference_answer=None,
+        relevant_sentence_ids=["0a"],
+        utilized_sentence_ids=[],
+        metadata={
+            "dataset_name": "techqa",
+            "sentences": [{
+                "sentence_id": "0a",
+                "sentence_text": "One source document.",
+                "doc_idx": 0,
+            }],
+            "gold_variants": [{
+                "annotating_model_name": "annotator",
+                "all_relevant_sentence_keys": ["0a"],
+                "documents_sentences": [[["0a", "One source document."]]],
+                "utilized_sentence_ids": [],
+            }],
+            "task": {"response_variants": []},
+        },
+        original_data={},
+    )
+
+    result = dataset_profile.load_dataset_profile(
+        "techqa",
+        "validation",
+        sample_limit=1,
+        seed=42,
+        dataset_id="dataset/repo",
+        revision="pinned-rev",
+        samples=[sample],
+    )
+    assert result["analysis_cache"]["hit"] is False
+    assert result["summary"]["tasks"] == 1
+
+
 def test_dataset_task_detail_is_persistently_cached(monkeypatch, tmp_path):
     from ragbench.storage import content_cache
 
