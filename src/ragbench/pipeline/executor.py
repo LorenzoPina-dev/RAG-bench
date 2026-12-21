@@ -104,6 +104,7 @@ class PipelineRAG:
         dataset_config: Optional[str] = None,
         scrivi_artefatti: bool = True,
         esperimento: str = "",
+        shared_components: Optional[Mapping[str, Any]] = None,
     ):
         self.indice = indice
         self.cfg = cfg
@@ -161,26 +162,17 @@ class PipelineRAG:
         # Backward-compat aliases (internal state owned by runtime).
         self._retrievers = self._retrieval_runtime._retrievers
         self._indici_temporanei = self._retrieval_runtime._temp_indices
-        self.postprocessors = costruisci_postprocessors(
-            cfg.reranker,
-            top_n=cfg.rerank_top_n,
-            get_llm=get_llm if cfg.reranker == "llm" else None,
-            model=cfg.reranker_model,
+        components = (
+            dict(shared_components)
+            if shared_components is not None
+            else self.build_shared_components(cfg)
         )
-        self.query_transform = costruisci_query_transform(
-            cfg.query_transform, get_llm, **cfg.query_processing_kwargs
-        )
-        self.prompt = costruisci_prompt(cfg.prompting, **cfg.prompting_kwargs)
-        if cfg.retrieval_only:
-            self.synthesizer = None
-        else:
-            Settings.llm = get_llm()
-            self._prompt_capture_handler = PromptCaptureHandler()
-            self.synthesizer = get_response_synthesizer(
-                llm=Settings.llm,
-                text_qa_template=self.prompt,
-                response_mode=ResponseMode.COMPACT,
-            )
+        self.postprocessors = components["postprocessors"]
+        self.query_transform = components["query_transform"]
+        self.prompt = components["prompt"]
+        self.synthesizer = components["synthesizer"]
+        self._prompt_capture_handler = components.get("prompt_capture_handler")
+
 
         self._artefatti = Artefatti(scrivi=scrivi_artefatti)
         self._artifact_adapter = StageArtifactAdapter(self._artefatti)
@@ -188,6 +180,38 @@ class PipelineRAG:
         self._righe = {
             livello: self._artifact_adapter.load_rows(livello, chiave)
             for livello, chiave in self._chiavi.items()
+        }
+
+    @staticmethod
+    def build_shared_components(cfg: ConfigEsperimento) -> Dict[str, Any]:
+        """Build model-backed technique components once for reuse across tasks."""
+        postprocessors = costruisci_postprocessors(
+            cfg.reranker,
+            top_n=cfg.rerank_top_n,
+            get_llm=get_llm if cfg.reranker == "llm" else None,
+            model=cfg.reranker_model,
+        )
+        query_transform = costruisci_query_transform(
+            cfg.query_transform, get_llm, **cfg.query_processing_kwargs
+        )
+        prompt = costruisci_prompt(cfg.prompting, **cfg.prompting_kwargs)
+        prompt_capture_handler = None
+        if cfg.retrieval_only:
+            synthesizer = None
+        else:
+            Settings.llm = get_llm()
+            prompt_capture_handler = PromptCaptureHandler()
+            synthesizer = get_response_synthesizer(
+                llm=Settings.llm,
+                text_qa_template=prompt,
+                response_mode=ResponseMode.COMPACT,
+            )
+        return {
+            "postprocessors": postprocessors,
+            "query_transform": query_transform,
+            "prompt": prompt,
+            "synthesizer": synthesizer,
+            "prompt_capture_handler": prompt_capture_handler,
         }
 
     # ---------- artefatti ----------
