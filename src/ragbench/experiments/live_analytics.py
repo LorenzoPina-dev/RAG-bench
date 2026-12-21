@@ -1289,6 +1289,55 @@ def build_live_analytics(
                 "metrics_diagnostic": metrics_diagnostic,
             }
 
+            if phase == "embedding":
+                output_stages = [
+                    (name, stage)
+                    for artifact_id in node.get("output_artifact_ids") or []
+                    if (name_stage := by_artifact.get(str(artifact_id))) is not None
+                    for name, stage in [name_stage]
+                ]
+                summary_records: list[dict[str, Any]] = []
+                for name, stage in output_stages:
+                    artifact_name = name.split("/", 1)[-1]
+                    if artifact_name in {
+                        f"configuration_summary_{config_id}",
+                        "configuration_summary",
+                    }:
+                        summary_records = _read_stage_records(
+                            root_path, store_path, stage
+                        )
+                        break
+                summary = next(
+                    (
+                        item for item in summary_records
+                        if str(item.get("configuration_id") or config_id) == config_id
+                    ),
+                    summary_records[0] if summary_records else {},
+                )
+                if summary:
+                    resource_status = str(
+                        summary.get("resource_measurement_status") or ""
+                    )
+                    computed_texts = _number(
+                        summary.get("computed_unique_texts")
+                    )
+                    cache_hits = _number(summary.get("cache_hits"))
+                    batch_count = _number(summary.get("batch_count"))
+                    row_base["embedding_chunks"] = summary.get("chunks")
+                    row_base["embedding_computed_unique_texts"] = computed_texts
+                    row_base["embedding_cache_hits"] = cache_hits
+                    row_base["embedding_batch_count"] = batch_count
+                    if resource_status == "no_embedding_batches_executed_cache_only":
+                        computed_count = int(computed_texts or 0)
+                        cache_count = int(cache_hits or 0)
+                        batches = int(batch_count or 0)
+                        row_base["metrics_diagnostic"] = (
+                            "Cache-only: "
+                            f"{computed_count} nuove embedding di testo, "
+                            f"{cache_count} cache hit, {batches} batch di inferenza. "
+                            "I vettori e le metriche sono comunque persistiti."
+                        )
+
             if phase == "chunking":
                 output_stages = [
                     (name, stage)
