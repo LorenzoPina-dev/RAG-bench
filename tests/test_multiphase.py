@@ -1031,6 +1031,25 @@ def test_grid_search_runs_embedding_once_per_selected_chunker(tmp_path, monkeypa
             record["configuration_id"] for record in embedding_metrics
         } == {str(embedding_row["configuration_id"])}
 
+    # The live dashboard must retain all four same-model embedding rows:
+    # each row is distinguished by its upstream chunking branch/input.
+    from ragbench.experiments.live_analytics import build_live_analytics
+    from ragbench.experiments.runtime import _stores
+
+    analytics = build_live_analytics(
+        tmp_path,
+        "four-chunker-grid",
+        _stores(tmp_path, "four-chunker-grid"),
+    )
+    embedding_rows = [
+        row for row in analytics["phases"] if row["phase"] == "embedding"
+    ]
+    assert len(embedding_rows) == 4
+    assert {row["branch"] for row in embedding_rows} == expected_chunkers
+    assert {
+        row["configuration_id"] for row in embedding_rows
+    } == {str(embedding_row["configuration_id"])}
+
 
 def test_explicit_query_processing_selection_rejects_partial_transform_failure(tmp_path):
     import pytest
