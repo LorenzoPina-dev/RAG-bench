@@ -77,6 +77,30 @@
     return values.length ? values.join(' · ') : '—';
   }
 
+  function embeddingMetricDetails(row) {
+    const metrics = Object.entries(row.metrics_summary || {})
+      .filter(([, summary]) => summary && Number(summary.count || 0) > 0 && summary.mean != null)
+      .sort(([left], [right]) => left.localeCompare(right));
+    if (!metrics.length) return '';
+    return `<details class="phase-embedding-metrics">
+      <summary>Metriche complete (${metrics.length})</summary>
+      <div class="table-wrap">
+        <table class="data-table phase-embedding-metric-table">
+          <thead><tr><th>Metrica</th><th>Media</th><th>Mediana</th><th>Dev. std</th><th>Min</th><th>Max</th><th>Copertura</th></tr></thead>
+          <tbody>${metrics.map(([key, summary]) => `<tr>
+            <td>${dom.esc(summary.label || key)}</td>
+            <td>${dom.esc(dom.fmtNum(summary.mean, 5))}</td>
+            <td>${dom.esc(dom.fmtNum(summary.median, 5))}</td>
+            <td>${dom.esc(dom.fmtNum(summary.std, 5))}</td>
+            <td>${dom.esc(dom.fmtNum(summary.min, 5))}</td>
+            <td>${dom.esc(dom.fmtNum(summary.max, 5))}</td>
+            <td>${dom.esc(dom.fmtInt(summary.count || 0))}/${dom.esc(dom.fmtInt(summary.total || 0))}</td>
+          </tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </details>`;
+  }
+
   function tableHtml(rows, phase) {
     if (!rows.length) {
       return dom.emptyState(
@@ -87,37 +111,91 @@
     const label = phase === 'chunking'
       ? 'Gold Span Integrity · singolo chunk'
       : (rows.find((row) => row.primary_metric_label) || {}).primary_metric_label || 'Metrica primaria';
+
+    const renderRow = (row) => {
+      const status = dom.statusClass(row.status);
+      const taskCount = row.task_count == null ? '—' : dom.fmtInt(row.task_count);
+      const totalChunks = row.total_chunks == null ? '' : ` · ${dom.fmtInt(row.total_chunks)} chunk`;
+      const queryDiagnostics = row.query_processing_diagnostics || {};
+      const queryDiagnosticText = [
+        queryDiagnostics.summary,
+        queryDiagnostics.error_summary,
+      ].filter(Boolean).join(' · ');
+      const issue = [
+        queryDiagnosticText,
+        row.metrics_diagnostic,
+        row.skip_reason,
+        row.status === 'failed' ? 'Verificare il dettaglio del nodo nel Lineage.' : '',
+      ].filter(Boolean).join(' · ');
+      const displayLabel = phase === 'embedding'
+        ? (row.upstream_chunker_label || 'Chunker non identificato')
+        : (row.label || row.configuration_id || '—');
+      const detailLabel = phase === 'embedding'
+        ? `Embedding · ${row.label || row.configuration_id || '—'}`
+        : row.configuration_id || '';
+      const ids = phase === 'embedding'
+        ? `Chunker: ${row.upstream_chunker_configuration_id || row.branch || '—'} · Embedding: ${row.configuration_id || '—'}`
+        : `${row.configuration_id || ''}${row.branch && row.branch !== 'root' ? ' · ' + row.branch : ''}`;
+      const mainRow = `<tr>
+        <td><strong>${dom.esc(displayLabel)}</strong><small class="row-sub">${dom.esc(detailLabel)}</small><small class="row-sub">${dom.esc(ids)}</small></td>
+        <td>${dom.statusBadge(status, phaseStatusLabel(row.status || 'pending'))}</td>
+        <td>${taskCount}${dom.esc(totalChunks)}</td>
+        <td><strong>${dom.esc(metricValue(row))}</strong></td>
+        <td>${dom.esc(formatTime(row))}</td>
+        <td class="phase-results-issue">${issue ? dom.esc(issue) : '—'}</td>
+      </tr>`;
+      if (phase !== 'embedding') return mainRow;
+      const details = embeddingMetricDetails(row);
+      return mainRow + (details
+        ? `<tr class="phase-embedding-details-row"><td colspan="6">${details}</td></tr>`
+        : '');
+    };
+
+    let body;
+    if (phase === 'embedding') {
+      const groups = new Map();
+      rows.forEach((row) => {
+        const strategy = String(row.upstream_chunker_strategy || 'unknown');
+        if (!groups.has(strategy)) groups.set(strategy, []);
+        groups.get(strategy).push(row);
+      });
+      body = [...groups.entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([strategy, groupRows]) => `
+          <tr class="phase-results-group-row">
+            <td colspan="6">
+              <strong>Chunker: ${dom.esc(strategy)}</strong>
+              <small>${groupRows.length} ramo/i · metriche aggregate separatamente per configurazione a monte</small>
+            </td>
+          </tr>
+          ${groupRows
+            .sort((left, right) => String(left.upstream_chunker_label || '').localeCompare(String(right.upstream_chunker_label || '')))
+            .map(renderRow).join('')}
+        `).join('');
+    } else {
+      body = rows.map(renderRow).join('');
+    }
+
     return `<div class="table-wrap">
       <table class="data-table phase-results-table">
-        <thead><tr><th>Configurazione</th><th>Stato</th><th>Task con metriche</th><th>${dom.esc(label)}</th><th>Tempo</th><th>Diagnostica</th></tr></thead>
-        <tbody>
-          ${rows.map((row) => {
-            const status = dom.statusClass(row.status);
-            const taskCount = row.task_count == null ? '—' : dom.fmtInt(row.task_count);
-            const totalChunks = row.total_chunks == null ? '' : ` · ${dom.fmtInt(row.total_chunks)} chunk`;
-            const queryDiagnostics = row.query_processing_diagnostics || {};
-            const queryDiagnosticText = [
-              queryDiagnostics.summary,
-              queryDiagnostics.error_summary,
-            ].filter(Boolean).join(' · ');
-            const issue = [
-              queryDiagnosticText,
-              row.metrics_diagnostic,
-              row.skip_reason,
-              row.status === 'failed' ? 'Verificare il dettaglio del nodo nel Lineage.' : '',
-            ].filter(Boolean).join(' · ');
-            return `<tr>
-              <td><strong>${dom.esc(row.label || row.configuration_id || '—')}</strong><small class="row-sub">${dom.esc(row.configuration_id || '')}${dom.esc(row.branch && row.branch !== 'root' ? ' · ' + row.branch : '')}</small></td>
-              <td>${dom.statusBadge(status, phaseStatusLabel(row.status || 'pending'))}</td>
-              <td>${taskCount}${dom.esc(totalChunks)}</td>
-              <td><strong>${dom.esc(metricValue(row))}</strong></td>
-              <td>${dom.esc(formatTime(row))}</td>
-              <td class="phase-results-issue">${issue ? dom.esc(issue) : '—'}</td>
-            </tr>`;
-          }).join('')}
-        </tbody>
+        <thead><tr><th>${phase === 'embedding' ? 'Chunker / configurazione embedding' : 'Configurazione'}</th><th>Stato</th><th>Task con metriche</th><th>${dom.esc(label)}</th><th>Tempo</th><th>Diagnostica</th></tr></thead>
+        <tbody>${body}</tbody>
       </table>
     </div>`;
+  }
+
+  function embeddingCoverageHtml(coverage) {
+    if (!coverage || !Number(coverage.expected || 0)) return '';
+    const expected = Number(coverage.expected || 0);
+    const embedded = Number(coverage.embedded || 0);
+    const missing = coverage.missing || [];
+    const missingText = missing.length
+      ? `Mancano: ${missing.map((item) => item.label || item.strategy || item.configuration_id).join(', ')}.`
+      : 'Tutti i chunker completati e utilizzabili hanno un branch embedding.';
+    return `<section class="bench-panel phase-embedding-coverage${missing.length ? ' is-warning' : ''}">
+      <div><strong>Copertura embedding per chunker: ${embedded}/${expected}</strong>
+      <p>${dom.esc(missingText)}</p></div>
+    </section>`;
   }
 
   function metricOptions(rows) {
@@ -233,6 +311,7 @@
         <span class="toolbar-meta">Dati letti: ${dom.esc(freshness)}</span>
       </div>
       ${analytics.analytics_error ? `<section class="bench-panel phase-results-warning"><strong>Analytics non disponibili</strong><p>${dom.esc(analytics.analytics_error)}</p></section>` : ''}
+      ${selectedPhase === 'embedding' ? embeddingCoverageHtml(analytics.embedding_chunker_coverage) : ''}
       <section class="phase-results-tabs" aria-label="Seleziona fase">
         ${PHASES.map(([phase, label]) => phaseTab(phase, label, phaseRows(analytics, phase))).join('')}
       </section>
