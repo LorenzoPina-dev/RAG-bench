@@ -86,6 +86,13 @@
     return EDITABLE_PHASES.reduce((acc, p) => acc + enabledCount(p), 0);
   }
 
+  function totalGridCombinations() {
+    const selectedCounts = EDITABLE_PHASES
+      .map((phase) => enabledCount(phase))
+      .filter((count) => count > 0);
+    return selectedCounts.reduce((product, count) => product * count, 1);
+  }
+
   function paramInputHtml(phase, idx, key, value) {
     if (Array.isArray(value)) {
       return `<label class="param-field"><span>${dom.esc(key)}</span><input type="text" class="param-input param-input-wide" data-phase="${dom.attr(phase)}" data-idx="${idx}" data-key="${dom.attr(key)}" data-type="array" value="${dom.attr(JSON.stringify(value))}" readonly title="Lista separatori"></label>`;
@@ -114,7 +121,7 @@
     root.innerHTML = `
       ${dom.pageHeading({
         title: 'Studio & Parametri',
-        description: 'La Grid Search combina le configurazioni abilitate lungo la pipeline e apre un ramo per ogni scelta upstream. Parti da una configurazione per tecnica, aggiungi varianti con +. Il Test richiede uno snapshot Validation congelato.',
+        description: 'La Grid Search combina tutte le configurazioni abilitate tra le fasi: il conteggio mostra il prodotto teorico dei rami completi. Parti da una configurazione per tecnica, aggiungi varianti con +. Il Test richiede uno snapshot Validation congelato.',
         actions: `<button type="button" class="btn btn-secondary" id="studio-reset">Ripristina default</button>`,
       })}
 
@@ -147,7 +154,7 @@
               <label class="control-group">
                 <span class="control-label">Modalità</span>
                 <select id="studio-mode" class="param-input">
-                  <option value="isolated"${state.runMode === 'isolated' ? ' selected' : ''}>Grid Search (${totalIsolatedCount()} configurazioni iniziali)</option>
+                  <option value="isolated"${state.runMode === 'isolated' ? ' selected' : ''}>Grid Search (${totalGridCombinations()} combinazioni · ${totalIsolatedCount()} configurazioni/fase)</option>
                   <option value="baseline"${state.runMode === 'baseline' ? ' selected' : ''}>Baseline unica</option>
                 </select>
               </label>
