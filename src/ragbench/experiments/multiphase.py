@@ -515,6 +515,25 @@ def run_benchmark_candidates(
             sampling="seeded", unique=True, dataset_id=benchmark.settings.dataset_id,
             revision=benchmark.settings.revision,
         )
+        from ragbench.datasets.snapshot import persist_dataset_snapshot
+
+        dataset_snapshot = persist_dataset_snapshot(
+            root.root,
+            samples,
+            identity={
+                "dataset_id": benchmark.settings.dataset_id,
+                "dataset_revision": benchmark.settings.revision,
+                "subset": subset,
+                "split": split,
+                "split_role": split_role,
+                "seed": benchmark.settings.seed,
+                "sample_limit": int(num_samples),
+            },
+        )
+        root.metadata["dataset_snapshot_version"] = dataset_snapshot["schema_version"]
+        root.metadata["dataset_snapshot_path"] = "dataset/manifest.json"
+        root.metadata["dataset_sample_count"] = dataset_snapshot["sample_count"]
+        root._save_metadata()
     except Exception:
         root.finish("failed")
         raise
