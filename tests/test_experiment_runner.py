@@ -35,7 +35,7 @@ def test_phase_runner_persists_results_and_skips_matching_completed_stage(
     calls = []
 
     def fake_chunking(samples, *, benchmark_config, configuration_ids, store,
-                      input_artifact_id=None, resume=False):
+                      input_artifact_id=None, resume=False, include_ineligible=False):
         config_id = configuration_ids[0]
         fingerprint = stable_hash([config_id], 64)
         source_id = input_artifact_id or _dataset_input_id(
