@@ -231,7 +231,7 @@
     const docs = data.documents || [];
     return '<section class="bench-panel flow-panel" id="flow-corpus">' +
       '<div class="panel-head"><div><h3>01 · Corpus e domanda</h3>' +
-      '<p class="panel-sub">Il testo sorgente usato dalla configurazione selezionata.</p></div>' +
+      '<p class="panel-sub">Il testo sorgente comune ai due rami confrontati.</p></div>' +
       '<span class="mini-tag">' + docs.length + ' DOCUMENTI</span></div>' +
       '<div class="flow-question-card"><div class="flow-kicker">DOMANDA</div><p>' +
         dom.esc(data.question || 'Domanda non disponibile') + '</p></div>' +
@@ -262,9 +262,11 @@
     if (!target) return;
     if (!phase || !phase.points || !phase.points.length || !RB.charts.available()) {
       target.innerHTML = '<div class="chart-empty">' +
-        (phase && phase.status === 'query_vector_missing'
-          ? 'Embedding della domanda non disponibile: non è possibile calcolare le distanze.'
-          : 'Nessun vettore persistito per questa domanda e configurazione.') +
+        (phase && phase.status === 'not_in_sequence'
+          ? 'Embedding non richiesto da questo ramo: la tecnica selezionata non usa vettori (ad esempio retrieval sparse/BM25).'
+          : phase && phase.status === 'query_vector_missing'
+            ? 'Embedding della domanda non disponibile: non è possibile calcolare le distanze.'
+            : 'Nessun vettore persistito per questa domanda e configurazione.') +
         '</div>';
       return;
     }
