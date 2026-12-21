@@ -1280,6 +1280,7 @@ def run_benchmark_phase(
     stage_input_artifact_ids: Sequence[str] = (),
     upstream_configuration_id: str | None = None,
     resume: bool = False,
+    include_ineligible_chunkers: bool = False,
 ) -> dict[str, Any]:
     """Run one configured phase and persist its results as Parquet artifacts."""
     benchmark_config = benchmark_config or load_benchmark_config()
@@ -1333,7 +1334,9 @@ def run_benchmark_phase(
         return run_chunking_phase(
             samples, benchmark_config=benchmark_config,
             configuration_ids=configuration_ids, store=store,
-            input_artifact_id=input_artifact_id, resume=resume,
+            input_artifact_id=input_artifact_id,
+            resume=resume,
+            include_ineligible=include_ineligible_chunkers,
         )
     if phase == "embedding":
         if not chunk_records or not input_artifact_id:
