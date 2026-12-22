@@ -646,6 +646,7 @@ def run_benchmark_candidates(
             return result
 
         branch_failures: list[dict[str, Any]] = []
+        branch_entries: list[dict[str, Any]] = []
         for candidate in selected:
             chosen_id = str(candidate["configuration_id"])
             child_id = _branch_id(store.experiment_id, phase, chosen_id)
@@ -680,9 +681,6 @@ def run_benchmark_candidates(
                 store._save_metadata()
                 continue
 
-            # Publish each attempted branch immediately. If a later child fails,
-            # the parent still exposes every branch already created, including
-            # the failed one, to progress and live-analytics readers.
             branch_ids.append(child_id)
             store.metadata["branch_experiments"] = list(
                 dict.fromkeys([
@@ -691,35 +689,89 @@ def run_benchmark_candidates(
                 ])
             )
             store._save_metadata()
-
             next_chunk_id = chosen_id if phase == "chunking" else chunk_configuration_id
+            branch_entries.append({
+                "configuration_id": chosen_id,
+                "experiment_id": child_id,
+                "store": child,
+                "chunk_configuration_id": next_chunk_id,
+                "upstream": {**dict(upstream_ids or {}), phase: chosen_id},
+            })
+
+        # The next phase is scheduled question-first across every selected
+        # prerequisite branch. Each task executes all techniques in each
+        # branch before the scheduler advances to the next task.
+        failed_branch_ids: set[str] = set()
+        for sample in samples:
+            for entry in branch_entries:
+                child = entry["store"]
+                try:
+                    execute_task(
+                        child, next_index, entry["chunk_configuration_id"],
+                        entry["upstream"], sample,
+                    )
+                except Exception as exc:
+                    failed_branch_ids.add(entry["experiment_id"])
+                    child.finish("failed")
+                    failure = {
+                        "phase": requested[next_index],
+                        "upstream_phase": phase,
+                        "configuration_id": entry["configuration_id"],
+                        "experiment_id": entry["experiment_id"],
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    }
+                    branch_failures.append(failure)
+                    store.metadata.setdefault("branch_failures", []).append(failure)
+                    result.setdefault("branches", []).append({
+                        "experiment_id": entry["experiment_id"],
+                        "configuration_id": entry["configuration_id"],
+                        "error": failure,
+                    })
+                    store._save_metadata()
+                    break
+            if failed_branch_ids:
+                # A failed prerequisite branch is isolated; continue other branches
+                # for the current and subsequent tasks.
+                continue
+
+        for entry in branch_entries:
+            if entry["experiment_id"] in failed_branch_ids:
+                continue
+            child = entry["store"]
             try:
-                child_result = execute(
-                    child, next_index, next_chunk_id,
-                    {**dict(upstream_ids or {}), phase: chosen_id},
+                phase_output = aggregate_task_shards(
+                    child, next_index, entry["chunk_configuration_id"],
+                    entry["upstream"],
+                )
+                child_result = continue_from_phase(
+                    child, next_index, phase_output,
+                    entry["chunk_configuration_id"], entry["upstream"],
                 )
             except Exception as exc:
                 child.finish("failed")
                 failure = {
                     "phase": requested[next_index],
                     "upstream_phase": phase,
-                    "configuration_id": chosen_id,
-                    "experiment_id": child_id,
+                    "configuration_id": entry["configuration_id"],
+                    "experiment_id": entry["experiment_id"],
                     "error_type": type(exc).__name__,
                     "error": str(exc),
                 }
                 branch_failures.append(failure)
                 store.metadata.setdefault("branch_failures", []).append(failure)
                 result.setdefault("branches", []).append({
-                    "experiment_id": child_id,
-                    "configuration_id": chosen_id,
+                    "experiment_id": entry["experiment_id"],
+                    "configuration_id": entry["configuration_id"],
                     "error": failure,
                 })
                 store._save_metadata()
                 continue
-            result.setdefault("branches", []).append(
-                {"experiment_id": child_id, "configuration_id": chosen_id, "result": child_result}
-            )
+            result.setdefault("branches", []).append({
+                "experiment_id": entry["experiment_id"],
+                "configuration_id": entry["configuration_id"],
+                "result": child_result,
+            })
 
         store.metadata["branch_experiments"] = list(
             dict.fromkeys([*(store.metadata.get("branch_experiments") or []), *branch_ids])
