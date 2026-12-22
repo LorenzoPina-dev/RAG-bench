@@ -29,6 +29,7 @@ from ragbench.config import (
 
 _QDRANT_CLIENTS: Dict[tuple, qdrant_client.QdrantClient] = {}
 _QUESTION_INDEX_COLLECTIONS: set[str] = set()
+_QUESTION_INDEX_RUN_TOKEN = uuid.uuid4().hex[:10]
 
 
 def clear_question_index_cache() -> None:
@@ -531,7 +532,7 @@ def costruisci_indice_da_nodi(
     Settings.embed_model = embedding_model or get_embed_model()
     client = _nuovo_client()
     collection_name = (
-        f"rbq_{hashlib.sha256(cache_key.encode('utf-8')).hexdigest()[:28]}"
+        f"rbq_{_QUESTION_INDEX_RUN_TOKEN}_{hashlib.sha256(cache_key.encode('utf-8')).hexdigest()[:20]}"
         if cache_key else None
     )
     cache_reused = bool(
