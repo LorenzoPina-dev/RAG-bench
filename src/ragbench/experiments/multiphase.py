@@ -326,6 +326,16 @@ def collect_selected_configurations(tree: Mapping[str, Any] | None) -> dict[str,
                 for row in rows:
                     if isinstance(row, Mapping):
                         consider(str(phase), row)
+        # Query-processing is precomputed once before chunk/embedding branches.
+        # Its validation winner is attached to the retrieval-frontier node that
+        # evaluated it, not to the earlier standalone phase node.
+        query_processing_rows = node.get("query_processing_selection")
+        if isinstance(query_processing_rows, Sequence) and not isinstance(
+            query_processing_rows, (str, bytes)
+        ):
+            for row in query_processing_rows:
+                if isinstance(row, Mapping):
+                    consider("query_processing", row)
         walk(node.get("next") if isinstance(node.get("next"), Mapping) else None)
         for branch in node.get("branches") or ():
             if isinstance(branch, Mapping):
