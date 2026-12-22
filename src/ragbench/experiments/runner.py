@@ -1264,9 +1264,8 @@ def _run_question_major_phase(
         if on_result is not None:
             on_result(cfg, result)
 
+    return results
 
-
-return results
 
 def run_benchmark_phase(
     phase: str,
