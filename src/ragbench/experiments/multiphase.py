@@ -572,7 +572,6 @@ def run_benchmark_candidates(
     root._save_metadata()
     source_for_consumer = {
         "embedding": "retrieval",
-        "query_processing": "retrieval",
         "retrieval": "reranking",
         "reranking": "prompting",
     }
