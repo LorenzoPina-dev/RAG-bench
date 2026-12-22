@@ -710,10 +710,10 @@ def run_benchmark_candidates(
                     )
                     if is_additive and not is_mean:
                         output[key] = sum(float(value) for value in values)
-                    elif token.endswith("_s") or token.endswith("_elapsed_s"):
-                        output[key] = sum(float(value) for value in values)
                     elif is_mean:
                         output[key] = sum(float(value) for value in values) / len(values)
+                    elif token.endswith("_s") or token.endswith("_elapsed_s"):
+                        output[key] = sum(float(value) for value in values)
                         output[key] = sum(float(value) for value in values)
                     elif token.startswith(("min_", "minimum_")):
                         output[key] = min(values)
