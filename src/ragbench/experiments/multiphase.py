@@ -1023,61 +1023,65 @@ def run_benchmark_candidates(
             else:
                 import json
                 for result in aggregated_results:
-                configuration_id = str((result.get("config") or {}).get("nome") or "")
-                detail_rows = [
-                    {
-                        "configuration_id": configuration_id,
-                        "example_id": str(
-                            detail.get("task_id") or detail.get("sample_id") or ""
-                        ),
-                        "question_id": task_ids.index(str(
-                            detail.get("task_id") or detail.get("sample_id") or ""
-                        )) if str(detail.get("task_id") or detail.get("sample_id") or "") in task_ids else None,
-                        "detail_json": json.dumps(
-                            dict(detail), ensure_ascii=False, default=str,
-                            separators=(",", ":"),
-                        ),
-                    }
-                    for detail in (result.get("dettagli") or [])
-                ]
-                store.write_parquet(
+                    configuration_id = str((result.get("config") or {}).get("nome") or "")
+                    detail_rows = [
+                        {
+                            "configuration_id": configuration_id,
+                            "example_id": str(
+                                detail.get("task_id") or detail.get("sample_id") or ""
+                            ),
+                            "question_id": (
+                                task_ids.index(str(
+                                    detail.get("task_id") or detail.get("sample_id") or ""
+                                ))
+                                if str(detail.get("task_id") or detail.get("sample_id") or "") in task_ids
+                                else None
+                            ),
+                            "detail_json": json.dumps(
+                                dict(detail), ensure_ascii=False, default=str,
+                                separators=(",", ":"),
+                            ),
+                        }
+                        for detail in (result.get("dettagli") or [])
+                    ]
+                    store.write_parquet(
+                        phase,
+                        f"technique_details_{configuration_id}",
+                        detail_rows,
+                        configuration_id=configuration_id,
+                        input_artifact_ids=input_ids,
+                    )
+                _write_stage(
+                    store,
                     phase,
-                    f"technique_details_{configuration_id}",
-                    detail_rows,
-                    configuration_id=configuration_id,
+                    phase_rows,
+                    aggregated_results,
+                    input_artifact_id=primary_input_id,
+                    configuration_id=stable_hash({
+                        "configuration_ids": [row["configuration_id"] for row in phase_rows],
+                        "execution_protocol": "question-major-physical-isolation-v1",
+                    }, 64),
+                    model_name=benchmark.settings.llm,
                     input_artifact_ids=input_ids,
+                    upstream_configuration_id=(
+                        (upstream_ids or {}).get({
+                            "retrieval": "query_processing",
+                            "reranking": "retrieval",
+                            "prompting": "reranking",
+                        }.get(phase, ""), None)
+                        or chunk_configuration_id
+                    ),
+                    selected_configuration_count=len(phase_rows),
+                    total_configuration_count=len(generate_phase_configs(benchmark, phase)),
                 )
-            _write_stage(
-                store,
-                phase,
-                phase_rows,
-                aggregated_results,
-                input_artifact_id=primary_input_id,
-                configuration_id=stable_hash({
-                    "configuration_ids": [row["configuration_id"] for row in phase_rows],
-                    "execution_protocol": "question-major-physical-isolation-v1",
-                }, 64),
-                model_name=benchmark.settings.llm,
-                input_artifact_ids=input_ids,
-                upstream_configuration_id=(
-                    (upstream_ids or {}).get({
-                        "retrieval": "query_processing",
-                        "reranking": "retrieval",
-                        "prompting": "reranking",
-                    }.get(phase, ""), None)
-                    or chunk_configuration_id
-                ),
-                selected_configuration_count=len(phase_rows),
-                total_configuration_count=len(generate_phase_configs(benchmark, phase)),
-            )
-            phase_output = {
-                "experiment_id": store.experiment_id,
-                "phase": phase,
-                "artifact_id": store.metadata["stages"][f"{phase}/metrics"]["artifact_id"],
-                "directory": str(store.root),
-                "task_shards": len(shard_stores),
-                "results": aggregated_results,
-            }
+                phase_output = {
+                    "experiment_id": store.experiment_id,
+                    "phase": phase,
+                    "artifact_id": store.metadata["stages"][f"{phase}/metrics"]["artifact_id"],
+                    "directory": str(store.root),
+                    "task_shards": len(shard_stores),
+                    "results": aggregated_results,
+                }
         store.metadata.setdefault("task_shard_status", {}).setdefault(phase, {})
         for task_id in task_ids:
             store.metadata["task_shard_status"][phase][task_id] = "aggregated"
