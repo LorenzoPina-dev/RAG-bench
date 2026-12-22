@@ -1443,6 +1443,7 @@ def create_app(
                             shard_row.get("status")
                             or trace_row.get("task_shard_status")
                         ),
+                        "execution_mode": trace_row.get("execution_mode") or "legacy_or_unknown",
                         "task_shard_artifact_ids": list(
                             shard_row.get("artifact_ids") or []
                         ),
