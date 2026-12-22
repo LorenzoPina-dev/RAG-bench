@@ -64,7 +64,7 @@ def build_technique_summary(
     if not primary_values and primary_summary.get("mean") is not None:
         primary_values = [float(primary_summary["mean"])]
     primary_by_annotator = {
-        key.removeprefix(f"{primary_key}__annotator__"): {
+        str(value.get("annotator_label") or value.get("annotator") or key.removeprefix(f"{primary_key}__annotator__")): {
             "value": value.get("mean"),
             "count": value.get("count", 0),
             "total": value.get("total", 0),
