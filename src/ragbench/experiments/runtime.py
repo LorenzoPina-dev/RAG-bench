@@ -17,7 +17,7 @@ _ACTIVE: dict[str, dict[str, Any]] = {}
 _LOCK = threading.Lock()
 _SELECTION_PHASES = (
     "chunking",
-    "query_processing",
+    "embedding",
     "retrieval",
     "reranking",
     "prompting",
