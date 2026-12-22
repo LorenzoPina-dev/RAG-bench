@@ -1423,7 +1423,30 @@ def create_app(
                 ),
                 None,
             )
+            shard_rows = artifact_rows(trace_phase, "task_shard_index")
+            shard_row = next(
+                (
+                    item for item in shard_rows
+                    if str(item.get("task_id") or "") == selected_task_id
+                ),
+                None,
+            )
             if trace_row is not None:
+                if shard_row is not None:
+                    trace_row = {
+                        **trace_row,
+                        "task_shard_experiment_id": (
+                            shard_row.get("experiment_id")
+                            or trace_row.get("task_shard_experiment_id")
+                        ),
+                        "task_shard_status": (
+                            shard_row.get("status")
+                            or trace_row.get("task_shard_status")
+                        ),
+                        "task_shard_artifact_ids": list(
+                            shard_row.get("artifact_ids") or []
+                        ),
+                    }
                 execution_trace[trace_phase] = trace_row
 
         gold_models = sorted({
