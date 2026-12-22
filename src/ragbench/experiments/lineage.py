@@ -210,6 +210,11 @@ def record_phase_configuration_nodes(
 ) -> list[dict[str, Any]]:
     """Persist per-configuration Parquets and complete the matching DAG nodes."""
     recorded = []
+    from .technique_summary import (
+        persist_technique_summary,
+        persist_technique_summary_index,
+    )
+
     for row in rows:
         configuration_id = str(row["configuration_id"])
         output_ids: list[str] = []
@@ -266,6 +271,14 @@ def record_phase_configuration_nodes(
                 input_artifact_ids=input_artifact_ids,
             )
         output_ids.append(metrics_id)
+        _technique_summary, technique_summary_id = persist_technique_summary(
+            store,
+            phase,
+            row,
+            selected_metrics,
+            input_artifact_ids=input_artifact_ids,
+        )
+        output_ids.append(technique_summary_id)
         metrics_statuses = {str(record.get("status") or "completed") for record in selected_metrics}
         eligibility_rows = [
             record for record in artifact_records.get("eligibility", [])
@@ -363,6 +376,17 @@ def record_phase_configuration_nodes(
             failure_reason=failure_reason if node_status == "failed" else None,
             skip_reason=skip_reason,
         ))
+
+    # One phase-level index exposes every method's dataset-wide distribution
+    # to the UI without forcing consumers to scan each metrics_<configuration>
+    # artifact independently.
+    _summaries, _summary_index_id = persist_technique_summary_index(
+        store,
+        phase,
+        rows,
+        metrics_records,
+        input_artifact_ids=input_artifact_ids,
+    )
     return recorded
 
 
