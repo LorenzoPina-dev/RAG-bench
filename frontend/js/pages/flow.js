@@ -570,6 +570,7 @@
           task_shard_experiment_id: record.task_shard_experiment_id || null,
           task_shard_status: record.task_shard_status || null,
           task_shard_index_artifact_id: record.task_shard_index_artifact_id || null,
+          task_shard_artifact_ids: record.task_shard_artifact_ids || [],
         };
         return '<details class="flow-trace-row">' +
           '<summary><strong>' + dom.esc(phase.label) + '</strong>' +
@@ -582,7 +583,8 @@
           '<div class="flow-trace-artifacts"><b>Shard domanda</b> ' +
           (record.task_shard_experiment_id
             ? '<code>' + dom.esc(record.task_shard_experiment_id) + '</code> · ' +
-              dom.esc(record.task_shard_status || 'persistito')
+              dom.esc(record.task_shard_status || 'persistito') +
+              ' · ' + String((record.task_shard_artifact_ids || []).length) + ' artefatti'
             : '<span class="flow-muted">Shard non disponibile (artefatto legacy)</span>') +
           '</div><div class="flow-trace-artifacts"><b>Artefatti</b> ' +
           (artifactLinks || '<span class="flow-muted">Nessun riferimento</span>') +
