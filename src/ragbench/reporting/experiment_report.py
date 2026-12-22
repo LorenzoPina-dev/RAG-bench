@@ -1,7 +1,6 @@
 """Adapter from staged ExperimentStore Parquet records to scientific phase reports."""
 from __future__ import annotations
 import json
-import sys
 from pathlib import Path
 from typing import Any, Mapping
 import pandas as pd
@@ -50,14 +49,25 @@ def flatten_result_record(record: Mapping[str, Any]) -> dict[str, Any]:
     return flat
 
 def _load_report_settings(config_path: str | Path | None) -> dict[str, Any]:
+    """Load optional report overrides, defaulting to the Python metric catalog.
+
+    The phase report catalog is the source of truth for metric definitions;
+    the YAML file was removed to avoid maintaining a duplicate registry.
+    """
     if config_path is None:
-        candidates = [
-            Path(__file__).resolve().parents[3] / "configs" / "reporting" / "phases.yaml",
-            Path(sys.prefix) / "share" / "ragbench" / "configs" / "reporting" / "phases.yaml",
-        ]
-        path = next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
-    else:
-        path = Path(config_path)
+        return {
+            "n_boot": 2000,
+            "seed": 42,
+            "phases": {
+                phase: {
+                    "primary_metric": spec["primary"],
+                    "secondary_metrics": list(spec.get("secondary") or []),
+                }
+                for phase, spec in PHASE_SPEC.items()
+            },
+        }
+
+    path = Path(config_path)
     if not path.is_file():
         raise FileNotFoundError(f"Report configuration not found: {path}")
     with path.open(encoding="utf-8") as handle:
