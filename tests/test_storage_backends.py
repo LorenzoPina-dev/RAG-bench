@@ -75,6 +75,78 @@ def test_experiment_store_read_cache_uses_artifact_identity(tmp_path, monkeypatc
 
 
 
+def test_task_shard_progress_and_catalog_are_separate_from_configuration_lineage(tmp_path):
+    from ragbench.experiments import runtime
+
+    parent_id = "question-grid"
+    shard_id = f"{parent_id}__task_retrieval_question-1"
+    parent = ExperimentStore(tmp_path, parent_id)
+    parent.metadata.setdefault("task_shard_experiments", {}).setdefault(
+        "retrieval", {}
+    )["question-1"] = shard_id
+    parent.metadata.setdefault("task_shard_status", {}).setdefault(
+        "retrieval", {}
+    )["question-1"] = "completed"
+    parent._save_metadata()
+
+    shard = ExperimentStore(
+        tmp_path,
+        shard_id,
+        metadata={
+            "task_shard": True,
+            "task_shard_phase": "retrieval",
+            "task_shard_task_id": "question-1",
+            "task_shard_parent_experiment_id": parent_id,
+        },
+    )
+    shard.write_parquet(
+        "retrieval",
+        "metrics",
+        [{
+            "configuration_id": "sparse-top-5",
+            "example_id": "question-1",
+            "metrics": {"retrieval": {"sentence": {"ndcg": 0.75}}},
+        }],
+        configuration_id="sparse-top-5",
+    )
+    shard.finish()
+
+    snapshot = runtime.progress_snapshot(tmp_path, parent_id)
+    assert snapshot["stores"] == 1
+    assert snapshot["nodes"] == []
+    assert snapshot["task_shards"] == [{
+        "experiment": parent_id,
+        "branch": "root",
+        "phase": "retrieval",
+        "total": 1,
+        "completed": 1,
+        "aggregated": 0,
+        "failed": 0,
+        "running": 0,
+        "pending": 0,
+        "percent": 100.0,
+        "status": "completed",
+    }]
+
+    catalog = runtime.artifact_catalog_rows(tmp_path, parent_id)
+    shard_rows = [
+        row for row in catalog
+        if row.get("experiment_id") == shard_id
+        and row.get("task_id") == "question-1"
+    ]
+    assert len(shard_rows) == 1
+    assert shard_rows[0]["artifact"] == "metrics"
+    assert shard_rows[0]["store_kind"] == "task_shard"
+    assert shard_rows[0]["task_shard_phase"] == "retrieval"
+
+    stores = runtime._stores(
+        tmp_path, parent_id, include_task_shards=True
+    )
+    assert {metadata["experiment_id"] for _, metadata in stores} == {
+        parent_id, shard_id
+    }
+
+
 def test_experiment_store_batches_manifest_writes(tmp_path, monkeypatch):
     store = ExperimentStore(tmp_path, "manifest-batch")
     original_write = manager_module.write_json_mapping
