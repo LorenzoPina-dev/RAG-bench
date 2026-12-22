@@ -243,9 +243,12 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
                 if started_at else 0.0
             )
             durations = []
-            for duration in (item.get("durations_s") or {}).values():
+            duration_by_task = item.get("durations_s") or {}
+            for task_id in task_ids:
+                if statuses.get(task_id) != "completed":
+                    continue
                 try:
-                    value = float(duration)
+                    value = float(duration_by_task.get(task_id))
                     if value >= 0:
                         durations.append(value)
                 except (TypeError, ValueError):
