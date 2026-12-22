@@ -25,7 +25,12 @@ from ragbench.utils.hashing import stable_hash
 
 
 _SHARED_PIPELINE_COMPONENTS: OrderedDict[str, Any] = OrderedDict()
-_SHARED_PIPELINE_COMPONENTS_LIMIT = 48
+_SHARED_PIPELINE_COMPONENTS_LIMIT = 4
+
+
+def clear_shared_pipeline_component_cache() -> None:
+    """Release cached strategy components after the final prerequisite branch."""
+    _SHARED_PIPELINE_COMPONENTS.clear()
 
 
 def _shared_pipeline_components(cfg: ConfigEsperimento, builder: Any) -> Any:
@@ -48,6 +53,7 @@ def _shared_pipeline_components(cfg: ConfigEsperimento, builder: Any) -> Any:
     }
     relevant["embedding_model"] = getattr(active_runtime, "EMBED_MODEL", None)
     relevant["llm_model"] = getattr(active_runtime, "LLM_MODEL", None)
+    relevant["llm_context_window"] = getattr(active_runtime, "LLM_CONTEXT_WINDOW", None)
     key = stable_hash(relevant, 32)
     cached = _SHARED_PIPELINE_COMPONENTS.get(key)
     if cached is not None:
@@ -1847,6 +1853,7 @@ def run_benchmark_phase(
                             clear_question_index_cache,
                         )
                         clear_question_index_cache()
+                        clear_shared_pipeline_component_cache()
             else:
                 from ragbench.experiments import esegui_esperimento
 
