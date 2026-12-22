@@ -34,7 +34,7 @@ def build_technique_summary(
     row: Mapping[str, Any],
     records: Sequence[Mapping[str, Any]],
     *,
-    execution_order: str = "question_then_prerequisite_then_technique",
+    execution_order: str = "question_then_technique_within_prerequisite_branch",
 ) -> dict[str, Any]:
     """Build the same distribution contract consumed by the phase charts."""
     # Import lazily to keep the runtime/analytics dependency one-way at import
@@ -89,6 +89,8 @@ def build_technique_summary(
         "strategy": strategy,
         "configuration": dict(row.get("configuration") or {}),
         "execution_order": execution_order,
+        "prerequisite_order": "branch_major_orchestrator",
+        "execution_scope": "question_major_within_one_prerequisite_branch",
         "aggregation_scope": "per_task; independent gold variants are not pooled",
         "task_count": len(records),
         "completed_task_count": sum(
@@ -141,7 +143,7 @@ def persist_technique_summary(
     records: Sequence[Mapping[str, Any]],
     *,
     input_artifact_ids: Sequence[str] = (),
-    execution_order: str = "question_then_prerequisite_then_technique",
+    execution_order: str = "question_then_technique_within_prerequisite_branch",
 ) -> tuple[dict[str, Any], str]:
     """Persist one method's dataset-wide statistics as an immutable artifact."""
     summary = build_technique_summary(
@@ -167,7 +169,7 @@ def persist_technique_summary_index(
     records: Sequence[Mapping[str, Any]],
     *,
     input_artifact_ids: Sequence[str] = (),
-    execution_order: str = "question_then_prerequisite_then_technique",
+    execution_order: str = "question_then_technique_within_prerequisite_branch",
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Persist one compact index with one dataset-wide row per technique."""
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
