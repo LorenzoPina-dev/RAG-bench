@@ -654,10 +654,11 @@ def _write_stage(
         "prompting": ("prompts", "generated_answers"),
     }.get(phase, ())
     phase_artifacts = {name: store.read_parquet(phase, name) for name in phase_artifact_names}
-    record_phase_configuration_nodes(
-        store, phase=phase, rows=rows, input_artifact_ids=artifact_inputs,
-        artifact_records=phase_artifacts, metrics_records=all_records,
-    )
+    with store.batch_metadata_writes():
+        record_phase_configuration_nodes(
+            store, phase=phase, rows=rows, input_artifact_ids=artifact_inputs,
+            artifact_records=phase_artifacts, metrics_records=all_records,
+        )
     if phase in {"retrieval", "reranking"}:
         evaluable = sum(
             bool(
