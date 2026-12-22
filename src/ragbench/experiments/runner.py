@@ -462,6 +462,7 @@ def _write_stage(
     total_configuration_count: int | None = None,
     input_artifact_ids: Sequence[str] | None = None,
     upstream_configuration_id: str | None = None,
+    metrics_records_override: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     artifact_inputs = list(input_artifact_ids or [input_artifact_id])
     by_name = {row["configuration_id"]: row for row in rows}
@@ -570,6 +571,9 @@ def _write_stage(
                     }
                     for rank, chunk_id in enumerate(after, start=1)
                 )
+
+    if metrics_records_override is not None:
+        all_records = [dict(record) for record in metrics_records_override]
 
     if phase == "chunking":
         store.write_parquet(
