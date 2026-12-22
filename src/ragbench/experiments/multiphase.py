@@ -1207,6 +1207,44 @@ def run_benchmark_candidates(
         store._save_metadata()
         return {"task_id": task_id, "experiment_id": shard_id, "output": output}
 
+    def execute_batch_phase(
+        store: ExperimentStore,
+        index: int,
+        chunk_configuration_id: str | None,
+        upstream_ids: Mapping[str, str] | None,
+    ) -> dict[str, Any]:
+        """Run corpus embedding as one batch while retaining per-task outputs."""
+        phase = requested[index]
+        if phase != "embedding":
+            raise ValueError("Only embedding uses the cohort-batched phase executor.")
+        context = _phase_input_context(
+            store, phase, chunk_configuration_id, upstream_ids
+        )
+        chunk_input = context["chunk_input"]
+        if chunk_input is None:
+            raise ValueError("Embedding requires a completed chunking artifact.")
+        store.metadata["upstream_configuration_ids"] = dict(upstream_ids or {})
+        store.metadata.setdefault("phase_execution_modes", {})[phase] = "cohort_batch"
+        store._save_metadata()
+        output = run_benchmark_phase(
+            phase,
+            samples,
+            subset=subset,
+            benchmark_config=benchmark,
+            configuration_ids=(configuration_ids or {}).get(phase),
+            store=store,
+            split=split,
+            esegui_ragas=esegui_ragas,
+            input_artifact_id=chunk_input["artifact_id"],
+            chunk_records=chunk_input["records"],
+            chunk_configuration_id=chunk_input["configuration_id"],
+            resume=resume,
+            retain_question_index_cache=True,
+        )
+        output["execution_mode"] = "cohort_batch"
+        output["selected_upstream_configuration_id"] = chunk_input["configuration_id"]
+        return output
+
     def continue_many_after_phase(
         entries: Sequence[Mapping[str, Any]],
         index: int,
@@ -1471,17 +1509,16 @@ def run_benchmark_candidates(
                     "failed": False,
                 })
 
-        # One shared task-major schedule spans all prerequisite branches at this
-        # level. A failure is isolated to its branch; other branches continue.
-        for sample in samples:
+        # Embedding is intentionally cohort-batched: splitting one model
+        # batch into per-question calls would reload/serialize the encoder and
+        # defeat its batching and content-cache advantages. All other phases
+        # use the question -> prerequisite -> technique schedule below.
+        if next_phase == "embedding":
             for state in next_states:
-                if state["failed"]:
-                    continue
                 try:
-                    execute_task(
+                    state["phase_output"] = execute_batch_phase(
                         state["store"], next_index,
-                        state["chunk_configuration_id"],
-                        state["upstream_ids"], sample,
+                        state["chunk_configuration_id"], state["upstream_ids"],
                     )
                 except Exception as exc:
                     state["failed"] = True
@@ -1490,20 +1527,38 @@ def run_benchmark_candidates(
                         "error_type": type(exc).__name__,
                         "error": str(exc),
                     }
-        active_states = [state for state in next_states if not state["failed"]]
-        for state in active_states:
-            try:
-                state["phase_output"] = aggregate_task_shards(
-                    state["store"], next_index,
-                    state["chunk_configuration_id"], state["upstream_ids"],
-                )
-            except Exception as exc:
-                state["failed"] = True
-                state["store"].finish("failed")
-                state["error"] = {
-                    "error_type": type(exc).__name__,
-                    "error": str(exc),
-                }
+        else:
+            for sample in samples:
+                for state in next_states:
+                    if state["failed"]:
+                        continue
+                    try:
+                        execute_task(
+                            state["store"], next_index,
+                            state["chunk_configuration_id"],
+                            state["upstream_ids"], sample,
+                        )
+                    except Exception as exc:
+                        state["failed"] = True
+                        state["store"].finish("failed")
+                        state["error"] = {
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                        }
+            active_states = [state for state in next_states if not state["failed"]]
+            for state in active_states:
+                try:
+                    state["phase_output"] = aggregate_task_shards(
+                        state["store"], next_index,
+                        state["chunk_configuration_id"], state["upstream_ids"],
+                    )
+                except Exception as exc:
+                    state["failed"] = True
+                    state["store"].finish("failed")
+                    state["error"] = {
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    }
         recursive_states = [
             {
                 "store": state["store"],
@@ -1562,13 +1617,18 @@ def run_benchmark_candidates(
             }
         else:
             effective_upstream_ids = dict(upstream_ids or {})
-            for sample in samples:
-                execute_task(
-                    store, index, chunk_configuration_id, effective_upstream_ids, sample
+            if phase == "embedding":
+                phase_output = execute_batch_phase(
+                    store, index, chunk_configuration_id, effective_upstream_ids
                 )
-            phase_output = aggregate_task_shards(
-                store, index, chunk_configuration_id, effective_upstream_ids
-            )
+            else:
+                for sample in samples:
+                    execute_task(
+                        store, index, chunk_configuration_id, effective_upstream_ids, sample
+                    )
+                phase_output = aggregate_task_shards(
+                    store, index, chunk_configuration_id, effective_upstream_ids
+                )
         if stop_after_phase == phase:
             return {"phase": phase, "output": phase_output}
         next_index = index + 1
