@@ -2284,6 +2284,8 @@ def prepare_stage_inputs(
                 continue
             example_id = str(row.get("example_id") or "")
             if example_id not in grouped_rows:
+                if allow_task_subset:
+                    continue
                 raise ValueError(
                     f"Saved {source_phase} output contains unexpected example "
                     f"{example_id!r}."
