@@ -363,6 +363,17 @@ def record_phase_configuration_nodes(
         else:
             node_status = "skipped" if metrics_statuses == {"skipped"} else "completed"
             failure_reason = None
+        existing_node_id = _node_identity(
+            store,
+            phase,
+            configuration_id,
+            stable_hash(dict(row.get("configuration") or {}), 64),
+        )
+        existing_node = store.metadata.get("lineage_nodes", {}).get(existing_node_id) or {}
+        output_ids = list(dict.fromkeys([
+            *(existing_node.get("output_artifact_ids") or []),
+            *output_ids,
+        ]))
         recorded.append(record_configuration_node(
             store,
             phase=phase,
