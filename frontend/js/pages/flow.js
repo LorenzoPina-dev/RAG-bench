@@ -534,6 +534,64 @@
     '</nav>';
   }
 
+  function executionTraceSection(primaryData, secondaryData) {
+    const branchMarkup = (data, label) => {
+      if (!data) return '';
+      const trace = data.execution_trace || {};
+      const rows = PHASES.map((phase) => {
+        const record = trace[phase.key];
+        if (!record) {
+          return '<div class="flow-trace-row is-missing"><strong>' +
+            dom.esc(phase.label) + '</strong><span>Step non persistito</span></div>';
+        }
+        const status = String(record.status || 'completed');
+        const timings = Object.entries(record.timings || {})
+          .filter(([, value]) => Number.isFinite(Number(value)))
+          .map(([key, value]) => key.replace(/_/g, ' ') + ': ' +
+            Number(value).toFixed(3) + ' s');
+        const artifactIds = [
+          ...(record.input_artifact_ids || []),
+          ...(record.output_artifact_ids || []),
+        ];
+        const uniqueArtifacts = [...new Set(artifactIds.filter(Boolean))];
+        const artifactLinks = uniqueArtifacts.map((artifactId) =>
+          '<a href="' + dom.attr(RB.api.artifactDownloadUrl(
+            data.experiment_id, artifactId
+          )) + '" target="_blank" rel="noopener">' +
+          dom.esc(dom.shortId(artifactId, 20)) + '</a>'
+        ).join(' · ');
+        const detail = {
+          configuration_id: record.configuration_id,
+          upstream_configuration_ids: record.upstream_configuration_ids || {},
+          execution_time_s: record.execution_time_s,
+          timings: record.timings || {},
+          metrics: record.metrics || {},
+        };
+        return '<details class="flow-trace-row">' +
+          '<summary><strong>' + dom.esc(phase.label) + '</strong>' +
+          '<span class="flow-trace-status">' + dom.esc(status) + '</span>' +
+          '<small>' + dom.esc(timings.join(' · ') || (
+            record.execution_time_s != null
+              ? Number(record.execution_time_s).toFixed(3) + ' s'
+              : 'Tempi non registrati'
+          )) + '</small></summary>' +
+          '<div class="flow-trace-artifacts"><b>Artefatti</b> ' +
+          (artifactLinks || '<span class="flow-muted">Nessun riferimento</span>') +
+          '</div><pre>' + dom.esc(JSON.stringify(detail, null, 2)) + '</pre></details>';
+      }).join('');
+      return '<div class="flow-trace-branch"><h4>' + dom.esc(label) +
+        '</h4>' + rows + '</div>';
+    };
+    if (!primaryData && !secondaryData) return '';
+    return '<section class="bench-panel flow-panel flow-execution-trace">' +
+      '<div class="panel-head"><div><h3>Traccia completa della domanda</h3>' +
+      '<p class="panel-sub">Passaggi realmente eseguiti, metriche per task, tempi, configurazioni upstream e riferimenti agli artefatti persistiti. Nessuna fase viene ricalcolata.</p></div>' +
+      '<span class="mini-tag">TASK TRACE</span></div>' +
+      branchMarkup(primaryData, 'Ramo 1') +
+      (secondaryData ? branchMarkup(secondaryData, 'Ramo 2') : '') +
+      '</section>';
+  }
+
   function render(root, ctx, baseData, branches) {
     activeData = baseData;
     const primary = branches.primary || null;
@@ -576,6 +634,7 @@
     }
     html += stepper(primary, secondary);
     html += corpusSection(baseData);
+    html += executionTraceSection(primaryData, secondaryData);
     PHASES.forEach((phase) => {
       html += phaseComparisonHtml(baseData, phase, primary, secondary);
     });
