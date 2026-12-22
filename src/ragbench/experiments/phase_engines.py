@@ -356,10 +356,18 @@ def _chunk_documents_cached(
     legacy_cache_hits = 0
     cache_paths: list[str] = []
     semantic_model = str(cache_model_key) if strategy == "semantic" else "none"
+    target_chunk_size = params.get("chunk_size", params.get("max_chunk_size"))
+    try:
+        target_chunk_size = int(target_chunk_size) if target_chunk_size is not None else None
+    except (TypeError, ValueError):
+        target_chunk_size = None
+    from ragbench.chunking.tokenizer import count_tokens
+
     for document_hash, group in groups.items():
         cached = content_cache.load_document_chunks(
             group["text"], strategy, dict(params), semantic_model
         )
+        loaded_from_legacy_cache = False
         if cached is None:
             legacy = legacy_cache.carica(
                 group["text"], strategy, dict(params), cache_model_key
@@ -374,7 +382,7 @@ def _chunk_documents_cached(
                     "texts": list(legacy["texts"]),
                     "metadatas": [dict(value or {}) for value in legacy["metadatas"]],
                 }
-                legacy_cache_hits += 1
+                loaded_from_legacy_cache = True
         cached_texts = list((cached or {}).get("texts") or [])
         cached_metadata = (cached or {}).get("metadatas")
         cache_is_valid = (
@@ -382,8 +390,18 @@ def _chunk_documents_cached(
             and isinstance(cached_metadata, list)
             and len(cached_metadata) == len(cached_texts)
         )
+        if cache_is_valid and target_chunk_size and target_chunk_size > 0:
+            # Cache identities include configuration parameters, but older
+            # cache generations did not encode splitter implementation version.
+            # Reject pre-existing entries that violate today's hard size limit.
+            cache_is_valid = all(
+                count_tokens(str(value)) <= target_chunk_size
+                for value in cached_texts
+            )
         if cache_is_valid:
             chunk_texts = [str(value) for value in cached_texts]
+            if loaded_from_legacy_cache:
+                legacy_cache_hits += 1
             # Sanitize older cache entries as well as future ones: cache only
             # document/chunk-native metadata, not first-task provenance/gold.
             chunk_metadata = [
@@ -425,6 +443,18 @@ def _chunk_documents_cached(
             if not chunk_texts:
                 raise ValueError("A source document produced no chunks.")
             unique_documents_chunked += 1
+        if target_chunk_size and target_chunk_size > 0:
+            oversized = [
+                count_tokens(str(value))
+                for value in chunk_texts
+                if count_tokens(str(value)) > target_chunk_size
+            ]
+            if oversized:
+                raise ValueError(
+                    f"{strategy} chunker emitted {len(oversized)} chunk(s) above "
+                    f"the configured maximum of {target_chunk_size} tokens; "
+                    f"largest={max(oversized)}."
+                )
         cache_paths.append(content_cache.save_document_chunks(
             group["text"], strategy, dict(params), semantic_model,
             chunk_texts, chunk_metadata,
