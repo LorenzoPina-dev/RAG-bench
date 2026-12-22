@@ -335,6 +335,37 @@ def test_semantic_sentence_embedding_cache_is_buffer_specific():
 
     assert len(model.calls) == 2
 
+
+def test_sentence_chunk_size_is_a_hard_cap_for_one_oversized_sentence():
+    from ragbench.chunking.tokenizer import count_tokens
+    from ragbench.offsets import collapse_ws
+
+    source = " ".join(f"word{index}" for index in range(240)) + "."
+    document = Document(text=source)
+    splitter = crea_splitter(
+        "sentence",
+        chunk_size=64,
+        overlap_sentences=1,
+    )
+
+    nodes = splitter.get_nodes_from_documents([document])
+
+    assert len(nodes) > 1
+    assert max(count_tokens(node.get_content()) for node in nodes) <= 64
+    assert all(node.metadata.get("sentence_fragmented") for node in nodes)
+    assert [
+        node.metadata["sentence_fragment_index"] for node in nodes
+    ] == list(range(len(nodes)))
+    for node in nodes:
+        start = node.start_char_idx
+        end = node.end_char_idx
+        assert start is not None and end is not None
+        assert collapse_ws(source[start:end]) == collapse_ws(node.get_content())
+
+    reconstructed = " ".join(node.get_content().split() for node in nodes)
+    assert reconstructed == collapse_ws(source)
+
+
 def test_semantic_max_chunk_size_is_a_hard_cap_for_one_oversized_sentence():
     from ragbench.chunking.tokenizer import count_tokens
 
