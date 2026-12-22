@@ -48,14 +48,30 @@ def build_technique_summary(
     strategy = str(row.get("strategy") or "")
     metric_summary = _phase_metric_summary(phase, records)
 
-    primary_values: list[float] = []
-    for record in records:
-        _label, _direction, value = _phase_primary(
-            phase, record.get("metrics") or {}
-        )
-        if value is not None and isfinite(float(value)):
-            primary_values.append(float(value))
-
+    primary_key = {
+        "chunking": "gold_span_integrity_single_chunk",
+        "embedding": "invalid_vector_rate",
+        "query_processing": "transform_success",
+        "retrieval": "sentence_ndcg",
+        "reranking": "sentence_ndcg",
+        "prompting": "token_f1",
+    }.get(phase)
+    primary_summary = metric_summary.get(primary_key or "", {})
+    primary_values = _finite_numbers([
+        _phase_primary(phase, record.get("metrics") or {})[2]
+        for record in records
+    ])
+    if not primary_values and primary_summary.get("mean") is not None:
+        primary_values = [float(primary_summary["mean"])]
+    primary_by_annotator = {
+        key.removeprefix(f"{primary_key}__annotator__"): {
+            "value": value.get("mean"),
+            "count": value.get("count", 0),
+            "total": value.get("total", 0),
+        }
+        for key, value in metric_summary.items()
+        if primary_key and key.startswith(f"{primary_key}__annotator__")
+    }
     durations = _finite_numbers([record.get("execution_time") for record in records])
     metric_observations = {
         key: int(value.get("count") or 0)
@@ -92,7 +108,11 @@ def build_technique_summary(
             ),
             "max",
         ),
-        "primary_metric": mean(primary_values) if primary_values else None,
+        "primary_metric": (
+            mean(primary_values) if primary_values
+            else primary_summary.get("mean")
+        ),
+        "primary_metric_by_annotator": primary_by_annotator,
         "primary_metric_std": (
             pstdev(primary_values) if len(primary_values) > 1
             else (0.0 if primary_values else None)
