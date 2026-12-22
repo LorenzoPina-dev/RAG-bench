@@ -1627,13 +1627,47 @@ def run_benchmark_phase(
             configuration_id=configuration_id,
             input_artifact_ids=artifact_input_ids,
         )
+        # Persist an inspectable per-question output snapshot and its
+        # dataset-wide statistics before the next technique starts.
+        import json
+        detail_records = [
+            {
+                "configuration_id": configuration_id,
+                "example_id": str(
+                    detail.get("task_id") or detail.get("sample_id") or ""
+                ),
+                "question_id": int(detail.get("question_id", index)),
+                "detail_json": json.dumps(
+                    dict(detail),
+                    ensure_ascii=False,
+                    default=str,
+                    separators=(",", ":"),
+                ),
+            }
+            for index, detail in enumerate(result.get("dettagli") or [])
+        ]
+        details_id = store.write_parquet(
+            phase,
+            f"technique_details_{configuration_id}",
+            detail_records,
+            configuration_id=configuration_id,
+            input_artifact_ids=artifact_input_ids,
+        )
+        from .technique_summary import persist_technique_summary
+        _technique_summary, summary_id = persist_technique_summary(
+            store,
+            phase,
+            row,
+            task_records,
+            input_artifact_ids=artifact_input_ids,
+        )
         record_configuration_node(
             store,
             phase=phase,
             configuration_id=configuration_id,
             configuration=dict(row.get("configuration") or {}),
             input_artifact_ids=artifact_input_ids,
-            output_artifact_ids=[metrics_id],
+            output_artifact_ids=[metrics_id, summary_id, details_id],
             metrics_artifact_id=metrics_id,
             status="completed",
         )
