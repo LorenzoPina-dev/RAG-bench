@@ -208,7 +208,13 @@
             : 'root';
           const currentTask = item.current_task_id
             ? `In elaborazione: ${dom.compactConfig(item.current_task_id)}${item.current_question_elapsed_s != null ? ` · da ${formatDuration(item.current_question_elapsed_s)}` : ''}`
-            : 'Nessuna domanda attualmente in esecuzione';
+            : item.stage === 'preparing_inputs'
+              ? 'Caricamento iniziale di chunk, query ed embedding della coorte'
+              : item.stage === 'processing_questions'
+                ? 'Preparazione della prossima domanda'
+                : item.status === 'failed'
+                  ? 'Preparazione o elaborazione interrotta'
+                  : 'Nessuna domanda attualmente in esecuzione';
           return `<div class="bench-kpi-card overview-kpi">
             <div class="bench-kpi-label">${dom.esc(phaseLabel(item.phase))} · ${dom.esc(branch)}</div>
             <div class="bench-kpi-value">${dom.esc(current)}</div>
