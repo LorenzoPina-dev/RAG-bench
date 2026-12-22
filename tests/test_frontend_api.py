@@ -70,7 +70,7 @@ def test_context_and_json_endpoints(client: TestClient) -> None:
         "/api/test-results": {"runs", "comparisons", "n_runs", "n_frozen", "n_artifacts"},
         "/api/lineage": {"experiment_id", "nodes", "has_data"},
         "/api/explorer": {"experiment_id", "nodes", "selected_node_id", "node_detail", "tasks", "has_data"},
-        "/api/runs": {"experiment_id", "runs", "progress_rows", "logs", "has_data"},
+        "/api/runs": {"experiment_id", "runs", "progress_rows", "task_shards", "logs", "has_data"},
         "/api/artifacts": {"experiment_id", "rows", "total", "has_data"},
         "/api/settings": {"settings", "preflight", "models", "split_table", "expected_gold", "metric_registry"},
     }
@@ -88,6 +88,10 @@ def test_context_and_json_endpoints(client: TestClient) -> None:
     assert isinstance(overview["live_results"]["embedding_chunker_coverage"], dict)
     assert isinstance(overview["live_results"]["chunking"], list)
     assert isinstance(overview["live_results"]["phases"], list)
+    assert isinstance(overview["live_results"].get("task_shards"), list)
+    assert isinstance(overview["metadata"].get("task_shards"), list)
+    runs_payload = client.get("/api/runs").json()
+    assert isinstance(runs_payload["task_shards"], list)
 
 
 def test_artifacts_are_unique_and_previewable(client: TestClient) -> None:
@@ -96,6 +100,10 @@ def test_artifacts_are_unique_and_previewable(client: TestClient) -> None:
     ids = [row["artifact_id"] for row in rows]
     assert len(ids) == len(set(ids))
     assert payload["total"] == len(rows)
+    assert all(
+        {"task_id", "task_shard_phase", "store_kind", "manifest_experiment_id"}.issubset(row)
+        for row in rows
+    )
     if not rows:
         pytest.skip("nessun artefatto nello snapshot")
     row = rows[0]
