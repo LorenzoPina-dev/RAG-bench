@@ -601,6 +601,7 @@ def test_validation_freezes_full_query_processing_grid_without_cartesian_product
             "chunking": {},
             "embedding": {},
             "query_processing": {
+                "none": {},
                 "rewriting": {"num_rewrites": [1, 2]},
                 "hyde": {"hypothetical_document_count": [1]},
             },
