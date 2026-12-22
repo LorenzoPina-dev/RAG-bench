@@ -1090,6 +1090,7 @@ def _run_question_major_phase(
                             "document_id": record.get("document_id"),
                             "start_offset": record.get("start_offset"),
                             "end_offset": record.get("end_offset"),
+                            "metadata": record.get("metadata") or {},
                         }
                         for record in local_chunks
                     ],
