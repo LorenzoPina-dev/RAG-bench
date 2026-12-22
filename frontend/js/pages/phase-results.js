@@ -126,7 +126,6 @@
         row.metrics_diagnostic,
         row.skip_reason,
         row.status === 'failed' ? 'Verificare il dettaglio del nodo nel Lineage.' : '',
-        shardFailed ? `${dom.fmtInt(shardFailed)} task-shard falliti` : '',
       ].filter(Boolean).join(' · ');
       const displayLabel = phase === 'embedding'
         ? (row.upstream_chunker_label || 'Chunker non identificato')
