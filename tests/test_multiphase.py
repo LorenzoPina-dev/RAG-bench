@@ -848,8 +848,10 @@ def test_grid_search_runs_embedding_once_per_selected_chunker(
     embedding_row = generate_phase_configs(benchmark, "embedding")[0]
     embedding_calls = []
 
-    def fake_prepare_chunk_input(store, phase_samples, subset, configuration_id):
-        del phase_samples, subset
+    def fake_prepare_chunk_input(
+        store, phase_samples, subset, configuration_id, **kwargs
+    ):
+        del phase_samples, subset, kwargs
         return {
             "configuration_id": configuration_id,
             "artifact_id": f"chunk-artifact-{configuration_id}",
