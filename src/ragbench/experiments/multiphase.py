@@ -1203,32 +1203,32 @@ def run_benchmark_candidates(
         try:
             with shard.batch_metadata_writes():
                 output = run_benchmark_phase(
-                phase,
-                [sample],
-                subset=subset,
-                benchmark_config=benchmark,
-                configuration_ids=(configuration_ids or {}).get(phase),
-                store=shard,
-                split=split,
-                esegui_ragas=esegui_ragas,
-                input_artifact_id=chunk_input["artifact_id"] if chunk_input else None,
-                chunk_records=chunk_input["records"] if chunk_input else None,
-                chunk_configuration_id=chunk_input["configuration_id"] if chunk_input else None,
-                embedding_records=embedding_input["records"] if embedding_input else None,
-                embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
-                query_embedding_records=(
-                    embedding_input.get("query_records") if embedding_input else None
-                ),
-                query_embedding_artifact_id=(
-                    embedding_input.get("query_artifact_id") if embedding_input else None
-                ),
-                stage_inputs=stage_input["records"] if stage_input else None,
-                stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
-                upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
-                resume=resume,
-                include_ineligible_chunkers=(phase == "chunking"),
-                retain_question_index_cache=True,
-            )
+                    phase,
+                    [sample],
+                    subset=subset,
+                    benchmark_config=benchmark,
+                    configuration_ids=(configuration_ids or {}).get(phase),
+                    store=shard,
+                    split=split,
+                    esegui_ragas=esegui_ragas,
+                    input_artifact_id=chunk_input["artifact_id"] if chunk_input else None,
+                    chunk_records=chunk_input["records"] if chunk_input else None,
+                    chunk_configuration_id=chunk_input["configuration_id"] if chunk_input else None,
+                    embedding_records=embedding_input["records"] if embedding_input else None,
+                    embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
+                    query_embedding_records=(
+                        embedding_input.get("query_records") if embedding_input else None
+                    ),
+                    query_embedding_artifact_id=(
+                        embedding_input.get("query_artifact_id") if embedding_input else None
+                    ),
+                    stage_inputs=stage_input["records"] if stage_input else None,
+                    stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
+                    upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
+                    resume=resume,
+                    include_ineligible_chunkers=(phase == "chunking"),
+                    retain_question_index_cache=True,
+                )
             shard.finish()
         except Exception as exc:
             from .lineage import mark_running_configuration_nodes_failed
@@ -1267,18 +1267,18 @@ def run_benchmark_candidates(
             output = run_benchmark_phase(
                 phase,
                 samples,
-            subset=subset,
-            benchmark_config=benchmark,
-            configuration_ids=(configuration_ids or {}).get(phase),
-            store=store,
-            split=split,
-            esegui_ragas=esegui_ragas,
-            input_artifact_id=chunk_input["artifact_id"],
-            chunk_records=chunk_input["records"],
-            chunk_configuration_id=chunk_input["configuration_id"],
-            resume=resume,
-            retain_question_index_cache=True,
-        )
+                subset=subset,
+                benchmark_config=benchmark,
+                configuration_ids=(configuration_ids or {}).get(phase),
+                store=store,
+                split=split,
+                esegui_ragas=esegui_ragas,
+                input_artifact_id=chunk_input["artifact_id"],
+                chunk_records=chunk_input["records"],
+                chunk_configuration_id=chunk_input["configuration_id"],
+                resume=resume,
+                retain_question_index_cache=True,
+            )
         output["execution_mode"] = "cohort_batch"
         output["selected_upstream_configuration_id"] = chunk_input["configuration_id"]
         return output
@@ -1396,9 +1396,9 @@ def run_benchmark_candidates(
                 try:
                     with state["store"].batch_metadata_writes():
                         state["retrieval_output"] = aggregate_task_shards(
-                        state["store"], next_index,
-                        state["chunk_configuration_id"], state["upstream_ids"],
-                    )
+                            state["store"], next_index,
+                            state["chunk_configuration_id"], state["upstream_ids"],
+                        )
                 except Exception as exc:
                     state["failed"] = True
                     state["store"].finish("failed")
@@ -1591,9 +1591,9 @@ def run_benchmark_candidates(
                     state["store"]._save_metadata()
                     with state["store"].batch_metadata_writes():
                         state["phase_output"] = aggregate_task_shards(
-                        state["store"], next_index,
-                        state["chunk_configuration_id"], state["upstream_ids"],
-                    )
+                            state["store"], next_index,
+                            state["chunk_configuration_id"], state["upstream_ids"],
+                        )
                 except Exception as exc:
                     state["failed"] = True
                     state["store"].finish("failed")
