@@ -35,4 +35,6 @@ La pagina **Risultati per fase** legge lo snapshot dell'esperimento e gli artefa
 - **Generazione**: Token F1 ed Exact Match confrontano la risposta con il riferimento RAGBench; le metriche RAGAS sono giudizi di un modello e vanno interpretate separatamente.
 - Le distribuzioni a livello task sono limitate ai primi 2.000 valori per metrica e configurazione per mantenere leggera la risposta API.
 
+Per Query Processing il ranking mostrato è descrittivo: tutte le configurazioni richieste vengono conservate come livello indipendente. Non viene scelto un vincitore QP in base al retrieval e non viene creato un prodotto cartesiano con Chunking. Nel runner staged il retrieval usa il baseline deterministico `none` quando disponibile.
+
 Il dashboard è diagnostico: non modifica il protocollo sperimentale, la selezione delle configurazioni o le metriche persistite.

@@ -1,36 +1,51 @@
-# Reproducibility
+# Riproducibilità
 
-Use Python 3.11+, uv and pyproject.toml dependencies. Dataset ID is galileo-ai/ragbench; RAGBENCH_REVISION in config.py pins the source revision and is recorded in run manifests.
+Per confrontare due esecuzioni mantieni fissi dataset, revisione, split, coorte, seed e modelli. Il manifest di ogni esperimento registra le configurazioni e gli identificativi degli artefatti usati.
 
-## Audit first
+## 1. Audit dei dati
 
-    uv run ragbench audit --dataset techqa --split validation
-    uv run ragbench audit --dataset cuad --split validation
-    uv run ragbench audit --dataset cuad --split validation --cross-split
+```bash
+uv run ragbench audit --dataset techqa --split validation
+uv run ragbench audit --dataset cuad --split validation
+uv run ragbench audit --dataset cuad --split validation --cross-split
+```
 
-Review the count checks and every annotation conflict before selecting the main cohort.
+Controlla conteggi, varianti e conflitti delle annotazioni prima di definire la coorte primaria.
 
-## Inspect plans
+## 2. Ispezione del piano
 
-    uv run ragbench study --dataset techqa --plan
-    uv run ragbench study --dataset cuad --plan
-    uv run ragbench study --dataset both --plan
-    uv run ragbench study --dataset both --plan --phases context_budget --context-budgets 512,1024,2048
+```bash
+uv run ragbench study --dataset techqa --plan
+uv run ragbench study --dataset cuad --plan
+```
 
-Plan mode does not load data, embeddings or LLMs. Exact cohort size is measured only by audit/chunk-count execution.
+La modalità `--plan` mostra il piano senza caricare dataset, embedding o LLM. Per il numero effettivo di configurazioni usa il preflight o `generate_phase_configs`.
 
-## Run
+## 3. Esecuzione
 
-    uv run ragbench study       --dataset both --split validation       --chunk-sizes 64,128,256 --min-chunks 20       --k-values 1,3,5,10,20 --context-budgets 512,1024,2048       --seed 42 --samples 0
+```bash
+uv run ragbench run-pipeline --dataset techqa --split-role comparison --phases chunking,embedding,retrieval
+```
 
-Use --phases for a subset of levels, --no-ragas to skip judge metrics. --no-generation does not guarantee query transforms or LLM rerankers are model-free. Global retrieval is rejected by primary study.
+Usa lo stesso split e la stessa coorte per tutte le configurazioni confrontate. `--no-ragas` disabilita i giudizi RAGAS; non implica che ogni trasformazione o reranker sia privo di dipendenze LLM.
 
-## Tests
+Query Processing è un livello indipendente: tutte le configurazioni richieste sono eseguite una volta per task prima dei rami di chunking. Non è incrociato con Chunking e non viene selezionato come fase upstream.
 
-    uv sync --extra dev
-    uv run pytest -q
+## 4. Validation e confirmation
 
-Tests are synthetic and should not download RAGBench or models. Only report tests as passed after local/CI execution.
+Scegli le configurazioni sullo split di confronto/validation. La valutazione confirmation/test richiede uno snapshot di selezione congelato e usa esattamente gli ID selezionati; le metriche test non devono influenzare la selezione.
 
-## Runs and cache
-Run manifests preserve revision, task IDs, cohort hash, contract/template IDs and configuration. Old run artifacts are not deleted. Cache schema versions were bumped for task-keyed identity. Paired reports require identical task IDs, dataset/split/revision and cohort metadata.
+## 5. Manifest, artefatti e resume
+
+I risultati sono salvati in `results/experiments/<experiment-id>/`. Il manifest conserva revisione, subset, split, configurazioni, stato e provenienza degli artefatti. I risultati precedenti non vengono cancellati.
+
+Il resume riutilizza un artefatto solo quando configuration ID e input artifact ID corrispondono. Se cambiano dataset, revisione, grid o input, avvia un nuovo experiment ID.
+
+## 6. Test
+
+```bash
+uv sync --extra dev
+uv run pytest -q
+```
+
+I test automatici usano dati sintetici e non devono eseguire benchmark lunghi o scaricare modelli.
