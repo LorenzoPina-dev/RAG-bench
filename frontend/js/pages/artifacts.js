@@ -68,7 +68,7 @@
     return `<div class="artifact-detail">
       <div class="mini-tag">${dom.esc(phaseLabel(row.phase).toUpperCase())} · ${dom.esc(format)}</div>
       <h3>${dom.esc(filename)}</h3>
-      <p class="panel-sub">${dom.esc(row.experiment_id || experimentId)} · ${dom.esc(row.configuration_id ? dom.shortId(row.configuration_id, 14) : 'config n/d')}</p>
+      <p class="panel-sub">${dom.esc(row.experiment_id || experimentId)} · ${dom.esc(row.configuration_id ? dom.shortId(row.configuration_id, 14) : 'config n/d')}${row.task_id ? ' · domanda ' + dom.esc(row.task_id) : ''}</p>
       <div class="artifact-preview">
         <div class="artifact-preview-text">${dom.esc(preview)}</div>
       </div>
@@ -99,14 +99,18 @@
   function catalogHtml(rows, selectedId) {
     return `<div class="table-wrap">
       <table class="data-table artifact-table">
-        <thead><tr><th>Artefatto</th><th>Tipo</th><th>Run</th><th>Formato</th><th>Record</th></tr></thead>
+        <thead><tr><th>Artefatto</th><th>Tipo</th><th>Run</th><th>Domanda</th><th>Formato</th><th>Record</th></tr></thead>
         <tbody>
           ${rows.map((row) => {
             const active = row.artifact_id === selectedId || (selectedId && String(row.artifact_id || '').startsWith(selectedId));
             return `<tr class="clickable-row${active ? ' is-selected' : ''}" data-artifact-id="${dom.attr(row.artifact_id)}">
               <td><strong class="ellipsis-cell" title="${dom.attr(row.artifact || '')}">${dom.esc(artifactLabel(row))}</strong></td>
               <td>${dom.esc(phaseLabel(row.phase))} · ${dom.esc(String(row.artifact || '').replace(/_.*$/, ''))}</td>
-              <td>${dom.esc(experimentShort(row.experiment_id))}</td>
+              <td>
+                ${dom.esc(experimentShort(row.experiment_id))}
+                ${row.store_kind === 'task_shard' ? '<small class="row-sub">Shard domanda</small>' : ''}
+              </td>
+              <td>${row.task_id ? dom.esc(row.task_id) : '—'}</td>
               <td>${dom.esc(String(row.format || '—').toUpperCase())}</td>
               <td>${row.records != null ? dom.fmtInt(row.records) + ' record' : '—'}</td>
             </tr>`;
