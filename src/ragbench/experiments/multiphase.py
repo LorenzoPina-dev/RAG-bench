@@ -1283,6 +1283,59 @@ def run_benchmark_candidates(
         output["selected_upstream_configuration_id"] = chunk_input["configuration_id"]
         return output
 
+    def _record_branch_failure(
+        parent_store: ExperimentStore,
+        *,
+        phase: str,
+        upstream_phase: str,
+        configuration_id: str | None,
+        experiment_id: str,
+        error: Mapping[str, Any] | BaseException | str,
+    ) -> dict[str, Any]:
+        if isinstance(error, Mapping):
+            error_payload = dict(error)
+        elif isinstance(error, BaseException):
+            error_payload = {
+                "error_type": type(error).__name__,
+                "error": str(error),
+            }
+        else:
+            error_payload = {"error": str(error)}
+        failure = {
+            "phase": phase,
+            "upstream_phase": upstream_phase,
+            "configuration_id": configuration_id,
+            "experiment_id": experiment_id,
+            **error_payload,
+        }
+        failures = parent_store.metadata.setdefault("branch_failures", [])
+        identity = (
+            failure["phase"],
+            failure["upstream_phase"],
+            failure["configuration_id"],
+            failure["experiment_id"],
+        )
+        if not any(
+            (
+                item.get("phase"),
+                item.get("upstream_phase"),
+                item.get("configuration_id"),
+                item.get("experiment_id"),
+            ) == identity
+            for item in failures
+            if isinstance(item, Mapping)
+        ):
+            failures.append(failure)
+        parent_store.metadata["status"] = "failed"
+        parent_store.metadata["completed_at"] = (
+            parent_store.metadata.get("completed_at")
+            or __import__("datetime").datetime.now(
+                __import__("datetime").timezone.utc
+            ).isoformat()
+        )
+        parent_store._save_metadata()
+        return failure
+
     def continue_many_after_phase(
         entries: Sequence[Mapping[str, Any]],
         index: int,
@@ -1410,6 +1463,17 @@ def run_benchmark_candidates(
             recursive_states: list[dict[str, Any]] = []
             recursive_parent_links: list[tuple[int, dict[str, Any]]] = []
             for parent_index, parent_states in states_by_parent.items():
+                parent_store = entries[parent_index]["store"]
+                for state in parent_states:
+                    if state["failed"]:
+                        _record_branch_failure(
+                            parent_store,
+                            phase=next_phase,
+                            upstream_phase=phase,
+                            configuration_id=state.get("configuration_id"),
+                            experiment_id=state["experiment_id"],
+                            error=state.get("error") or "task branch failed",
+                        )
                 usable = [state for state in parent_states if not state["failed"]]
                 if not usable:
                     nodes[parent_index]["branch_failures"] = [
@@ -1623,12 +1687,22 @@ def run_benchmark_candidates(
         for state in next_states:
             parent_node = nodes[state["parent_index"]]
             if state["failed"]:
+                failure = state.get("error") or {"error": "task shard failed"}
                 failure_node = {
-                    "error": state.get("error") or {"error": "task shard failed"},
+                    "error": failure,
                     "experiment_id": state["experiment_id"],
                     "configuration_id": state["configuration_id"],
                 }
                 if state["branch"]:
+                    parent_store = entries[state["parent_index"]]["store"]
+                    _record_branch_failure(
+                        parent_store,
+                        phase=next_phase,
+                        upstream_phase=phase,
+                        configuration_id=state.get("configuration_id"),
+                        experiment_id=state["experiment_id"],
+                        error=failure,
+                    )
                     parent_node.setdefault("branches", []).append(failure_node)
                 else:
                     parent_node["next_error"] = failure_node["error"]
