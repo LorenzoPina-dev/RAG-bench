@@ -1137,16 +1137,21 @@ def run_benchmark_candidates(
             }[phase]
             artifacts: dict[str, list[dict[str, Any]]] = {}
             for name in artifact_names:
-                artifacts[name] = [
-                    dict(record)
-                    for shard in shard_stores
-                    for record in (
-                        shard.read_parquet(phase, name)
-                        if f"{phase}/{name}" in shard.metadata.get("stages", {})
-                        and not shard.metadata["stages"][f"{phase}/{name}"].get("read_only_reference")
-                        else []
+                artifacts[name] = []
+                for sample, shard in zip(samples, shard_stores):
+                    stage_key = f"{phase}/{name}"
+                    if (
+                        stage_key not in shard.metadata.get("stages", {})
+                        or shard.metadata["stages"][stage_key].get("read_only_reference")
+                    ):
+                        continue
+                    task_id = str(
+                        getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
                     )
-                ]
+                    for raw_record in shard.read_parquet(phase, name):
+                        record = dict(raw_record)
+                        record.setdefault("task_id", task_id)
+                        artifacts[name].append(record)
             task_position = {task_id: position for position, task_id in enumerate(task_ids)}
             for artifact_rows in artifacts.values():
                 for artifact_record in artifact_rows:
@@ -1192,8 +1197,8 @@ def run_benchmark_candidates(
                     required = max((int(item.get("required_minimum") or 20) for item in items), default=20)
                     coverage_complete = len(items) == len(samples)
                     under = [
-                        str(getattr(samples[position], "task_id", "") or getattr(samples[position], "sample_id", ""))
-                        for position, item in enumerate(items)
+                        str(item.get("task_id") or "")
+                        for item in items
                         if not bool(item.get("eligible"))
                     ]
                     if not coverage_complete:
