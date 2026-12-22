@@ -1557,13 +1557,16 @@ def run_benchmark_candidates(
                     for state in usable
                 ])
                 if split_role == "confirmation":
+                    # Preserve every frozen validation winner, including failed
+                    # attempts. A failed test branch must be reported as failed;
+                    # it must never silently disappear from the confirmation set.
                     selected_qp = [
                         {
                             "configuration_id": state["configuration_id"],
                             "strategy": qp_strategies.get(state["configuration_id"]),
                             "selection_reason": "frozen_confirmation_configuration",
                         }
-                        for state in usable
+                        for state in parent_states
                     ]
                 else:
                     explicit = _select_explicit_single_configuration(
