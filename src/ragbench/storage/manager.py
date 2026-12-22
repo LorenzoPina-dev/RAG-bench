@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+from contextlib import contextmanager
 import os
 import uuid
 from collections import OrderedDict
@@ -127,6 +128,8 @@ class ExperimentStore:
     ):
         if resume and not experiment_id:
             raise ValueError("experiment_id is required when resuming an experiment.")
+        self._metadata_batch_depth = 0
+        self._metadata_dirty = False
         self.experiment_id = experiment_id or self.new_experiment_id()
         if Path(self.experiment_id).name != self.experiment_id:
             raise ValueError("experiment_id must be a single path component.")
@@ -433,5 +436,20 @@ class ExperimentStore:
         self.metadata["completed_at"] = datetime.now(timezone.utc).isoformat()
         self._save_metadata()
 
+    @contextmanager
+    def batch_metadata_writes(self):
+        """Defer manifest rewrites while a group of immutable artifacts is registered."""
+        self._metadata_batch_depth += 1
+        try:
+            yield self
+        finally:
+            self._metadata_batch_depth -= 1
+            if self._metadata_batch_depth == 0 and self._metadata_dirty:
+                self._metadata_dirty = False
+                write_json_mapping(self.metadata_path, self.metadata)
+
     def _save_metadata(self) -> None:
+        if self._metadata_batch_depth > 0:
+            self._metadata_dirty = True
+            return
         write_json_mapping(self.metadata_path, self.metadata)
