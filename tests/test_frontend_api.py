@@ -282,6 +282,50 @@ def test_studio_uses_the_exported_run_and_refresh_methods() -> None:
 
 
 
+
+def test_live_worker_builds_policies_only_for_branching_phases(tmp_path, monkeypatch):
+    """Run Live must not send independent Query Processing as an upstream selector."""
+    from ragbench.experiments import multiphase, runtime
+    from ragbench.experiments.upstream_selection import DEFAULT_CHUNKING_WEIGHTS
+
+    captured = {}
+    experiment_id = "live-selection-phase-regression"
+
+    def fake_run_benchmark_candidates(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(
+        multiphase, "run_benchmark_candidates", fake_run_benchmark_candidates
+    )
+    with runtime._LOCK:
+        runtime._ACTIVE[experiment_id] = {}
+
+    runtime._worker({
+        "experiment_id": experiment_id,
+        "dataset": "techqa",
+        "split_role": "comparison",
+        "phases": ["query_processing", "chunking"],
+        "samples": 1,
+        "selection_k": 1,
+        "selection_modes": {},
+        "chunking_metric_weights": DEFAULT_CHUNKING_WEIGHTS,
+        "chunking_pareto": False,
+        "configuration_ids": {},
+        "config_dir": str(tmp_path),
+        "output_root": str(tmp_path),
+        "disable_ragas": True,
+    })
+
+    try:
+        assert "error" not in runtime._ACTIVE[experiment_id]
+        assert set(captured["selection"]) == set(multiphase._SELECTABLE_PHASES)
+        assert "query_processing" not in captured["selection"]
+        assert "embedding" in captured["selection"]
+    finally:
+        with runtime._LOCK:
+            runtime._ACTIVE.pop(experiment_id, None)
+
+
 def test_run_endpoint_translates_studio_custom_configs_into_runner_grid(tmp_path, monkeypatch):
     """The Studio POST must persist the selected variants in the format the runner reads."""
     import shutil
