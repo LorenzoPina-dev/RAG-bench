@@ -78,3 +78,59 @@ def test_per_question_mode_reuses_prebuilt_task_scoped_index(monkeypatch):
     assert calls[0]["filters"] is None
     assert calls[0]["nodes"] == [node]
     assert runtime._temp_indices == {}
+
+
+
+def test_progress_snapshot_includes_task_shard_failure_lineage(tmp_path):
+    import json
+
+    from ragbench.experiments.runtime import progress_snapshot
+
+    root = tmp_path / "experiments"
+    experiment_id = "experiment-test"
+    shard_id = f"{experiment_id}__task_chunking_abc123"
+    root_store = root / experiment_id
+    shard_store = root / shard_id
+    root_store.mkdir(parents=True)
+    shard_store.mkdir(parents=True)
+
+    (root_store / "metadata.json").write_text(
+        json.dumps({
+            "experiment_id": experiment_id,
+            "task_shard_experiments": {"chunking": {"task-1": shard_id}},
+            "task_shard_status": {"chunking": {"task-1": "failed"}},
+        }),
+        encoding="utf-8",
+    )
+    failure = "ValueError: synthetic chunker failure"
+    (shard_store / "metadata.json").write_text(
+        json.dumps({
+            "experiment_id": shard_id,
+            "task_shard": True,
+            "task_shard_phase": "chunking",
+            "task_shard_task_id": "task-1",
+            "lineage_nodes": {
+                "chunking:recursive:node-1": {
+                    "phase": "chunking",
+                    "configuration_id": "recursive",
+                    "status": "failed",
+                    "failure_reason": failure,
+                    "events": [{
+                        "status": "failed",
+                        "failure_reason": failure,
+                        "timestamp": "2026-12-22T00:00:00+00:00",
+                    }],
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    snapshot = progress_snapshot(root, experiment_id)
+
+    shard_nodes = [
+        node for node in snapshot["nodes"]
+        if node.get("experiment") == shard_id
+    ]
+    assert len(shard_nodes) == 1
+    assert shard_nodes[0]["events"][-1]["failure_reason"] == failure
