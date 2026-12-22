@@ -57,6 +57,7 @@ jobs:
           tests/test_technique_summaries.py
           tests/test_performance_optimizations.py
           tests/test_index_cache.py
+          tests/test_storage_backends.py
           tests/test_phase_report.py
           tests/test_query_processing_transforms.py
           tests/test_query_processing_phase.py
