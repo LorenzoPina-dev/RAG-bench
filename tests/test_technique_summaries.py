@@ -41,7 +41,7 @@ def test_technique_summary_exposes_dataset_distribution_and_coverage():
     summary = build_technique_summary("query_processing", row, records)
 
     success = summary["metrics_summary"]["transform_success"]
-    assert summary["execution_order"] == "configuration_then_question"
+    assert summary["execution_order"] == "question_then_prerequisite_then_technique"
     assert summary["task_count"] == 3
     assert summary["primary_metric"] == pytest.approx(2 / 3)
     assert success["mean"] == pytest.approx(2 / 3)
@@ -137,7 +137,7 @@ def test_live_analytics_prefers_persisted_technique_summary(tmp_path):
         if item["configuration_id"] == "qp-rewriting"
     )
 
-    assert phase_row["execution_order"] == "configuration_then_question"
+    assert phase_row["execution_order"] == "question_then_prerequisite_then_technique"
     assert phase_row["technique_summary_artifact"] == (
         "query_processing/technique_summary_qp-rewriting"
     )
