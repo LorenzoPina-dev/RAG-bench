@@ -1580,7 +1580,10 @@ def run_benchmark_candidates(
                         selection_phase,
                         _selection_policy(effective_selection, selection_phase),
                     )
-                nodes[parent_index]["query_processing_selection"] = selected_qp
+                if phase == selection_phase:
+                    nodes[parent_index]["selection"] = selected_qp
+                else:
+                    nodes[parent_index]["query_processing_selection"] = selected_qp
                 if len(parent_states) > 1 and not any(
                     state["failed"] for state in parent_states
                 ):
