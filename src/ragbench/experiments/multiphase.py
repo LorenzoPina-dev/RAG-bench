@@ -1166,51 +1166,57 @@ def run_benchmark_candidates(
             "task_shard_parent_experiment_id": store.experiment_id,
         })
         effective_upstream_ids = dict(upstream_ids or {})
-        chunk_input = None
-        if phase in {"embedding", "retrieval", "reranking", "prompting"}:
-            chunk_input = prepare_chunk_input(
-                shard, [sample], subset, chunk_configuration_id,
-                allow_task_subset=True,
-            )
-        stage_input = prepare_stage_inputs(
-            shard, phase, [sample], benchmark, subset, chunk_input, upstream_ids,
-            allow_task_subset=True,
-        )
-        embedding_input = None
-        phase_needs_embeddings = (
-            (phase == "retrieval" and retrieval_needs_embeddings)
-            or (phase == "prompting" and prompting_needs_embeddings)
-        )
-        if phase_needs_embeddings:
-            if chunk_input is None:
-                raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
-            from .phase_engines import prepare_embedding_input
-            embedding_input = prepare_embedding_input(
-                shard, [sample], chunk_input,
-                configuration_id=(upstream_ids or {}).get("embedding"),
-                allow_task_subset=True,
-            )
-        stage_source = {
-            "retrieval": "query_processing",
-            "reranking": "retrieval",
-            "prompting": "reranking",
-        }.get(phase)
-        if stage_input and stage_source:
-            effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
-        shard.metadata["upstream_configuration_ids"] = effective_upstream_ids
-        store.metadata["upstream_configuration_ids"] = effective_upstream_ids
-        # Register the immutable question shard before work starts so a crash
-        # or an exception remains visible in the parent manifest and can be
-        # resumed without losing the task -> shard mapping.
+
+        # Publish the task -> shard mapping before resolving any prerequisite
+        # input. Preparation errors (missing chunks, vectors or stage records)
+        # must leave an explicit failed shard, not an orphan directory.
         store.metadata.setdefault("task_shard_experiments", {}).setdefault(
             phase, {}
         )[task_id] = shard_id
         store.metadata.setdefault("task_shard_status", {}).setdefault(
             phase, {}
         )[task_id] = "running"
+        store.metadata["upstream_configuration_ids"] = effective_upstream_ids
         store._save_metadata()
         shard._save_metadata()
+
         try:
+            chunk_input = None
+            if phase in {"embedding", "retrieval", "reranking", "prompting"}:
+                chunk_input = prepare_chunk_input(
+                    shard, [sample], subset, chunk_configuration_id,
+                    allow_task_subset=True,
+                )
+            stage_input = prepare_stage_inputs(
+                shard, phase, [sample], benchmark, subset, chunk_input, upstream_ids,
+                allow_task_subset=True,
+            )
+            embedding_input = None
+            phase_needs_embeddings = (
+                (phase == "retrieval" and retrieval_needs_embeddings)
+                or (phase == "prompting" and prompting_needs_embeddings)
+            )
+            if phase_needs_embeddings:
+                if chunk_input is None:
+                    raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
+                from .phase_engines import prepare_embedding_input
+                embedding_input = prepare_embedding_input(
+                    shard, [sample], chunk_input,
+                    configuration_id=(upstream_ids or {}).get("embedding"),
+                    allow_task_subset=True,
+                )
+            stage_source = {
+                "retrieval": "query_processing",
+                "reranking": "retrieval",
+                "prompting": "reranking",
+            }.get(phase)
+            if stage_input and stage_source:
+                effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
+            shard.metadata["upstream_configuration_ids"] = effective_upstream_ids
+            store.metadata["upstream_configuration_ids"] = effective_upstream_ids
+            store._save_metadata()
+            shard._save_metadata()
+
             with shard.batch_metadata_writes():
                 output = run_benchmark_phase(
                     phase,
