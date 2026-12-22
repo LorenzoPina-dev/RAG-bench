@@ -1144,6 +1144,15 @@ def run_chunking_phase(
                 configuration_id=configuration_id, input_artifact_ids=[input_id],
             ),
         ]
+        from .technique_summary import persist_technique_summary
+        _technique_summary, technique_summary_id = persist_technique_summary(
+            store,
+            "chunking",
+            row,
+            task_rows,
+            input_artifact_ids=[input_id],
+        )
+        per_config_artifact_ids.append(technique_summary_id)
         record_configuration_node(
             store,
             phase="chunking",
@@ -2546,6 +2555,15 @@ def run_query_processing_phase(
                 input_artifact_ids=[input_id],
             ),
         ]
+        from .technique_summary import persist_technique_summary
+        _technique_summary, technique_summary_id = persist_technique_summary(
+            store,
+            "query_processing",
+            row,
+            config_metric_rows,
+            input_artifact_ids=[input_id],
+        )
+        per_config_artifact_ids.append(technique_summary_id)
         from .lineage import record_configuration_node
         record_configuration_node(
             store,
