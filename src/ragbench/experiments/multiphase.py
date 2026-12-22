@@ -296,7 +296,7 @@ def collect_selected_configurations(
     *,
     configuration_plan: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, list[str]]:
-    """Collect one best frozen winner per phase and technique from a result tree.
+    """Collect ranked winners and the complete independent Query Processing grid.
 
     Ranked phases contribute their frozen per-strategy winners. Query
     Processing is deliberately different: it is an independent experiment level,
@@ -1449,10 +1449,7 @@ def run_benchmark_candidates(
                 if len(selected) > 1:
                     parent_store.finish()
             else:
-                if phase in allowed_selection_phases and not (
-                    phase == "query_processing"
-                    and "retrieval" in requested[next_index:]
-                ):
+                if phase in allowed_selection_phases:
                     nodes[parent_index]["selection"] = _select_for_phase(
                         parent_store, phase
                     )
