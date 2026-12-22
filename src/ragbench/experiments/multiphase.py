@@ -1747,6 +1747,20 @@ def run_benchmark_candidates(
         phase = requested[index]
         existing_metrics = store.metadata.get("stages", {}).get(f"{phase}/metrics")
         if resume and existing_metrics and existing_metrics.get("status") == "completed":
+            # The aggregate Parquet/summary may have been committed immediately
+            # before a process interruption, while the parent task-status map
+            # still says "completed". Reconcile that final transition on resume.
+            shard_map = dict(
+                (store.metadata.get("task_shard_experiments") or {}).get(phase) or {}
+            )
+            if shard_map:
+                shard_status = store.metadata.setdefault(
+                    "task_shard_status", {}
+                ).setdefault(phase, {})
+                for task_id in shard_map:
+                    if shard_status.get(task_id) in {"completed", "aggregated"}:
+                        shard_status[task_id] = "aggregated"
+                store._save_metadata()
             phase_output = {
                 "experiment_id": store.experiment_id,
                 "phase": phase,
