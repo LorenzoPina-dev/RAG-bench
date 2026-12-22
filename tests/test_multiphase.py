@@ -808,7 +808,7 @@ def test_validation_freezes_full_query_processing_grid_without_cartesian_product
 
     selected = result["selected_configurations"]
     # All QP configurations are frozen as a grid; none is declared the winner.
-    assert selected["query_processing"] == qp_ids
+    assert selected["query_processing"] == sorted(qp_ids)
     assert selected["retrieval"] == [sparse_large]
 
     validation_calls = [
