@@ -11,6 +11,7 @@ import json
 import math
 import re
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -256,6 +257,126 @@ def _build_configuration_plan(
                 f"Requested {phase} configurations are absent or non-runnable: {sorted(unknown_selected)}"
             )
     return plan
+
+
+
+def _question_task_id(sample: Any) -> str:
+    return str(
+        getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
+    )
+
+
+def _initialize_question_progress(
+    store: ExperimentStore,
+    phase: str,
+    samples: Sequence[Any],
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Pre-register the full ordered question cohort before processing it."""
+    task_ids = [_question_task_id(sample) for sample in samples]
+    if any(not task_id for task_id in task_ids):
+        raise ValueError(f"{phase} question progress requires stable task IDs.")
+    if len(task_ids) != len(set(task_ids)):
+        raise ValueError(f"{phase} question progress contains duplicate task IDs.")
+    timestamp = (now or datetime.now(timezone.utc)).isoformat()
+    statuses = {task_id: "pending" for task_id in task_ids}
+    item = {
+        "status": "running" if task_ids else "completed",
+        "task_ids": task_ids,
+        "total": len(task_ids),
+        "statuses": statuses,
+        "task_started_at": {},
+        "durations_s": {},
+        "current_task_id": None,
+        "started_at": timestamp,
+        "updated_at": timestamp,
+    }
+    if not task_ids:
+        item["ended_at"] = timestamp
+    store.metadata.setdefault("question_progress", {})[phase] = item
+    # A stable denominator makes progress meaningful before the first shard
+    # directory is created, instead of growing as tasks happen to start.
+    store.metadata.setdefault("task_shard_status", {})[phase] = dict(statuses)
+    store._save_metadata()
+
+
+def _update_question_progress(
+    store: ExperimentStore,
+    phase: str,
+    task_id: str,
+    status: str,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Persist one question transition and its wall-clock duration."""
+    item = (store.metadata.get("question_progress") or {}).get(phase)
+    if not isinstance(item, dict):
+        return
+    statuses = item.setdefault("statuses", {})
+    if task_id not in statuses:
+        return
+    timestamp = now or datetime.now(timezone.utc)
+    timestamp_text = timestamp.isoformat()
+    if status == "running":
+        statuses[task_id] = "running"
+        item.setdefault("task_started_at", {})[task_id] = timestamp_text
+        item["current_task_id"] = task_id
+        item["status"] = "running"
+    else:
+        statuses[task_id] = status
+        started_text = (item.get("task_started_at") or {}).get(task_id)
+        if started_text:
+            try:
+                started = datetime.fromisoformat(str(started_text))
+                if started.tzinfo is None:
+                    started = started.replace(tzinfo=timezone.utc)
+                item.setdefault("durations_s", {})[task_id] = round(
+                    max(0.0, (timestamp - started).total_seconds()), 3
+                )
+            except (TypeError, ValueError):
+                pass
+        if item.get("current_task_id") == task_id:
+            item["current_task_id"] = None
+        terminal = {"completed", "failed", "skipped"}
+        if statuses and all(value in terminal for value in statuses.values()):
+            item["status"] = (
+                "failed" if any(value == "failed" for value in statuses.values())
+                else "completed"
+            )
+            item["ended_at"] = timestamp_text
+        else:
+            item["status"] = "running"
+    item["updated_at"] = timestamp_text
+    store.metadata.setdefault("task_shard_status", {}).setdefault(phase, {})[
+        task_id
+    ] = status
+
+
+def _stop_question_progress(
+    store: ExperimentStore,
+    phase: str,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Close the current phase after a branch failure and mark unvisited questions skipped."""
+    item = (store.metadata.get("question_progress") or {}).get(phase)
+    if not isinstance(item, dict):
+        return
+    timestamp = (now or datetime.now(timezone.utc)).isoformat()
+    statuses = item.setdefault("statuses", {})
+    task_statuses = store.metadata.setdefault("task_shard_status", {}).setdefault(
+        phase, {}
+    )
+    for task_id, status in list(statuses.items()):
+        if status in {"pending", "running"}:
+            statuses[task_id] = "skipped"
+            task_statuses[task_id] = "skipped"
+    item["current_task_id"] = None
+    item["status"] = "failed"
+    item["ended_at"] = timestamp
+    item["updated_at"] = timestamp
+    store._save_metadata()
 
 
 def _finite_number(value: Any) -> float | None:
@@ -1158,9 +1279,7 @@ def run_benchmark_candidates(
         store.metadata.setdefault("task_shard_experiments", {}).setdefault(
             phase, {}
         )[task_id] = shard_id
-        store.metadata.setdefault("task_shard_status", {}).setdefault(
-            phase, {}
-        )[task_id] = "running"
+        _update_question_progress(store, phase, task_id, "running")
         store.metadata["upstream_configuration_ids"] = effective_upstream_ids
         store._save_metadata()
         shard._save_metadata()
@@ -1256,14 +1375,10 @@ def run_benchmark_candidates(
                 **failure,
                 "experiment_id": shard_id,
             }
-            store.metadata.setdefault("task_shard_status", {}).setdefault(
-                phase, {}
-            )[task_id] = "failed"
+            _update_question_progress(store, phase, task_id, "failed")
             store._save_metadata()
             raise
-        store.metadata.setdefault("task_shard_status", {}).setdefault(
-            phase, {}
-        )[task_id] = "completed"
+        _update_question_progress(store, phase, task_id, "completed")
         store._save_metadata()
         return {"task_id": task_id, "experiment_id": shard_id, "output": output}
 
@@ -1486,6 +1601,13 @@ def run_benchmark_candidates(
                         "error": str(exc),
                     }
         else:
+            initialized_stores: set[str] = set()
+            for state in next_states:
+                question_store = state["store"]
+                if question_store.experiment_id in initialized_stores:
+                    continue
+                _initialize_question_progress(question_store, next_phase, samples)
+                initialized_stores.add(question_store.experiment_id)
             for sample in samples:
                 for state in next_states:
                     if state["failed"]:
@@ -1497,6 +1619,10 @@ def run_benchmark_candidates(
                             state["upstream_ids"], sample,
                         )
                     except Exception as exc:
+                        _update_question_progress(
+                            state["store"], next_phase, _question_task_id(sample), "failed"
+                        )
+                        _stop_question_progress(state["store"], next_phase)
                         state["failed"] = True
                         state["store"].finish("failed")
                         state["error"] = {
@@ -1606,10 +1732,18 @@ def run_benchmark_candidates(
                     store, index, chunk_configuration_id, effective_upstream_ids
                 )
             else:
+                _initialize_question_progress(store, phase, samples)
                 for sample in samples:
-                    execute_task(
-                        store, index, chunk_configuration_id, effective_upstream_ids, sample
-                    )
+                    try:
+                        execute_task(
+                            store, index, chunk_configuration_id, effective_upstream_ids, sample
+                        )
+                    except Exception:
+                        _update_question_progress(
+                            store, phase, _question_task_id(sample), "failed"
+                        )
+                        _stop_question_progress(store, phase)
+                        raise
                 store._save_metadata()
                 with store.batch_metadata_writes():
                     phase_output = aggregate_task_shards(
