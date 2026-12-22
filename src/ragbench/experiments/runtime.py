@@ -702,8 +702,15 @@ def artifact_catalog_rows(
     ):
         for stage_key, stage in (metadata.get("stages") or {}).items():
             phase, _, name = str(stage_key).partition("/")
+            reference = stage.get("artifact_ref")
+            physical_experiment_id = (
+                str(reference.get("experiment_id"))
+                if isinstance(reference, Mapping) and reference.get("experiment_id")
+                else str(metadata.get("experiment_id") or store_path.name)
+            )
             rows.append({
-                "experiment_id": metadata.get("experiment_id") or store_path.name,
+                "experiment_id": physical_experiment_id,
+                "manifest_experiment_id": metadata.get("experiment_id") or store_path.name,
                 "phase": phase,
                 "artifact": name or stage_key,
                 "artifact_id": stage.get("artifact_id"),
