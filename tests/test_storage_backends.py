@@ -122,6 +122,7 @@ def test_task_shard_progress_and_catalog_are_separate_from_configuration_lineage
         "completed": 1,
         "aggregated": 0,
         "failed": 0,
+        "skipped": 0,
         "running": 0,
         "pending": 0,
         "percent": 100.0,
