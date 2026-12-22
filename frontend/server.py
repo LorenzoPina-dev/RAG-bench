@@ -738,8 +738,10 @@ def create_app(
                 "detail": (
                     f"{completed_nodes} di {total_configs} nodi configurazione · "
                     f"{counts['running']} in corso · {counts['failed']} errori · "
-                    f"{sum(int(item.get('completed') or 0) for item in (snapshot.get('task_shards') or []))} "
-                    f"task-shard completati"
+                    f"{sum(int(item.get('completed') or 0) for item in (snapshot.get('task_shards') or []))}/"
+                    f"{sum(int(item.get('total') or 0) for item in (snapshot.get('task_shards') or []))} "
+                    f"task-shard completati · "
+                    f"{sum(int(item.get('failed') or 0) for item in (snapshot.get('task_shards') or []))} falliti"
                 ),
             },
             "kpis": kpis,
@@ -1627,7 +1629,7 @@ def create_app(
                 row for row in rows
                 if query in " ".join(
                     str(row.get(key) or "")
-                    for key in ("experiment_id", "phase", "artifact", "artifact_id", "configuration_id", "format")
+                    for key in ("experiment_id", "phase", "artifact", "artifact_id", "configuration_id", "format", "task_id", "task_shard_phase")
                 ).casefold()
             ]
         return _jsonable({
