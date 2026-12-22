@@ -8,6 +8,7 @@ from llama_index.core.schema import BaseNode, TextNode
 
 from ragbench.offsets import collapse_ws, locate_span, normalize_with_map, source_offsets
 
+from .base import ContentSentenceSplitter, split_with_token_limit
 from .tokenizer import count_tokens, split_sentences
 
 _SOURCE_SENTENCES_KEY = "source_sentences"
@@ -116,22 +117,97 @@ class SentenceChunker:
                 group = sentences[start:end]
                 if not group:
                     break
-                metadata = _node_metadata(document)
-                metadata.update(
-                    sentence_index=start,
-                    sentence_count=len(group),
-                    chunking_strategy="sentence",
-                    segmentation_source=source,
-                )
-                start_char, end_char = _span_for_group(offsets, start, end)
-                nodes.append(
-                    TextNode(
-                        text=" ".join(group),
-                        metadata=metadata,
-                        start_char_idx=start_char,
-                        end_char_idx=end_char,
+
+                chunk_text = " ".join(group)
+                if (
+                    self.target_chunk_size is not None
+                    and count_tokens(chunk_text) > self.target_chunk_size
+                ):
+                    # The normal grouping loop already keeps combinations of
+                    # sentences within the budget. This branch handles the
+                    # important edge case where one source sentence alone is
+                    # longer than the requested maximum.
+                    splitter = ContentSentenceSplitter(
+                        chunk_size=self.target_chunk_size,
+                        chunk_overlap=0,
+                        chunking_tokenizer_fn=self.sentence_splitter,
                     )
-                )
+                    pieces = split_with_token_limit(splitter, chunk_text)
+
+                    from bisect import bisect_left
+
+                    normalized_source, index_map = normalize_with_map(
+                        document.get_content()
+                    )
+                    source_start, source_end = offsets[start]
+                    if source_start is not None and source_end is not None:
+                        normalized_start = bisect_left(index_map, source_start)
+                        normalized_end = bisect_left(index_map, source_end)
+                        normalized_sentence = normalized_source[
+                            normalized_start:normalized_end
+                        ]
+                    else:
+                        normalized_sentence = collapse_ws(chunk_text)
+                        normalized_start = normalized_source.find(normalized_sentence)
+
+                    fragment_cursor = 0
+                    for fragment_index, piece in enumerate(pieces):
+                        normalized_piece = collapse_ws(piece)
+                        relative_start = normalized_sentence.find(
+                            normalized_piece, fragment_cursor
+                        )
+                        if relative_start >= 0 and normalized_start >= 0:
+                            normalized_piece_start = normalized_start + relative_start
+                            normalized_piece_end = (
+                                normalized_piece_start + len(normalized_piece)
+                            )
+                            piece_start, piece_end = source_offsets(
+                                index_map,
+                                normalized_piece_start,
+                                normalized_piece_end,
+                            )
+                            fragment_cursor = relative_start + len(normalized_piece)
+                        else:
+                            # Defensive fallback for splitter/tokenizer text
+                            # normalization differences. Keep offsets absent
+                            # rather than recording an incorrect source span.
+                            piece_start, piece_end = None, None
+
+                        metadata = _node_metadata(document)
+                        metadata.update(
+                            sentence_index=start,
+                            sentence_count=1,
+                            chunking_strategy="sentence",
+                            segmentation_source=source,
+                            sentence_fragmented=True,
+                            sentence_fragment_index=fragment_index,
+                            sentence_fragment_count=len(pieces),
+                        )
+                        nodes.append(
+                            TextNode(
+                                text=piece,
+                                metadata=metadata,
+                                start_char_idx=piece_start,
+                                end_char_idx=piece_end,
+                            )
+                        )
+                else:
+                    metadata = _node_metadata(document)
+                    metadata.update(
+                        sentence_index=start,
+                        sentence_count=len(group),
+                        chunking_strategy="sentence",
+                        segmentation_source=source,
+                    )
+                    start_char, end_char = _span_for_group(offsets, start, end)
+                    nodes.append(
+                        TextNode(
+                            text=chunk_text,
+                            metadata=metadata,
+                            start_char_idx=start_char,
+                            end_char_idx=end_char,
+                        )
+                    )
                 if end >= len(sentences):
                     break
                 start = next_start
