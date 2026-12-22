@@ -821,26 +821,40 @@ def run_benchmark_candidates(
                     resume=resume,
                 )
                 qp_upstream = {**dict(upstream_ids or {}), phase: qp_id}
-                try:
-                    retrieval_result = execute(
-                        child, retrieval_index, chunk_configuration_id, qp_upstream,
-                        stop_after_phase="retrieval",
-                    )
-                except Exception:
-                    child.finish("failed")
-                    raise
                 branch_ids.append(child_id)
                 evaluated.append({
                     "configuration_id": qp_id,
                     "store": child,
                     "branch": True,
                     "upstream": qp_upstream,
-                    "retrieval_result": retrieval_result,
+                    "retrieval_result": None,
                 })
             store.metadata["branch_experiments"] = list(
                 dict.fromkeys([*(store.metadata.get("branch_experiments") or []), *branch_ids])
             )
             store._save_metadata()
+            # Evaluate every selected query-processing prerequisite for the
+            # current task before advancing to the next task.
+            for sample in samples:
+                for item in evaluated:
+                    child = item["store"]
+                    try:
+                        execute_task(
+                            child, retrieval_index, chunk_configuration_id,
+                            item["upstream"], sample,
+                        )
+                    except Exception:
+                        child.finish("failed")
+                        raise
+            for item in evaluated:
+                retrieval_output = aggregate_task_shards(
+                    item["store"], retrieval_index, chunk_configuration_id,
+                    item["upstream"],
+                )
+                item["retrieval_result"] = {
+                    "phase": "retrieval",
+                    "output": retrieval_output,
+                }
 
         synthetic_records = _aggregate_qp_downstream_records([
             (
@@ -861,7 +875,7 @@ def run_benchmark_candidates(
 
         if len(evaluated) == 1:
             item = evaluated[0]
-            result["next"] = _continue_after_phase(
+            result["next"] = continue_from_phase(
                 store, retrieval_index,
                 item["retrieval_result"]["output"],
                 chunk_configuration_id,
@@ -874,7 +888,7 @@ def run_benchmark_candidates(
             child = item["store"]
             if qp_id in selected_ids:
                 try:
-                    continuation = _continue_after_phase(
+                    continuation = continue_from_phase(
                         child, retrieval_index,
                         item["retrieval_result"]["output"],
                         chunk_configuration_id,
