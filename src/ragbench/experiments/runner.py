@@ -2001,6 +2001,8 @@ def prepare_chunk_input(
     samples: Sequence[Any],
     subset: str,
     configuration_id: str | None,
+    *,
+    allow_task_subset: bool = False,
 ) -> dict[str, Any] | None:
     chunk_stage = store.metadata["stages"].get("chunking/chunks")
     if not chunk_stage:
@@ -2017,9 +2019,9 @@ def prepare_chunk_input(
         phase="chunking",
         model_name=store.metadata.get("embedding_model"),
     )
-    if chunk_stage.get("status") != "completed" or chunk_stage.get(
-        "input_artifact_ids"
-    ) != [expected_input_id]:
+    if chunk_stage.get("status") != "completed":
+        raise ValueError("Saved chunks are not complete.")
+    if not allow_task_subset and chunk_stage.get("input_artifact_ids") != [expected_input_id]:
         raise ValueError(
             "Saved chunks do not match the current sample cohort; use a new experiment."
         )
@@ -2029,12 +2031,36 @@ def prepare_chunk_input(
         preferred_size=int(profilo_subset(subset)["chunk_size"]),
         configuration_id=configuration_id,
     )
+    if allow_task_subset:
+        task_ids = {
+            str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
+            for sample in samples
+        }
+        available_task_ids = {
+            str(row.get("task_id") or (row.get("metadata") or {}).get("task_id") or "")
+            for row in selected_records
+        }
+        if not task_ids or not task_ids.issubset(available_task_ids):
+            raise ValueError("Task-scoped chunk selection is missing one or more requested tasks.")
+        selected_records = [
+            row for row in selected_records
+            if str(row.get("task_id") or (row.get("metadata") or {}).get("task_id") or "") in task_ids
+        ]
     per_configuration_name = f"chunks_{selected_id}"
     per_configuration_stage = store.metadata.get("stages", {}).get(
         f"chunking/{per_configuration_name}"
     )
     if per_configuration_stage and per_configuration_stage.get("status") == "completed":
         selected_records = store.read_parquet("chunking", per_configuration_name)
+        if allow_task_subset:
+            task_ids = {
+                str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
+                for sample in samples
+            }
+            selected_records = [
+                row for row in selected_records
+                if str(row.get("task_id") or (row.get("metadata") or {}).get("task_id") or "") in task_ids
+            ]
         artifact_id = str(per_configuration_stage["artifact_id"])
     else:
         artifact_id = store.write_parquet(
@@ -2109,6 +2135,8 @@ def prepare_stage_inputs(
     subset: str,
     chunk_input: Mapping[str, Any] | None,
     requested_configuration_ids: Mapping[str, str] | None,
+    *,
+    allow_task_subset: bool = False,
 ) -> dict[str, Any] | None:
     source = {
         "retrieval": ("query_processing", ("transformed_queries",)),
@@ -2147,7 +2175,7 @@ def prepare_stage_inputs(
             if source_phase == "query_processing"
             else chunk_input["artifact_id"]
         )
-        if expected_input not in artifact.get("input_artifact_ids", []):
+        if not allow_task_subset and expected_input not in artifact.get("input_artifact_ids", []):
             raise ValueError(
                 f"Saved {source_phase} output was produced from a different upstream "
                 "artifact; use matching phase outputs or start a new experiment."
@@ -2184,6 +2212,10 @@ def prepare_stage_inputs(
         row
         for row in all_metrics
         if str(row.get("configuration_id") or "") == requested_id
+        and (
+            not allow_task_subset
+            or str(row.get("example_id") or "") in expected_examples
+        )
     ]
     actual_examples = {str(row.get("example_id") or "") for row in metrics}
     if len(metrics) != len(expected_examples) or actual_examples != expected_examples:
