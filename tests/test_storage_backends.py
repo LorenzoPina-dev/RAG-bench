@@ -58,6 +58,8 @@ def test_experiment_store_read_cache_uses_artifact_identity(tmp_path, monkeypatc
     store = ExperimentStore(tmp_path, "read-cache-identity")
     store.write_parquet("retrieval", "metrics", [{"task_id": "task-1"}])
     manager_module._PARQUET_READ_CACHE.clear()
+    manager_module._PARQUET_READ_CACHE_SIZES.clear()
+    manager_module._PARQUET_READ_CACHE_BYTES = 0
     original_read = manager_module.read_records
     calls = []
 
