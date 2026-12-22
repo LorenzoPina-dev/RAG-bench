@@ -1324,6 +1324,16 @@ def build_live_analytics(
                         technique_summary_artifact = artifact_name
                         break
             row_base["technique_summary_artifact"] = technique_summary_artifact
+            row_base["question_trace_artifact"] = next(
+                (
+                    artifact_name
+                    for output_artifact_id in node.get("output_artifact_ids") or []
+                    if (named_stage := by_artifact.get(str(output_artifact_id))) is not None
+                    for artifact_name, _artifact_stage in [named_stage]
+                    if artifact_name.split("/", 1)[-1] == "question_trace"
+                ),
+                None,
+            )
             row_base["execution_order"] = technique_summary.get(
                 "execution_order", "legacy_or_unknown"
             )
