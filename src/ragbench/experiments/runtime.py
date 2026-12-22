@@ -279,6 +279,7 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
                 "branch": meta.get("branch_configuration_id") or "root",
                 "phase": str(phase),
                 "status": str(item.get("status") or "pending"),
+                "stage": str(item.get("stage") or "pending"),
                 "total": total,
                 "completed": completed,
                 "failed": failed,
