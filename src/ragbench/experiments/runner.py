@@ -2175,7 +2175,10 @@ def prepare_stage_inputs(
             if source_phase == "query_processing"
             else chunk_input["artifact_id"]
         )
-        if not allow_task_subset and expected_input not in artifact.get("input_artifact_ids", []):
+        if (
+            (not allow_task_subset or source_phase != "query_processing")
+            and expected_input not in artifact.get("input_artifact_ids", [])
+        ):
             raise ValueError(
                 f"Saved {source_phase} output was produced from a different upstream "
                 "artifact; use matching phase outputs or start a new experiment."
