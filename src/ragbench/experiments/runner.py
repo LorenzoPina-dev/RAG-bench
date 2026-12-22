@@ -799,11 +799,11 @@ def _run_question_major_phase(
     index_observer: Any = None,
     on_result: Any = None,
 ) -> list[dict[str, Any]]:
-    """Execute Retrieval/Reranking/Generation in task-major order.
+    """Execute one technique over the full cohort before advancing the grid.
 
-    Each question gets its own physical index. Dense and Hybrid configurations
-    share that question's vector index when their similarity function matches;
-    Sparse uses the same question-only nodes without needing Qdrant.
+    The outer loop is configuration-major and the inner loop visits every
+    question. Each question still gets its own physical index, so no task can
+    retrieve chunks belonging to another question.
     """
     import copy
     import time
