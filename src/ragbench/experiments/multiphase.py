@@ -1741,7 +1741,29 @@ def run_benchmark_candidates(
                     continue
                 _initialize_question_progress(question_store, next_phase, samples)
                 initialized_stores.add(question_store.experiment_id)
-            for sample in samples:
+
+                # Load the whole cohort's prerequisite artifacts once per branch.
+                # Each task shard receives only an in-memory slice for its question.
+                try:
+                    state["input_context"] = _phase_input_context(
+                        question_store,
+                        next_phase,
+                        state["chunk_configuration_id"],
+                        state["upstream_ids"],
+                    )
+                    _set_question_progress_stage(
+                        question_store, next_phase, "processing_questions"
+                    )
+                except Exception as exc:
+                    _stop_question_progress(question_store, next_phase)
+                    state["failed"] = True
+                    question_store.finish("failed")
+                    state["error"] = {
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    }
+
+            for question_index, sample in enumerate(samples):
                 for state in next_states:
                     if state["failed"]:
                         continue
@@ -1750,6 +1772,8 @@ def run_benchmark_candidates(
                             state["store"], next_index,
                             state["chunk_configuration_id"],
                             state["upstream_ids"], sample,
+                            input_context=state["input_context"],
+                            question_index=question_index,
                         )
                     except Exception as exc:
                         _update_question_progress(
@@ -1770,6 +1794,7 @@ def run_benchmark_candidates(
                         state["phase_output"] = aggregate_task_shards(
                             state["store"], next_index,
                             state["chunk_configuration_id"], state["upstream_ids"],
+                            input_context=state["input_context"],
                         )
                 except Exception as exc:
                     state["failed"] = True
@@ -1866,10 +1891,23 @@ def run_benchmark_candidates(
                 )
             else:
                 _initialize_question_progress(store, phase, samples)
-                for sample in samples:
+                try:
+                    input_context = _phase_input_context(
+                        store, phase, chunk_configuration_id, effective_upstream_ids
+                    )
+                    _set_question_progress_stage(
+                        store, phase, "processing_questions"
+                    )
+                except Exception:
+                    _stop_question_progress(store, phase)
+                    raise
+                for question_index, sample in enumerate(samples):
                     try:
                         execute_task(
-                            store, index, chunk_configuration_id, effective_upstream_ids, sample
+                            store, index, chunk_configuration_id,
+                            effective_upstream_ids, sample,
+                            input_context=input_context,
+                            question_index=question_index,
                         )
                     except Exception:
                         _update_question_progress(
@@ -1880,7 +1918,8 @@ def run_benchmark_candidates(
                 store._save_metadata()
                 with store.batch_metadata_writes():
                     phase_output = aggregate_task_shards(
-                        store, index, chunk_configuration_id, effective_upstream_ids
+                        store, index, chunk_configuration_id, effective_upstream_ids,
+                        input_context=input_context,
                     )
         if stop_after_phase == phase:
             return {"phase": phase, "output": phase_output}
