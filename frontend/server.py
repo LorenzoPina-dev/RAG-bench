@@ -1616,6 +1616,7 @@ def create_app(
             "runs": run_rows,
             "progress_rows": rows,
             "task_shards": (snapshot.get("task_shards") or []) if snapshot else [],
+            "question_progress": (snapshot.get("question_progress") or []) if snapshot else [],
             "phase_metrics": phase_metrics,
             "logs": logs,
             "resources": resources,
