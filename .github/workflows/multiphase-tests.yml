@@ -61,3 +61,4 @@ jobs:
           tests/test_phase_report.py
           tests/test_query_processing_transforms.py
           tests/test_query_processing_phase.py
+          tests/test_task_isolation.py
