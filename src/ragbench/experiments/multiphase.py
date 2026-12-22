@@ -64,9 +64,10 @@ def _copy_completed_prefix(source: ExperimentStore, child_id: str, output_dir: s
 def _independent_phase_order(phases: Sequence[str]) -> tuple[str, ...]:
     """Run query transformation once before phases that create prerequisite branches.
 
-    Query processing consumes only the original question. Its transformed-query
-    artifacts are then inherited by chunking/embedding branches and selected
-    later when retrieval evaluates the query-transform alternatives.
+    Query processing consumes only the original question. It is executed once
+    before chunking/embedding can create prerequisite branches; its artifacts
+    are inherited read-only by those branches. QP configurations are not crossed
+    with chunking configurations and are not ranked by downstream retrieval.
     """
     ordered = tuple(phases)
     if "query_processing" not in ordered:
@@ -292,20 +293,23 @@ def _selection_row_is_better(
     return str(candidate.get("configuration_id")) < str(incumbent.get("configuration_id"))
 
 
-def collect_selected_configurations(tree: Mapping[str, Any] | None) -> dict[str, list[str]]:
+def collect_selected_configurations(
+    tree: Mapping[str, Any] | None,
+    *,
+    configuration_plan: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, list[str]]:
     """Collect one best frozen winner per phase and technique from a result tree.
 
-    Validation evaluates configurations inside isolated upstream branches, so
-    the same downstream technique (for example ``sparse`` retrieval) can appear
-    as a branch winner more than once. Test/confirmation must only execute the
-    single best configuration per technique, never re-optimize parameters, so
-    merge those winners using their reported validation mean and keep the best.
+    Ranked phases contribute their frozen per-strategy winners. Query
+    Processing is deliberately different: it is an independent experiment level,
+    not a prerequisite grid to optimize against retrieval. Therefore all QP
+    configurations in the execution plan are retained, without selecting a best.
     """
     selected: dict[str, dict[str, Mapping[str, Any]]] = {}
 
     def consider(phase: str, row: Mapping[str, Any]) -> None:
         config_id = row.get("configuration_id")
-        if not config_id:
+        if not config_id or phase == "query_processing":
             return
         strategy = row.get("strategy")
         key = str(strategy) if strategy else f"configuration_id:{config_id}"
@@ -326,70 +330,28 @@ def collect_selected_configurations(tree: Mapping[str, Any] | None) -> dict[str,
                 for row in rows:
                     if isinstance(row, Mapping):
                         consider(str(phase), row)
-        # Query-processing is precomputed once before chunk/embedding branches.
-        # Its validation winner is attached to the retrieval-frontier node that
-        # evaluated it, not to the earlier standalone phase node.
-        query_processing_rows = node.get("query_processing_selection")
-        if isinstance(query_processing_rows, Sequence) and not isinstance(
-            query_processing_rows, (str, bytes)
-        ):
-            for row in query_processing_rows:
-                if isinstance(row, Mapping):
-                    consider("query_processing", row)
         walk(node.get("next") if isinstance(node.get("next"), Mapping) else None)
         for branch in node.get("branches") or ():
             if isinstance(branch, Mapping):
                 walk(branch.get("result"))
 
     walk(tree)
-    return {
+    result = {
         phase: [str(row["configuration_id"]) for row in phase_rows.values()]
         for phase, phase_rows in selected.items()
         if phase_rows
     }
+    query_processing_ids = [
+        str(configuration_id)
+        for configuration_id in (configuration_plan or {}).get("query_processing", ())
+    ]
+    if query_processing_ids:
+        # This is the complete independent QP grid, not a metric-ranked winner set.
+        result["query_processing"] = list(dict.fromkeys(query_processing_ids))
+    return result
 
 
 _collect_selected_configurations = collect_selected_configurations
-
-
-def _aggregate_qp_downstream_records(
-    candidate_metrics: Sequence[tuple[str, str | None, Sequence[Mapping[str, Any]]]],
-) -> list[dict[str, Any]]:
-    """Build QP ranking records from mean downstream retrieval nDCG per task."""
-    synthetic: list[dict[str, Any]] = []
-    for configuration_id, strategy, records in candidate_metrics:
-        per_task: dict[str, list[float]] = defaultdict(list)
-        for record in records:
-            if record.get("status", "completed") != "completed":
-                continue
-            task_id = str(record.get("example_id") or record.get("task_id") or "")
-            if not task_id:
-                continue
-            value = extract_metric(record, "retrieval")
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                continue
-            number = float(value)
-            if math.isfinite(number):
-                per_task[task_id].append(number)
-        for task_id, values in per_task.items():
-            if not values:
-                continue
-            synthetic.append({
-                "configuration_id": configuration_id,
-                "example_id": task_id,
-                "status": "completed",
-                "strategy": strategy,
-                "metrics": {
-                    "retrieval": {
-                        "sentence_strict": {
-                            "metrics": {
-                                "ndcg": sum(values) / len(values),
-                            }
-                        }
-                    }
-                },
-            })
-    return synthetic
 
 
 def run_benchmark_candidates(
@@ -504,7 +466,7 @@ def run_benchmark_candidates(
     elif selection_experiment_id:
         raise ValueError("selection_experiment_id is only valid for confirmation/test runs.")
     split = benchmark.settings.split_roles[split_role]
-    allowed_selection_phases = set(_SELECTABLE_PHASES)
+    allowed_selection_phases = set(_SELECTABLE_PHASES) - {"query_processing"}
     unknown_selection_phases = set(selection or {}) - allowed_selection_phases
     if unknown_selection_phases:
         raise ValueError(
@@ -546,7 +508,7 @@ def run_benchmark_candidates(
             "aggregation_scope": "all_tasks_and_active_prerequisite_branches_before_next_phase",
             "query_processing_execution": "independent_once_before_chunking_and_embedding",
             "query_processing_reuse": "precomputed_transforms_inherited_by_retrieval_branches",
-            "query_processing_selection": "retrieval_frontier_on_validation_frozen_on_confirmation",
+            "query_processing_selection": "none_all_configurations_run_as_independent_level",
             "aggregation": "mean_median_std_min_max_per_metric",
             "gold_variants": "kept_separate_per_annotator",
         },
@@ -615,11 +577,6 @@ def run_benchmark_candidates(
         "retrieval": "reranking",
         "reranking": "prompting",
     }
-    qp_strategies = {
-        str(row["configuration_id"]): str(row["strategy"])
-        for row in generate_phase_configs(benchmark, "query_processing")
-    }
-
     def _select_for_phase(store: ExperimentStore, phase: str) -> list[dict[str, Any]]:
         explicit = _select_explicit_single_configuration(
             store, phase, configuration_ids
@@ -1435,200 +1392,6 @@ def run_benchmark_candidates(
         # Its persisted transformed-query artifacts are inherited by the
         # chunking/embedding branches. At this frontier, evaluate each selected
         # transform against retrieval without recomputing the transform itself.
-        if (
-            next_phase == "retrieval"
-            and "query_processing" in requested[:next_index]
-        ):
-            selection_phase = "query_processing"
-            candidate_states: list[dict[str, Any]] = []
-            states_by_parent: dict[int, list[dict[str, Any]]] = {}
-            for parent_index, entry in enumerate(entries):
-                selected = _select_for_phase(entry["store"], selection_phase)
-                candidate_ids = [
-                    str(row["configuration_id"]) for row in selected
-                ]
-                if not candidate_ids:
-                    raise ValueError(
-                        "No completed query_processing configuration is available for downstream evaluation."
-                    )
-                states_by_parent[parent_index] = []
-                for qp_id in candidate_ids:
-                    parent_store = entry["store"]
-                    is_branch = len(candidate_ids) > 1
-                    if is_branch:
-                        child_id = _branch_id(parent_store.experiment_id, selection_phase, qp_id)
-                        child = _copy_completed_prefix(
-                            parent_store, child_id, output_dir,
-                            branch_metadata={
-                                "parent_experiment_id": parent_store.experiment_id,
-                                "branch_from_phase": selection_phase,
-                                "branch_configuration_id": qp_id,
-                                "branch_selection": _policy_dict(effective_selection[selection_phase]),
-                            },
-                            resume=resume,
-                        )
-                        parent_store.metadata["branch_experiments"] = list(
-                            dict.fromkeys([
-                                *(parent_store.metadata.get("branch_experiments") or []),
-                                child_id,
-                            ])
-                        )
-                        parent_store._save_metadata()
-                    else:
-                        child_id = parent_store.experiment_id
-                        child = parent_store
-                    state = {
-                        "store": child,
-                        "experiment_id": child_id,
-                        "configuration_id": qp_id,
-                        "branch": is_branch,
-                        "chunk_configuration_id": entry["chunk_configuration_id"],
-                        "upstream_ids": {
-                            **dict(entry.get("upstream_ids") or {}),
-                            selection_phase: qp_id,
-                        },
-                        "parent_index": parent_index,
-                        "retrieval_output": None,
-                        "failed": False,
-                    }
-                    candidate_states.append(state)
-                    states_by_parent[parent_index].append(state)
-
-            for sample in samples:
-                for state in candidate_states:
-                    if state["failed"]:
-                        continue
-                    try:
-                        execute_task(
-                            state["store"], next_index,
-                            state["chunk_configuration_id"],
-                            state["upstream_ids"], sample,
-                        )
-                    except Exception as exc:
-                        state["failed"] = True
-                        state["store"].finish("failed")
-                        state["error"] = {
-                            "error_type": type(exc).__name__,
-                            "error": str(exc),
-                        }
-            for state in candidate_states:
-                if state["failed"]:
-                    continue
-                state["store"]._save_metadata()
-                try:
-                    with state["store"].batch_metadata_writes():
-                        state["retrieval_output"] = aggregate_task_shards(
-                            state["store"], next_index,
-                            state["chunk_configuration_id"], state["upstream_ids"],
-                        )
-                except Exception as exc:
-                    state["failed"] = True
-                    state["store"].finish("failed")
-                    state["error"] = {
-                        "error_type": type(exc).__name__,
-                        "error": str(exc),
-                    }
-
-            recursive_states: list[dict[str, Any]] = []
-            recursive_parent_links: list[tuple[int, dict[str, Any]]] = []
-            for parent_index, parent_states in states_by_parent.items():
-                parent_store = entries[parent_index]["store"]
-                for state in parent_states:
-                    if state["failed"]:
-                        _record_branch_failure(
-                            parent_store,
-                            phase=next_phase,
-                            upstream_phase=selection_phase,
-                            configuration_id=state.get("configuration_id"),
-                            experiment_id=state["experiment_id"],
-                            error=state.get("error") or "task branch failed",
-                        )
-                usable = [state for state in parent_states if not state["failed"]]
-                if not usable:
-                    nodes[parent_index]["branch_failures"] = [
-                        state.get("error") for state in parent_states if state.get("error")
-                    ]
-                    continue
-                synthetic_records = _aggregate_qp_downstream_records([
-                    (
-                        state["configuration_id"],
-                        qp_strategies.get(state["configuration_id"]),
-                        state["store"].read_parquet("retrieval", "metrics"),
-                    )
-                    for state in usable
-                ])
-                if split_role == "confirmation":
-                    # Preserve every frozen validation winner, including failed
-                    # attempts. A failed test branch must be reported as failed;
-                    # it must never silently disappear from the confirmation set.
-                    selected_qp = [
-                        {
-                            "configuration_id": state["configuration_id"],
-                            "strategy": qp_strategies.get(state["configuration_id"]),
-                            "selection_reason": "frozen_confirmation_configuration",
-                        }
-                        for state in parent_states
-                    ]
-                else:
-                    explicit = _select_explicit_single_configuration(
-                        entries[parent_index]["store"],
-                        selection_phase,
-                        configuration_ids,
-                    ) if len(parent_states) == 1 else None
-                    selected_qp = explicit or select_upstream_configurations(
-                        synthetic_records,
-                        selection_phase,
-                        _selection_policy(effective_selection, selection_phase),
-                    )
-                if phase == selection_phase:
-                    nodes[parent_index]["selection"] = selected_qp
-                else:
-                    nodes[parent_index]["query_processing_selection"] = selected_qp
-                if len(parent_states) > 1 and not any(
-                    state["failed"] for state in parent_states
-                ):
-                    entries[parent_index]["store"].finish()
-                selected_ids = {
-                    str(row["configuration_id"]) for row in selected_qp
-                }
-                for state in parent_states:
-                    retrieval_node = {
-                        "phase": "retrieval",
-                        "output": state.get("retrieval_output") or {},
-                    }
-                    if state["failed"]:
-                        retrieval_node["error"] = state.get("error")
-                    if state["configuration_id"] in selected_ids and not state["failed"]:
-                        recursive_states.append({
-                            "store": state["store"],
-                            "phase_output": state["retrieval_output"],
-                            "chunk_configuration_id": state["chunk_configuration_id"],
-                            "upstream_ids": state["upstream_ids"],
-                        })
-                        recursive_parent_links.append((parent_index, state))
-                    else:
-                        if state["branch"]:
-                            state["store"].finish()
-                            nodes[parent_index].setdefault("branches", []).append({
-                                "experiment_id": state["experiment_id"],
-                                "configuration_id": state["configuration_id"],
-                                "result": retrieval_node,
-                            })
-                        else:
-                            nodes[parent_index]["next"] = retrieval_node
-            if recursive_states:
-                continued = continue_many_after_phase(recursive_states, next_index)
-                for state, child_node in zip(recursive_parent_links, continued):
-                    parent_index, candidate_state = state
-                    if candidate_state["branch"]:
-                        nodes[parent_index].setdefault("branches", []).append({
-                            "experiment_id": candidate_state["experiment_id"],
-                            "configuration_id": candidate_state["configuration_id"],
-                            "result": child_node,
-                        })
-                    else:
-                        nodes[parent_index]["next"] = child_node
-            return nodes
 
         next_states: list[dict[str, Any]] = []
         for parent_index, entry in enumerate(entries):
@@ -1636,7 +1399,10 @@ def run_benchmark_candidates(
             chunk_id = entry.get("chunk_configuration_id")
             upstream = dict(entry.get("upstream_ids") or {})
             is_chunk_source = phase == "chunking" and next_phase != "chunking"
-            is_stage_source = source_for_consumer.get(phase) == next_phase
+            is_stage_source = (
+                phase != "query_processing"
+                and source_for_consumer.get(phase) == next_phase
+            )
             if is_chunk_source or is_stage_source:
                 selected = _select_for_phase(parent_store, phase)
                 nodes[parent_index]["selection"] = selected
@@ -1916,6 +1682,7 @@ def run_validation_and_confirmation(
         # the default for run_benchmark_candidates, not the frozen holdout flow.
         phase: SelectionPolicy(mode="per_strategy")
         for phase in _SELECTABLE_PHASES
+        if phase != "query_processing"
     }
     if selection:
         workflow_selection.update(dict(selection))
@@ -1933,7 +1700,10 @@ def run_validation_and_confirmation(
         resume=resume,
         esegui_ragas=esegui_ragas,
     )
-    selected = collect_selected_configurations(validation["tree"])
+    selected = collect_selected_configurations(
+        validation["tree"],
+        configuration_plan=validation.get("configuration_plan"),
+    )
     planned_phases = set((validation.get("configuration_plan") or {}).keys())
     missing = planned_phases - set(selected)
     if missing:
