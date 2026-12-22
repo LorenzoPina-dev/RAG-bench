@@ -103,17 +103,26 @@ def _stores(
 
 
 def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
-    """Read progress and configuration-level lineage from all experiment branches."""
-    stores = _stores(Path(root), experiment_id)
+    """Read progress, including configuration lineage from task-shard stores."""
+    root_path = Path(root)
+    stores = _stores(root_path, experiment_id)
+    # Keep phase-progress rows at experiment/branch level, but include task
+    # shards in the lineage view so their persisted failure_reason events reach
+    # the UI logs. The shard counters are already summarized by the parent.
+    lineage_stores = _stores(root_path, experiment_id, include_task_shards=True)
     rows: list[dict[str, Any]] = []
     dag_nodes_by_id: dict[str, dict[str, Any]] = {}
-    for path, meta in stores:
+    for path, meta in lineage_stores:
         for node_id, node in (meta.get("lineage_nodes") or {}).items():
             dag_nodes_by_id.setdefault(str(node_id), {
                 **dict(node),
                 "experiment": meta.get("experiment_id", path.name),
-                "branch": meta.get("branch_configuration_id") or "root",
+                "branch": meta.get("branch_configuration_id") or (
+                    f"task:{meta.get('task_shard_task_id')}"
+                    if meta.get("task_shard") else "root"
+                ),
             })
+    for path, meta in stores:
         progress = meta.get("phase_progress") or {}
         for phase in PHASES:
             item = progress.get(phase) or {}
