@@ -29,21 +29,38 @@ _PHASE_DIRECTORIES = {
     "embedding": "06_embedding",
 }
 _PARQUET_READ_CACHE_LIMIT = 48
+_PARQUET_READ_CACHE_MAX_BYTES = 256 * 1024 * 1024
+_PARQUET_READ_CACHE_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 _PARQUET_READ_CACHE: OrderedDict[tuple[str, str, int, int], list[dict[str, Any]]] = OrderedDict()
+_PARQUET_READ_CACHE_SIZES: dict[tuple[str, str, int, int], int] = {}
+_PARQUET_READ_CACHE_BYTES = 0
 _PARQUET_READ_CACHE_LOCK = RLock()
 
 
 def _cache_parquet_records(path: Path, artifact_id: str, records: Sequence[Mapping[str, Any]]) -> None:
+    global _PARQUET_READ_CACHE_BYTES
     try:
         stat = path.stat()
     except OSError:
         return
+    if stat.st_size > _PARQUET_READ_CACHE_MAX_ARTIFACT_BYTES:
+        return
     key = (str(path.resolve()), str(artifact_id), stat.st_mtime_ns, stat.st_size)
     with _PARQUET_READ_CACHE_LOCK:
+        previous_size = _PARQUET_READ_CACHE_SIZES.pop(key, 0)
+        if key in _PARQUET_READ_CACHE:
+            _PARQUET_READ_CACHE.pop(key, None)
+            _PARQUET_READ_CACHE_BYTES -= previous_size
         _PARQUET_READ_CACHE[key] = copy.deepcopy([dict(row) for row in records])
+        _PARQUET_READ_CACHE_SIZES[key] = stat.st_size
+        _PARQUET_READ_CACHE_BYTES += stat.st_size
         _PARQUET_READ_CACHE.move_to_end(key)
-        while len(_PARQUET_READ_CACHE) > _PARQUET_READ_CACHE_LIMIT:
-            _PARQUET_READ_CACHE.popitem(last=False)
+        while (
+            len(_PARQUET_READ_CACHE) > _PARQUET_READ_CACHE_LIMIT
+            or _PARQUET_READ_CACHE_BYTES > _PARQUET_READ_CACHE_MAX_BYTES
+        ):
+            evicted_key, _ = _PARQUET_READ_CACHE.popitem(last=False)
+            _PARQUET_READ_CACHE_BYTES -= _PARQUET_READ_CACHE_SIZES.pop(evicted_key, 0)
 
 
 _RESULT_FIELDS = (
