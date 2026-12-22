@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import time
 import uuid
 from collections.abc import Mapping
@@ -30,21 +31,42 @@ from ragbench.config import (
 _QDRANT_CLIENTS: Dict[tuple, qdrant_client.QdrantClient] = {}
 _QUESTION_INDEX_COLLECTIONS: set[str] = set()
 _QUESTION_INDEX_RUN_TOKEN = uuid.uuid4().hex[:10]
+_LOGGER = logging.getLogger(__name__)
+
+
+def begin_question_index_cache_scope() -> str:
+    """Start a fresh namespace so a later run cannot reuse stale/partial indexes."""
+    global _QUESTION_INDEX_RUN_TOKEN
+    # Retry cleanup from a previous run before changing namespace. Failed
+    # deletions remain tracked and are logged by clear_question_index_cache.
+    if _QUESTION_INDEX_COLLECTIONS:
+        clear_question_index_cache()
+    _QUESTION_INDEX_RUN_TOKEN = uuid.uuid4().hex[:10]
+    return _QUESTION_INDEX_RUN_TOKEN
 
 
 def clear_question_index_cache() -> None:
-    """Delete only the temporary question-scoped collections created/reused by this run."""
+    """Delete temporary task-scoped collections, retaining names whose deletion failed."""
     if not _QUESTION_INDEX_COLLECTIONS:
         return
-    client = _nuovo_client()
+    try:
+        client = _nuovo_client()
+    except Exception as exc:
+        _LOGGER.warning("Cannot connect to Qdrant during temporary-index cleanup: %s", exc)
+        return
     for collection_name in tuple(_QUESTION_INDEX_COLLECTIONS):
         try:
             if client.collection_exists(collection_name):
                 client.delete_collection(collection_name)
-        except Exception:
-            # Cleanup must not hide the benchmark's original failure.
-            pass
-    _QUESTION_INDEX_COLLECTIONS.clear()
+            _QUESTION_INDEX_COLLECTIONS.discard(collection_name)
+        except Exception as exc:
+            # Do not hide the benchmark's original failure, but retain the name
+            # so the next task/run can retry cleanup instead of forgetting it.
+            _LOGGER.warning(
+                "Could not delete temporary Qdrant collection %s: %s",
+                collection_name,
+                exc,
+            )
 
 @dataclass
 class IndiceRAG:
@@ -537,29 +559,48 @@ def costruisci_indice_da_nodi(
         f"rbq_{_QUESTION_INDEX_RUN_TOKEN}_{hashlib.sha256(cache_key.encode('utf-8')).hexdigest()[:20]}"
         if cache_key else None
     )
-    cache_reused = bool(
-        collection_name and client.collection_exists(collection_name)
-    )
-    vector_store, name, client = crea_vector_store(
-        collection_name=collection_name,
-        prefix=collection_prefix,
-        ricrea=not cache_reused,
-        client=client,
-        similarity=vector_similarity,
-        vector_size=_vector_size(nodes) if vector_similarity == "dot_product" else None,
-    )
-    if cache_reused:
-        index = VectorStoreIndex.from_vector_store(vector_store=vector_store)
-        _QUESTION_INDEX_COLLECTIONS.add(name)
-    else:
-        storage_context = StorageContext.from_defaults(vector_store=vector_store)
-        index = VectorStoreIndex(
-            list(nodes),
-            storage_context=storage_context,
-            show_progress=False,
+    # Register the target before any Qdrant write. If RocksDB fails while
+    # VectorStoreIndex is inserting points, the partial collection must still
+    # be known to the run cleanup and must never be silently orphaned.
+    if cache_key and collection_name:
+        _QUESTION_INDEX_COLLECTIONS.add(collection_name)
+    try:
+        cache_reused = bool(
+            collection_name and client.collection_exists(collection_name)
+        )
+        vector_store, name, client = crea_vector_store(
+            collection_name=collection_name,
+            prefix=collection_prefix,
+            ricrea=not cache_reused,
+            client=client,
+            similarity=vector_similarity,
+            vector_size=_vector_size(nodes) if vector_similarity == "dot_product" else None,
         )
         if cache_key:
             _QUESTION_INDEX_COLLECTIONS.add(name)
+        if cache_reused:
+            index = VectorStoreIndex.from_vector_store(vector_store=vector_store)
+        else:
+            storage_context = StorageContext.from_defaults(vector_store=vector_store)
+            index = VectorStoreIndex(
+                list(nodes),
+                storage_context=storage_context,
+                show_progress=False,
+            )
+    except Exception as exc:
+        if cache_key and collection_name:
+            try:
+                if client.collection_exists(collection_name):
+                    client.delete_collection(collection_name)
+                _QUESTION_INDEX_COLLECTIONS.discard(collection_name)
+            except Exception as cleanup_exc:
+                _LOGGER.warning(
+                    "Failed to remove incomplete Qdrant collection %s after index-build error (%s): %s",
+                    collection_name,
+                    exc,
+                    cleanup_exc,
+                )
+        raise
     index_elapsed = time.perf_counter() - index_started
     if alignment_engine is not None:
         observation = {
