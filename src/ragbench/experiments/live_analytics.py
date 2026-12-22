@@ -1277,6 +1277,38 @@ def build_live_analytics(
                 or config.get("strategy")
                 or ""
             )
+            task_shard_index_records: list[dict[str, Any]] = []
+            task_shard_index_name = None
+            for output_artifact_id in node.get("output_artifact_ids") or []:
+                named_stage = by_artifact.get(str(output_artifact_id))
+                if not named_stage:
+                    continue
+                artifact_name, artifact_stage = named_stage
+                if artifact_name.split("/", 1)[-1] != "task_shard_index":
+                    continue
+                task_shard_index_name = artifact_name
+                task_shard_index_records = _read_stage_records(
+                    root_path, store_path, artifact_stage
+                )
+                break
+            shard_statuses = [
+                str(item.get("status") or "pending")
+                for item in task_shard_index_records
+            ]
+            task_shard_completed = sum(
+                status in {"completed", "aggregated"} for status in shard_statuses
+            )
+            task_shard_failed = sum(status == "failed" for status in shard_statuses)
+            task_shard_running = sum(status == "running" for status in shard_statuses)
+            execution_modes = metadata.get("phase_execution_modes") or {}
+            execution_mode = str(
+                execution_modes.get(phase)
+                or (
+                    "question_task_shards"
+                    if task_shard_index_records
+                    else "legacy_or_unknown"
+                )
+            )
             row_base = {
                 "node_id": node_id,
                 "experiment_id": str(metadata.get("experiment_id") or store_path.name),
@@ -1293,6 +1325,12 @@ def build_live_analytics(
                 "execution_time_mean_s": execution,
                 "metrics_artifact": metrics_name,
                 "metrics_diagnostic": metrics_diagnostic,
+                "execution_mode": execution_mode,
+                "task_shard_index_artifact": task_shard_index_name,
+                "task_shard_total": len(task_shard_index_records),
+                "task_shard_completed": task_shard_completed,
+                "task_shard_failed": task_shard_failed,
+                "task_shard_running": task_shard_running,
             }
 
             # Prefer the new persisted dataset-wide technique summary; retain
