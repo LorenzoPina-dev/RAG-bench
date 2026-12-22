@@ -17,16 +17,37 @@ _TOKEN_MARGIN = 1
 
 
 def _hard_split(text: str, limit: int) -> list[str]:
-    """Token-level fallback for text that cannot be split on boundaries."""
+    """Return pieces whose measured token count never exceeds the limit.
 
-    from llama_index.core.node_parser import TokenTextSplitter
+    LlamaIndex's token splitter is the first pass. A character-bisection
+    fallback handles tokenizer/version mismatches or pathological splitter
+    output, and is verified with the exact counter used by our metrics.
+    """
 
     budget = max(1, int(limit))
     splitter = TokenTextSplitter(chunk_size=budget, chunk_overlap=0)
-    pieces = [piece for piece in splitter._split_text(text, chunk_size=budget) if piece.strip()]
-    # TokenTextSplitter counts tokens with the same tokenizer; the guard only
-    # catches pathological empty output.
-    return pieces or ([text] if text.strip() else [])
+    initial = [
+        piece for piece in splitter._split_text(text, chunk_size=budget)
+        if piece.strip()
+    ]
+    pending = list(reversed(initial or ([text] if text.strip() else [])))
+    output: list[str] = []
+    while pending:
+        piece = pending.pop()
+        if count_tokens(piece) <= budget:
+            if piece.strip():
+                output.append(piece)
+            continue
+        if len(piece) <= 1:
+            raise ValueError(
+                "Unable to enforce the hard token limit for a single-character chunk."
+            )
+        midpoint = len(piece) // 2
+        # Push right before left so the stack emits fragments in source order.
+        pending.extend((piece[midpoint:], piece[:midpoint]))
+    if any(count_tokens(piece) > budget for piece in output):
+        raise AssertionError("Hard chunk splitting emitted an oversized piece.")
+    return output
 
 
 def split_with_token_limit(splitter: Any, text: str) -> list[str]:
