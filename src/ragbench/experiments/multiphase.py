@@ -971,7 +971,9 @@ def run_validation_and_confirmation(
     from .protocol import freeze_experiment_selection
 
     workflow_selection: dict[str, SelectionPolicy | Mapping[str, Any]] = {
-        phase: SelectionPolicy(mode="all")
+        # Validation selects one winner per strategy; exhaustive exploration is
+        # the default for run_benchmark_candidates, not the frozen holdout flow.
+        phase: SelectionPolicy(mode="per_strategy")
         for phase in _SELECTABLE_PHASES
     }
     if selection:
