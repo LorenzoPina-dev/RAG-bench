@@ -185,6 +185,7 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
             total = max(len(statuses), len(shard_ids))
             completed = sum(value in {"completed", "aggregated"} for value in values)
             failed = sum(value == "failed" for value in values)
+            skipped = sum(value == "skipped" for value in values)
             running = sum(value == "running" for value in values)
             task_shards.append({
                 "experiment": meta.get("experiment_id", path.name),
@@ -194,15 +195,16 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
                 "completed": completed,
                 "aggregated": sum(value == "aggregated" for value in values),
                 "failed": failed,
+                "skipped": skipped,
                 "running": running,
-                "pending": max(0, total - completed - failed - running),
+                "pending": max(0, total - completed - failed - skipped - running),
                 "percent": (
-                    round(100 * (completed + failed) / total, 1)
+                    round(100 * (completed + failed + skipped) / total, 1)
                     if total else 0.0
                 ),
                 "status": (
-                    "failed" if failed and not running and completed + failed == total
-                    else "running" if running or completed + failed < total
+                    "failed" if failed and not running and completed + failed + skipped == total
+                    else "running" if running or completed + failed + skipped < total
                     else "completed" if total and completed == total
                     else "pending"
                 ),
