@@ -666,11 +666,12 @@ def _write_phase(store: ExperimentStore, phase: str,
         input_artifact_ids=input_artifact_ids,
     )
     from .lineage import record_phase_configuration_nodes
-    record_phase_configuration_nodes(
-        store, phase=phase, rows=rows,
-        input_artifact_ids=input_artifact_ids,
-        artifact_records=artifacts, metrics_records=metrics,
-    )
+    with store.batch_metadata_writes():
+        record_phase_configuration_nodes(
+            store, phase=phase, rows=rows,
+            input_artifact_ids=input_artifact_ids,
+            artifact_records=artifacts, metrics_records=metrics,
+        )
     store.write_summary(
         phase,
         {
