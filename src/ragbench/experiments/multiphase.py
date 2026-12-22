@@ -1247,9 +1247,30 @@ def run_benchmark_candidates(
                 )
             shard.finish()
         except Exception as exc:
+            from datetime import datetime, timezone
             from .lineage import mark_running_configuration_nodes_failed
+            failure = {
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            # Persist the original exception even when failure occurs before a
+            # configuration-level lineage node is created (e.g. data/preflight
+            # errors). The parent manifest keeps a compact task -> error index.
+            shard.metadata["task_shard_error"] = {
+                **failure,
+                "phase": phase,
+                "task_id": task_id,
+            }
+            shard._save_metadata()
             mark_running_configuration_nodes_failed(shard, phase=phase, error=exc)
             shard.finish("failed")
+            store.metadata.setdefault("task_shard_errors", {}).setdefault(
+                phase, {}
+            )[task_id] = {
+                **failure,
+                "experiment_id": shard_id,
+            }
             store.metadata.setdefault("task_shard_status", {}).setdefault(
                 phase, {}
             )[task_id] = "failed"
