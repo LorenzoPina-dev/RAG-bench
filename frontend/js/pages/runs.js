@@ -160,6 +160,69 @@
     </section>`;
   }
 
+  function formatDuration(seconds) {
+    if (seconds == null || !Number.isFinite(Number(seconds))) return '—';
+    const value = Math.max(0, Math.round(Number(seconds)));
+    const hours = Math.floor(value / 3600);
+    const minutes = Math.floor((value % 3600) / 60);
+    const remainder = value % 60;
+    if (hours) return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+    if (minutes) return `${minutes}m ${String(remainder).padStart(2, '0')}s`;
+    return `${remainder}s`;
+  }
+
+  function questionProgressPanel(rows) {
+    if (!rows || !rows.length) return '';
+    const ordered = [...rows].sort((a, b) =>
+      Number(b.status === 'running') - Number(a.status === 'running') ||
+      String(a.phase || '').localeCompare(String(b.phase || '')) ||
+      String(a.branch || '').localeCompare(String(b.branch || ''))
+    );
+    return `<section class="bench-panel">
+      <div class="panel-head">
+        <div>
+          <h3>Progressione domande</h3>
+          <p class="panel-sub">Avanzamento sequenziale per fase e ramo · velocità calcolata sulle domande completate.</p>
+        </div>
+        <span class="soft-tag">${ordered.some((item) => item.status === 'running') ? 'Live · 2s' : 'Snapshot'}</span>
+      </div>
+      <div class="bench-kpi-grid overview-kpis">
+        ${ordered.map((item) => {
+          const status = dom.statusClass(item.status || 'pending');
+          const total = Number(item.total || 0);
+          const completed = Number(item.completed || 0);
+          const failed = Number(item.failed || 0);
+          const skipped = Number(item.skipped || 0);
+          const rate = Number(item.questions_per_minute || 0);
+          const average = item.avg_seconds_per_question != null
+            ? `${dom.fmtNum(item.avg_seconds_per_question, 1)} s/domanda`
+            : 'Media in calcolo';
+          const current = item.current_task_id
+            ? `Domanda ${item.current_question_number || '—'}/${total}`
+            : `${dom.fmtInt(completed)} / ${dom.fmtInt(total)} completate`;
+          const eta = item.eta_seconds != null
+            ? formatDuration(item.eta_seconds)
+            : 'In calcolo';
+          const branch = item.branch && item.branch !== 'root'
+            ? dom.compactConfig(item.branch)
+            : 'root';
+          const currentTask = item.current_task_id
+            ? `In elaborazione: ${dom.compactConfig(item.current_task_id)}${item.current_question_elapsed_s != null ? ` · da ${formatDuration(item.current_question_elapsed_s)}` : ''}`
+            : 'Nessuna domanda attualmente in esecuzione';
+          return `<div class="bench-kpi-card overview-kpi">
+            <div class="bench-kpi-label">${dom.esc(phaseLabel(item.phase))} · ${dom.esc(branch)}</div>
+            <div class="bench-kpi-value">${dom.esc(current)}</div>
+            <div class="bench-kpi-foot">${dom.statusBadge(status, dom.statusLabel(item.status || 'pending'))} · ${failed} fallite · ${skipped} saltate</div>
+            <div class="bench-progress-track"><div class="bench-progress-fill" style="width:${Math.max(0, Math.min(100, Number(item.percent || 0)))}%"></div></div>
+            <div class="bench-kpi-foot">${dom.fmtPct(item.percent, 0)} · ${dom.fmtNum(rate, 2)} domande/min · ${dom.esc(average)}</div>
+            <div class="bench-kpi-foot">Trascorso ${dom.esc(formatDuration(item.elapsed_s))} · ETA ${dom.esc(eta)}</div>
+            <div class="bench-kpi-foot" title="${dom.attr(item.current_task_id || '')}">${dom.esc(currentTask)}</div>
+          </div>`;
+        }).join('')}
+      </div>
+    </section>`;
+  }
+
   function taskShardTable(rows) {
     if (!rows || !rows.length) {
       return '<div class="chart-empty">Nessun task-shard registrato per le fasi correnti.</div>';
@@ -170,12 +233,13 @@
     );
     return `<div class="table-wrap">
       <table class="data-table runs-table">
-        <thead><tr><th>Fase</th><th>Prerequisito</th><th>Stato</th><th>Domande persistite</th><th>Aggregazione</th><th>Fallite</th><th>Avanzamento</th></tr></thead>
+        <thead><tr><th>Fase</th><th>Prerequisito</th><th>Stato</th><th>Domande persistite</th><th>Aggregazione</th><th>Fallite</th><th>Saltate</th><th>Avanzamento</th></tr></thead>
         <tbody>${ordered.map((row) => {
           const status = dom.statusClass(row.status || 'pending');
           const completed = Number(row.completed || 0);
           const total = Number(row.total || 0);
           const failed = Number(row.failed || 0);
+          const skipped = Number(row.skipped || 0);
           const aggregated = Number(row.aggregated || 0);
           return `<tr>
             <td><strong>${dom.esc(phaseLabel(row.phase))}</strong></td>
@@ -184,6 +248,7 @@
             <td>${dom.fmtInt(completed)}/${dom.fmtInt(total)}</td>
             <td>${dom.fmtInt(aggregated)}</td>
             <td>${failed ? '<strong>' + dom.fmtInt(failed) + '</strong>' : '0'}</td>
+            <td>${skipped ? dom.fmtInt(skipped) : '0'}</td>
             <td><div class="bench-progress-track"><div class="bench-progress-fill" style="width:${Math.max(0, Math.min(100, Number(row.percent || 0)))}%"></div></div><small>${dom.fmtPct(row.percent, 0)}</small></td>
           </tr>`;
         }).join('')}</tbody>
@@ -203,6 +268,8 @@
     const experimentId = data.experiment_id || ctx.experiment;
     const runSummary = (data.runs || []).find((run) => run.experiment_id === experimentId);
     const taskShardRows = data.task_shards || (runSummary && runSummary.task_shards) || [];
+    const questionProgressRows = data.question_progress || [];
+    const questionProgressActive = questionProgressRows.some((item) => item.status === 'running');
     const phaseFilter = ctx.params.phase || null;
     if (phaseFilter) {
       const sorted = [...filtered].sort((a, b) => (a.phase === phaseFilter ? -1 : 0) - (b.phase === phaseFilter ? -1 : 0));
@@ -236,10 +303,12 @@
             <h3>Stato e Metriche per Fase ${data.active || counts.running > 0 ? '<span class="live-dot" title="Aggiornamento live"></span>' : ''}</h3>
             <p class="panel-sub">Avanzamento e miglior punteggio ottenuto per ogni fase del run</p>
           </div>
-          <span class="soft-tag">${data.active || counts.running > 0 ? 'Live · 2s' : 'Snapshot'}</span>
+          <span class="soft-tag">${data.active || counts.running > 0 || questionProgressActive ? 'Live · 2s' : 'Snapshot'}</span>
         </div>
         ${phaseMetricsTable(data.phase_metrics || [])}
       </section>
+
+      ${questionProgressPanel(questionProgressRows)}
 
       <section class="bench-panel">
         <div class="panel-head">
@@ -406,14 +475,20 @@
     }
     const data = await RB.api.getRuns(ctx.experiment);
     renderList(root, ctx, data);
-    const hasRunning = Boolean(data.active) || (data.progress_rows || []).some((r) => r.status === 'running');
+    const hasRunning = Boolean(data.active)
+      || (data.progress_rows || []).some((r) => r.status === 'running')
+      || (data.question_progress || []).some((r) => r.status === 'running');
     if (hasRunning && dom.parseHash().path === 'runs') {
       view.pollTimer = setTimeout(async () => {
         if (dom.parseHash().path !== 'runs') return;
         const fresh = await RB.api.getRuns(ctx.experiment);
         if (dom.parseHash().path === 'runs') {
           renderList(root, ctx, fresh);
-          if (fresh.active || (fresh.progress_rows || []).some((r) => r.status === 'running')) {
+          if (
+            fresh.active
+            || (fresh.progress_rows || []).some((r) => r.status === 'running')
+            || (fresh.question_progress || []).some((r) => r.status === 'running')
+          ) {
             RB.pages.runs(root, ctx);
           }
         }
