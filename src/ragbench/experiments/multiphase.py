@@ -949,7 +949,9 @@ def run_benchmark_candidates(
             from ragbench.integrations.llamaindex.indexing import (
                 clear_question_index_cache,
             )
+            from .runner import clear_shared_pipeline_component_cache
             clear_question_index_cache()
+            clear_shared_pipeline_component_cache()
         except Exception:
             pass
     return {
