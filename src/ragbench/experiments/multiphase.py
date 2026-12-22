@@ -486,7 +486,7 @@ def run_benchmark_candidates(
         phase: (
             SelectionPolicy(mode="all")
             if split_role == "confirmation"
-            else (selection or {}).get(phase, SelectionPolicy(mode="top"))
+            else (selection or {}).get(phase, SelectionPolicy(mode="all"))
         )
         for phase in sorted(allowed_selection_phases)
     }
@@ -508,6 +508,15 @@ def run_benchmark_candidates(
         "embedding_model": benchmark.settings.embedding_model,
         "llm": benchmark.settings.llm,
         "mode": benchmark.settings.mode,
+        "grid_execution": {
+            "search_order": "level_then_technique_then_question",
+            "technique_order": "configuration_then_question",
+            "default_upstream_selection": "all",
+            "aggregate_after_each_technique": True,
+            "aggregate_after_each_level": True,
+            "aggregation": "mean_median_std_min_max_per_metric",
+            "gold_variants": "kept_separate_per_annotator",
+        },
         **(
             {
                 "validation_experiment_id": selection_experiment_id,
@@ -962,7 +971,7 @@ def run_validation_and_confirmation(
     from .protocol import freeze_experiment_selection
 
     workflow_selection: dict[str, SelectionPolicy | Mapping[str, Any]] = {
-        phase: SelectionPolicy(mode="per_strategy")
+        phase: SelectionPolicy(mode="all")
         for phase in _SELECTABLE_PHASES
     }
     if selection:
