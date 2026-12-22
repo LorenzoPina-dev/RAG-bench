@@ -88,7 +88,6 @@ ragbench = "src/ragbench"
 "share/ragbench/configs/reranking" = ["configs/reranking/default.yaml"]
 "share/ragbench/configs/prompting" = ["configs/prompting/default.yaml"]
 "share/ragbench/configs/experiments" = ["configs/experiments/single_factor.yaml", "configs/experiments/full_pipeline.yaml"]
-"share/ragbench/configs/reporting" = ["configs/reporting/phases.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
