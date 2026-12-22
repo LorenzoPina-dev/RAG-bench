@@ -362,7 +362,9 @@ def test_sentence_chunk_size_is_a_hard_cap_for_one_oversized_sentence():
         assert start is not None and end is not None
         assert collapse_ws(source[start:end]) == collapse_ws(node.get_content())
 
-    reconstructed = " ".join(node.get_content().split() for node in nodes)
+    reconstructed = " ".join(
+        token for node in nodes for token in node.get_content().split()
+    )
     assert reconstructed == collapse_ws(source)
 
 
