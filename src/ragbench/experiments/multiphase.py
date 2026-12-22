@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import math
 import re
 from collections import defaultdict
@@ -26,6 +27,9 @@ from .runner import (
     run_benchmark_phase,
 )
 from .upstream_selection import SelectionPolicy, select_upstream_configurations
+
+
+_LOGGER = logging.getLogger(__name__)
 
 
 _SELECTABLE_PHASES = (
@@ -265,6 +269,23 @@ def _question_task_id(sample: Any) -> str:
     return str(
         getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
     )
+
+
+def _release_question_index_cache(*, phase: str, task_id: str) -> None:
+    """Release Qdrant indexes after all branches for one task have finished."""
+    try:
+        from ragbench.integrations.llamaindex.indexing import clear_question_index_cache
+
+        clear_question_index_cache()
+    except Exception as exc:
+        # Cleanup is best-effort; retain the diagnostic without masking the
+        # retrieval failure that caused the task to stop.
+        _LOGGER.warning(
+            "Qdrant temporary-index cleanup failed after %s task %s: %s",
+            phase,
+            task_id,
+            exc,
+        )
 
 
 def _initialize_question_progress(
@@ -1806,6 +1827,13 @@ def run_benchmark_candidates(
                             "error_type": type(exc).__name__,
                             "error": str(exc),
                         }
+                # All active prerequisite branches have now finished this task.
+                # Their identical question index was reusable across branches;
+                # it is no longer needed when advancing to the next question.
+                _release_question_index_cache(
+                    phase=next_phase,
+                    task_id=_question_task_id(sample),
+                )
             active_states = [state for state in next_states if not state["failed"]]
             for state in active_states:
                 try:
@@ -1936,6 +1964,11 @@ def run_benchmark_candidates(
                         )
                         _stop_question_progress(store, phase)
                         raise
+                    finally:
+                        _release_question_index_cache(
+                            phase=phase,
+                            task_id=_question_task_id(sample),
+                        )
                 store._save_metadata()
                 with store.batch_metadata_writes():
                     phase_output = aggregate_task_shards(
@@ -1954,14 +1987,18 @@ def run_benchmark_candidates(
         }]
         return continue_many_after_phase(entries, index)[0]
 
+    from ragbench.integrations.llamaindex.indexing import (
+        begin_question_index_cache_scope,
+    )
+    begin_question_index_cache_scope()
     try:
         tree = execute(root, 0, None, None)
     except Exception:
         root.finish("failed")
         raise
     finally:
-        # Keep identical task-scoped Qdrant collections alive across every
-        # prerequisite branch, then release them once the staged run is done.
+        # Per-task cleanup happens after the complete branch frontier; this
+        # final cleanup is a safety net for interrupted/failed task execution.
         try:
             from ragbench.integrations.llamaindex.indexing import (
                 clear_question_index_cache,
