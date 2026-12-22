@@ -679,9 +679,9 @@ def run_benchmark_candidates(
             item = dict(raw)
             grouped.setdefault(str(item.get("configuration_id") or ""), []).append(item)
         additive_tokens = (
-            "total", "count", "chunks", "characters", "corpora", "tasks",
             "cache_hits", "cache_misses", "created", "invalid", "batches",
             "calls", "truncated", "successful", "failed", "attempts",
+            "corpora",
         )
         merged = []
         for configuration_id, items in grouped.items():
@@ -699,11 +699,21 @@ def run_benchmark_candidates(
                     continue
                 if all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in values):
                     token = key.lower()
-                    if (
-                        any(part in token for part in additive_tokens)
-                        or token.endswith("_s")
-                        or token.endswith("_elapsed_s")
-                    ):
+                    is_additive = (
+                        token in {"tasks", "chunks", "num_chunks"}
+                        or token.startswith(("total_", "num_", "count_"))
+                        or token.endswith(("_count", "_calls", "_created", "_invalid"))
+                        or any(part in token for part in additive_tokens)
+                    )
+                    is_mean = token.startswith(("mean_", "avg_", "average_")) or any(
+                        marker in token for marker in ("_rate", "_ratio", "_mean", "_average")
+                    )
+                    if is_additive and not is_mean:
+                        output[key] = sum(float(value) for value in values)
+                    elif token.endswith("_s") or token.endswith("_elapsed_s"):
+                        output[key] = sum(float(value) for value in values)
+                    elif is_mean:
+                        output[key] = sum(float(value) for value in values) / len(values)
                         output[key] = sum(float(value) for value in values)
                     elif token.startswith(("min_", "minimum_")):
                         output[key] = min(values)
