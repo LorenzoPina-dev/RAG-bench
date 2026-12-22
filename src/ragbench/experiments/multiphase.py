@@ -1755,35 +1755,40 @@ def run_benchmark_candidates(
                     continue
                 _initialize_question_progress(question_store, next_phase, samples)
                 initialized_stores.add(question_store.experiment_id)
-
-                # Load the whole cohort's prerequisite artifacts once per branch.
-                # Each task shard receives only an in-memory slice for its question.
-                try:
-                    state["input_context"] = _phase_input_context(
-                        question_store,
-                        next_phase,
-                        state["chunk_configuration_id"],
-                        state["upstream_ids"],
-                    )
-                    _set_question_progress_stage(
-                        question_store, next_phase, "processing_questions"
-                    )
-                except Exception as exc:
-                    _stop_question_progress(question_store, next_phase)
-                    state["failed"] = True
-                    question_store.finish("failed")
-                    state["error"] = {
-                        "error_type": type(exc).__name__,
-                        "error": str(exc),
-                    }
+                state["input_context"] = None
+                state["input_context_prepared"] = False
 
             for question_index, sample in enumerate(samples):
                 for state in next_states:
                     if state["failed"]:
                         continue
+                    question_store = state["store"]
+                    if not state.get("input_context_prepared"):
+                        # Load this branch once, just before its first question.
+                        # Other branches do not delay the first branch's first index.
+                        try:
+                            state["input_context"] = _phase_input_context(
+                                question_store,
+                                next_phase,
+                                state["chunk_configuration_id"],
+                                state["upstream_ids"],
+                            )
+                            state["input_context_prepared"] = True
+                            _set_question_progress_stage(
+                                question_store, next_phase, "processing_questions"
+                            )
+                        except Exception as exc:
+                            _stop_question_progress(question_store, next_phase)
+                            state["failed"] = True
+                            question_store.finish("failed")
+                            state["error"] = {
+                                "error_type": type(exc).__name__,
+                                "error": str(exc),
+                            }
+                            continue
                     try:
                         execute_task(
-                            state["store"], next_index,
+                            question_store, next_index,
                             state["chunk_configuration_id"],
                             state["upstream_ids"], sample,
                             input_context=state["input_context"],
@@ -1791,11 +1796,11 @@ def run_benchmark_candidates(
                         )
                     except Exception as exc:
                         _update_question_progress(
-                            state["store"], next_phase, _question_task_id(sample), "failed"
+                            question_store, next_phase, _question_task_id(sample), "failed"
                         )
-                        _stop_question_progress(state["store"], next_phase)
+                        _stop_question_progress(question_store, next_phase)
                         state["failed"] = True
-                        state["store"].finish("failed")
+                        question_store.finish("failed")
                         state["error"] = {
                             "error_type": type(exc).__name__,
                             "error": str(exc),
