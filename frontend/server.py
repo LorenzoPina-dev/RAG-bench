@@ -1649,12 +1649,30 @@ def create_app(
             for stage_key, stage in (metadata.get("stages") or {}).items():
                 if str(stage.get("artifact_id")) != artifact_id:
                     continue
-                relative = Path(str(stage.get("artifact") or ""))
-                if relative.is_absolute() or ".." in relative.parts:
-                    raise HTTPException(status_code=400, detail="Percorso artefatto non valido.")
-                artifact_path = (store_path / relative).resolve()
-                if store_path.resolve() not in artifact_path.parents:
-                    raise HTTPException(status_code=400, detail="Percorso artefatto fuori dallo store.")
+                reference = stage.get("artifact_ref")
+                if isinstance(reference, Mapping):
+                    source_id = str(reference.get("experiment_id") or "")
+                    relative = Path(str(reference.get("artifact") or ""))
+                    if (
+                        not source_id or Path(source_id).name != source_id
+                        or relative.is_absolute() or ".." in relative.parts or not relative.parts
+                    ):
+                        raise HTTPException(
+                            status_code=400, detail="Riferimento artefatto non valido."
+                        )
+                    source_root = (root / source_id).resolve()
+                    artifact_path = (source_root / relative).resolve()
+                    if source_root not in artifact_path.parents:
+                        raise HTTPException(
+                            status_code=400, detail="Riferimento artefatto fuori dallo store sorgente."
+                        )
+                else:
+                    relative = Path(str(stage.get("artifact") or ""))
+                    if relative.is_absolute() or ".." in relative.parts:
+                        raise HTTPException(status_code=400, detail="Percorso artefatto non valido.")
+                    artifact_path = (store_path / relative).resolve()
+                    if store_path.resolve() not in artifact_path.parents:
+                        raise HTTPException(status_code=400, detail="Percorso artefatto fuori dallo store.")
                 if not artifact_path.exists():
                     raise HTTPException(status_code=404, detail="File artefatto non trovato su disco.")
                 return artifact_path, {"stage_key": stage_key, **stage}
