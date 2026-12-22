@@ -29,11 +29,14 @@ def test_flatten_result_record_preserves_phase_metric_paths():
 
 
 
-def test_reporting_yaml_matches_the_phase_report_catalog():
+def test_default_report_settings_match_the_phase_report_catalog():
     from ragbench.reporting.experiment_report import _load_report_settings
     from ragbench.reporting.phase_report import PHASE_SPEC
 
     settings = _load_report_settings(None)
+    assert settings["n_boot"] == 2000
+    assert settings["seed"] == 42
+    assert set(settings["phases"]) == set(PHASE_SPEC)
     for phase, declared in settings["phases"].items():
         assert declared["primary_metric"] == PHASE_SPEC[phase]["primary"]
         assert declared["secondary_metrics"] == PHASE_SPEC[phase]["secondary"]
