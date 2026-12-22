@@ -1295,6 +1295,39 @@ def build_live_analytics(
                 "metrics_diagnostic": metrics_diagnostic,
             }
 
+            # Prefer the new persisted dataset-wide technique summary; retain
+            # the per-task reconstruction as a compatibility fallback for
+            # experiments created before this schema existed.
+            technique_summary: dict[str, Any] = {}
+            technique_summary_artifact = None
+            for output_artifact_id in node.get("output_artifact_ids") or []:
+                named_stage = by_artifact.get(str(output_artifact_id))
+                if not named_stage:
+                    continue
+                artifact_name, artifact_stage = named_stage
+                short_name = artifact_name.split("/", 1)[-1]
+                if short_name in {
+                    f"technique_summary_{config_id}",
+                    "technique_summaries",
+                }:
+                    summary_rows = _read_stage_records(
+                        root_path, store_path, artifact_stage
+                    )
+                    technique_summary = next(
+                        (
+                            item for item in summary_rows
+                            if str(item.get("configuration_id") or "") == config_id
+                        ),
+                        summary_rows[0] if short_name == f"technique_summary_{config_id}" and summary_rows else {},
+                    )
+                    if technique_summary:
+                        technique_summary_artifact = artifact_name
+                        break
+            row_base["technique_summary_artifact"] = technique_summary_artifact
+            row_base["execution_order"] = technique_summary.get(
+                "execution_order", "legacy_or_unknown"
+            )
+
             if phase == "embedding":
                 output_stages = [
                     (name, stage)
@@ -1450,11 +1483,17 @@ def build_live_analytics(
                         f"{skip_reason}: minimo osservato {minimum_observed}, "
                         f"richiesto {required_minimum}"
                     )
-                metrics_summary = _phase_metric_summary("chunking", metric_records)
+                metrics_summary = (
+                    technique_summary.get("metrics_summary")
+                    or _phase_metric_summary("chunking", metric_records)
+                )
                 primary_summary = metrics_summary.get("gold_span_integrity_single_chunk") or {}
-                primary = _number(primary_summary.get("mean"))
-                annotator_primary_metrics = _annotator_primary_metrics(
-                    "chunking", metrics_summary
+                primary = _number(technique_summary.get("primary_metric"))
+                if primary is None:
+                    primary = _number(primary_summary.get("mean"))
+                annotator_primary_metrics = (
+                    technique_summary.get("primary_metric_by_annotator")
+                    or _annotator_primary_metrics("chunking", metrics_summary)
                 )
                 annotator_metrics = _chunking_annotator_metrics(metric_records)
                 base_metrics = []
@@ -1535,9 +1574,13 @@ def build_live_analytics(
                 })
                 continue
 
-            metrics_summary = _phase_metric_summary(phase, metric_records)
-            annotator_primary_metrics = _annotator_primary_metrics(
-                phase, metrics_summary
+            metrics_summary = (
+                technique_summary.get("metrics_summary")
+                or _phase_metric_summary(phase, metric_records)
+            )
+            annotator_primary_metrics = (
+                technique_summary.get("primary_metric_by_annotator")
+                or _annotator_primary_metrics(phase, metrics_summary)
             )
             values = []
             for record in metric_records:
@@ -1551,10 +1594,20 @@ def build_live_analytics(
             )
             phase_row = {
                 **row_base,
-                "primary_metric_label": metric_label,
-                "primary_metric_direction": direction,
-                "primary_metric": _mean(values),
-                "primary_metric_task_count": len(values),
+                "primary_metric_label": (
+                    technique_summary.get("primary_metric_label") or metric_label
+                ),
+                "primary_metric_direction": (
+                    technique_summary.get("primary_metric_direction") or direction
+                ),
+                "primary_metric": (
+                    _number(technique_summary.get("primary_metric"))
+                    if technique_summary.get("primary_metric") is not None
+                    else _mean(values)
+                ),
+                "primary_metric_task_count": (
+                    int(technique_summary.get("primary_metric_count") or len(values))
+                ),
                 "execution_time_total_s": sum(
                     number for record in metric_records
                     if (number := _number(record.get("execution_time"))) is not None
