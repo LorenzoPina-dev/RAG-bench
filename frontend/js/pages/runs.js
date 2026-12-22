@@ -222,6 +222,7 @@
             <div class="bench-progress-track"><div class="bench-progress-fill" style="width:${Math.max(0, Math.min(100, Number(item.percent || 0)))}%"></div></div>
             <div class="bench-kpi-foot">${dom.fmtPct(item.percent, 0)} · ${dom.fmtNum(rate, 2)} domande/min · ${dom.esc(average)}</div>
             <div class="bench-kpi-foot">Trascorso ${dom.esc(formatDuration(item.elapsed_s))} · ETA ${dom.esc(eta)}</div>
+            <div class="bench-kpi-foot">${item.preparation_elapsed_s != null ? `Preparazione iniziale: ${formatDuration(item.preparation_elapsed_s)}` : item.stage === 'preparing_inputs' ? 'Preparazione iniziale in corso…' : ''}</div>
             <div class="bench-kpi-foot" title="${dom.attr(item.current_task_id || '')}">${dom.esc(currentTask)}</div>
           </div>`;
         }).join('')}
