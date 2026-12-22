@@ -643,10 +643,16 @@ class GroundTruthAlignmentEngine:
         missing_gold_records = sorted(
             sid for sid in gold if sentence_id_counts.get(sid, 0) == 0
         )
-        # Evaluability is a property of the source annotation, not of the
-        # chunker. A valid gold sentence that no chunk can represent is a
-        # measured preservation/alignment failure, not a reason to drop the task.
-        evaluable = bool(gold)
+        # A gold annotation is evaluable only when every referenced sentence
+        # identifies exactly one source sentence. A valid source gold key that
+        # no chunk can represent remains evaluable: that is a chunking failure,
+        # not an annotation failure.
+        evaluable = (
+            bool(gold)
+            and bool(sentence_records)
+            and not ambiguous_gold
+            and not missing_gold_records
+        )
         reason = None
         if not gold:
             reason = "no_relevant_sentence_annotations"
