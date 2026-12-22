@@ -215,7 +215,7 @@ def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
         "retrieval", f"technique_summary_{retrieval_id}"
     )[0]
     assert technique_summary["task_count"] == 1
-    assert technique_summary["execution_order"] == "configuration_then_question"
+    assert technique_summary["execution_order"] == "question_then_prerequisite_then_technique"
     detail_rows = store.read_parquet(
         "retrieval", f"technique_details_{retrieval_id}"
     )
