@@ -1637,6 +1637,10 @@ def run_benchmark_candidates(
                     )
                 except Exception as exc:
                     state["failed"] = True
+                    from .lineage import mark_running_configuration_nodes_failed
+                    mark_running_configuration_nodes_failed(
+                        state["store"], phase=next_phase, error=exc
+                    )
                     state["store"].finish("failed")
                     state["error"] = {
                         "error_type": type(exc).__name__,
