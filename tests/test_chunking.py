@@ -335,6 +335,73 @@ def test_semantic_sentence_embedding_cache_is_buffer_specific():
 
     assert len(model.calls) == 2
 
+def test_semantic_max_chunk_size_is_a_hard_cap_for_one_oversized_sentence():
+    from ragbench.chunking.tokenizer import count_tokens
+
+    source = " ".join(f"word{index}" for index in range(240)) + "."
+    document = Document(text=source)
+    splitter = crea_splitter(
+        "semantic",
+        embed_model=object(),
+        similarity_threshold=0.75,
+        buffer_size=0,
+        max_chunk_size=64,
+    )
+
+    nodes = splitter.get_nodes_from_documents([document])
+
+    assert len(nodes) > 1
+    assert max(count_tokens(node.get_content()) for node in nodes) <= 64
+
+
+def test_semantic_chunking_rejects_oversized_legacy_cache_entries(tmp_path, monkeypatch):
+    from ragbench.chunking.tokenizer import count_tokens
+    from ragbench.experiments.phase_engines import _chunk_documents_cached
+    from ragbench.storage import chunk_cache, content_cache
+
+    source = " ".join(f"word{index}" for index in range(240)) + "."
+    stale_cache = {"texts": [source], "metadatas": [{}]}
+    saved_entries = []
+
+    monkeypatch.setattr(content_cache, "load_document_chunks", lambda *args: None)
+    monkeypatch.setattr(chunk_cache, "carica", lambda *args, **kwargs: stale_cache)
+    monkeypatch.setattr(
+        content_cache,
+        "save_document_chunks",
+        lambda *args: saved_entries.append(list(args[-2])) or "test-cache.json",
+    )
+
+    document = Document(text=source, metadata={"task_id": "task-1"})
+
+    def splitter_factory():
+        return crea_splitter(
+            "semantic",
+            embed_model=object(),
+            similarity_threshold=0.75,
+            buffer_size=0,
+            max_chunk_size=64,
+        )
+
+    nodes, stats = _chunk_documents_cached(
+        [document],
+        splitter_factory,
+        strategy="semantic",
+        params={
+            "similarity_threshold": 0.75,
+            "buffer_size": 0,
+            "max_chunk_size": 64,
+        },
+        cache_model_key="test-semantic-model",
+    )
+
+    assert len(nodes) > 1
+    assert max(count_tokens(node.get_content()) for node in nodes) <= 64
+    assert stats["unique_source_documents_chunked"] == 1
+    assert stats["legacy_document_cache_hits_migrated"] == 0
+    assert saved_entries
+    assert all(count_tokens(text) <= 64 for text in saved_entries[0])
+
+
 def test_hierarchical_chunking_ignores_long_metadata_until_after_splitting():
     """Large provenance metadata must not consume the smallest hierarchical leaf budget."""
     from ragbench.chunking.tokenizer import count_tokens
