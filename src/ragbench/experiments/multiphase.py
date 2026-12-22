@@ -705,6 +705,8 @@ def run_benchmark_candidates(
         for sample in samples:
             for entry in branch_entries:
                 child = entry["store"]
+                if entry["experiment_id"] in failed_branch_ids:
+                    continue
                 try:
                     execute_task(
                         child, next_index, entry["chunk_configuration_id"],
@@ -1060,6 +1062,8 @@ def run_benchmark_candidates(
         if stage_input and stage_source:
             effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
         shard.metadata["upstream_configuration_ids"] = effective_upstream_ids
+        store.metadata["upstream_configuration_ids"] = effective_upstream_ids
+        store._save_metadata()
         shard._save_metadata()
         try:
             output = run_benchmark_phase(
