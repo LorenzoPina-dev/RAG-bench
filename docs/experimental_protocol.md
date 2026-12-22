@@ -2,15 +2,22 @@
 
 ## Canonical phase graph
 
-Dataset / ground truth → Chunking → Embedding & index → Query processing →
-Retrieval → Reranking → Context assembly → Prompting / generation →
-End-to-end evaluation.
+Dataset / ground truth → Chunking → Embedding & index → Retrieval →
+Reranking → Context assembly → Prompting / generation → End-to-end evaluation
+
+Original question → Query Processing (independent experiment level)
 
 The repository has executable engines for chunking, embedding, query processing,
-retrieval, reranking and prompting. Context Assembly and a separate End-to-End
-Evaluation phase are not yet first-class entries in
-`ragbench.core.configuration.PHASES`; a UI node or a stored context fragment
-does not make these phases complete.
+retrieval, reranking and prompting. Query Processing is independent of the
+document/chunk path: the staged runner executes its complete configuration grid
+once per task before opening chunking branches. It is not crossed with Chunking
+and is not ranked as an upstream prerequisite. The staged retrieval sweep uses
+the deterministic `none` query-transform baseline; the other QP variants are
+reported as independent phase results.
+
+Context Assembly and a separate End-to-End Evaluation phase are not yet
+first-class entries in `ragbench.core.configuration.PHASES`; a UI node or a
+stored context fragment does not make these phases complete.
 
 ## Split policy
 
