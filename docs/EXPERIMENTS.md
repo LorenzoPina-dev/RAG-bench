@@ -1,172 +1,83 @@
-# Running the staged benchmark
+# Esecuzione del benchmark staged
 
-The public library lives in `src/ragbench/`; `esperimenti/` and
-`ragbench_rag/` are compatibility facades. YAML files in `configs/` define
-dataset settings and phase grids. The staged runner uses the existing
-LlamaIndex pipeline, keeping the configured embedding model, LLM and Qdrant
-infrastructure fixed.
+Il runner principale è `ragbench.experiments.multiphase.run_benchmark_candidates`. La configurazione è caricata da `configs/`; i risultati sono salvati in uno store immutabile per esperimento.
 
-## Run from Python
+## Ordine e dipendenze
+
+Le fasi attive sono:
+
+1. **Query Processing**: usa solo la domanda originale. Esegue tutte le configurazioni una volta per task, prima dei rami di chunking.
+2. **Chunking**: applica il grid ai documenti del task e salva chunk, provenienza, metriche ed eleggibilità.
+3. **Embedding**: calcola e persiste i vettori dei chunk selezionati.
+4. **Retrieval**: costruisce un indice Qdrant fisico per task e usa solo il corpus di quella domanda.
+5. **Reranking**: riordina il candidate pool prodotto dal retrieval.
+6. **Prompting**: costruisce il contesto e genera la risposta.
+
+Query Processing è un livello indipendente, non una fase prerequisite da selezionare. Tutte le sue configurazioni vengono conservate e aggregate senza scegliere un vincitore in base al retrieval. Non esiste un prodotto cartesiano Query Processing × Chunking. Nel retrieval staged il trasformatore predefinito è il baseline `none`; le alternative di Query Processing vengono misurate separatamente.
+
+Le fasi che possono creare rami di selezione upstream sono Chunking, Embedding, Retrieval, Reranking e Prompting. La selezione viene applicata solo a queste fasi.
+
+## Esecuzione da Python
 
 ```python
 from ragbench import run_benchmark
 
 result = run_benchmark(
-    subset="techqa",                    # "techqa" or "cuad"
-    split_role="comparison",            # exploration / comparison / confirmation
-    phases=("chunking", "retrieval"),   # rerun only the needed phases
-    num_samples=0,                       # 0 means the complete split
+    subset="techqa",
+    split_role="comparison",
+    phases=("chunking", "retrieval"),
+    num_samples=0,
 )
 print(result["experiment_id"], result["directory"])
 ```
 
-For a selected subset of configurations, pass their stable IDs from
-`generate_phase_configs`. Reopen a run by passing its ID and `resume=True`;
-completed artifacts are reused only when configuration and input artifact IDs
-match. Changed inputs are not overwritten: create a new experiment instead.
+Per espandere il grid di una fase:
 
 ```python
-from ragbench import generate_phase_configs, load_benchmark_config, run_benchmark
+from ragbench import generate_phase_configs, load_benchmark_config
 
-config = load_benchmark_config()
-ids = [
-    row["configuration_id"]
-    for row in generate_phase_configs(config, "retrieval")
-    if row["runnable"] and row["strategy"] == "dense"
-]
-result = run_benchmark(
-    subset="cuad",
-    phases=("retrieval",),
-    configuration_ids={"retrieval": ids},
-)
-```
-
-`run_benchmark_phase(phase, samples, ...)` is the lower-level option when the
-caller already has normalized `DatasetSample` records or an
-`ExperimentStore`. It writes into the same phase layout as `run_benchmark`.
-
-The phase artifacts are durable outputs and same-phase resume checkpoints.
-When a chunking artifact exists in the same experiment, later phases pin one
-eligible chunk configuration in `selected_chunks_<configuration_id>.parquet`
-and build their index from those saved chunks instead of running the chunker.
-The default is the recursive configuration nearest the subset's profile size
-and 20% overlap; pass `chunking_configuration_id` to choose another eligible
-configuration. Matching embeddings are reused from the document cache.
-
-Saved stage outputs are also passed forward: transformed queries feed
-retrieval, retrieval rankings feed reranking, and before/after reranking
-rankings feed prompting. If an upstream phase has multiple configurations,
-`run_benchmark` picks a deterministic default (fewest rewrites, hybrid Top-K
-nearest the subset profile, or cross-encoder candidate/final K nearest the
-profile). To use a different upstream result, pass its stable ID explicitly:
-
-```python
-result = run_benchmark(
-    subset="techqa",
-    phases=("reranking",),
-    experiment_id="<existing-experiment-id>",
-    resume=True,
-    upstream_configuration_ids={
-        "retrieval": "<retrieval-configuration-id>",
-    },
-)
-```
-
-The selected upstream artifact IDs are recorded as inputs to the current
-phase. Before handoff, the runner writes immutable, configuration-filtered
-snapshots named `selected_<artifact>_<configuration_id>` in the source phase
-directory, so choosing a different upstream configuration changes downstream
-input IDs and cannot accidentally reuse stale results. It checks that the saved
-rows cover the same sample cohort and were produced from the selected chunk
-artifact; mismatched lineage fails explicitly rather than silently falling
-back to recomputation.
-
-For notebook workflows, filter `chunks.parquet` to one `configuration_id` and
-use `build_index_from_chunks`. Pass the same normalized samples in the same
-order used to create the artifact; the API validates each chunk's task
-identity. It reuses cached embeddings when the source document, chunker,
-parameters and model match; otherwise it embeds the saved text with the
-configured embedding model before building the LlamaIndex/Qdrant index:
-
-```python
-from ragbench import (
-    build_index_from_chunks,
-    create_experiment_store,
-    load_benchmark_config,
-    load_samples,
-    run_benchmark,
-)
-
-result = run_benchmark(
-    subset="techqa", split_role="comparison", phases=("chunking",), num_samples=0
-)
-store = create_experiment_store(
-    "results/experiments", result["experiment_id"], resume=True
-)
-chunk_records = store.read_parquet("chunking", "chunks")
-configuration_id = chunk_records[0]["configuration_id"]
-chunks = [
-    row for row in chunk_records
-    if row["configuration_id"] == configuration_id
-]
 benchmark = load_benchmark_config()
-samples = load_samples(
-    "techqa",
-    split=benchmark.settings.split_roles["comparison"],
-    num_samples=0,
-    seed=benchmark.settings.seed,
-    dataset_id=benchmark.settings.dataset_id,
-    revision=benchmark.settings.revision,
-)
-index = build_index_from_chunks(chunks, samples)
-try:
-    # Use index with the public retrieval/pipeline components.
-    ...
-finally:
-    index.chiudi(force=True)
+for row in generate_phase_configs(benchmark, "retrieval"):
+    if row["runnable"]:
+        print(row["configuration_id"], row["strategy"], row["configuration"])
 ```
 
-## Dataset and configuration
+Il comando CLI `run-pipeline` avvia il runner staged:
 
-The primary subsets are TechQA and CuAD from the pinned
-`galileo-ai/ragbench` revision. Use unique normalized tasks, keep the dataset
-split role fixed across comparisons, and report raw annotation counts
-separately from source-aligned evaluability. Expected sentence-gold counts are
-TechQA 272/304 and CuAD 418/510.
+```bash
+uv run ragbench run-pipeline --dataset techqa --split-role comparison --phases chunking,embedding,retrieval
+```
 
-Chunk-size grids in `configs/chunking/default.yaml` use 64, 128 and 256 tokens for
-fixed and recursive chunking. Every chunking result records per-question chunk
-counts; a configuration is retained only if every question has at least the
-configured minimum (20 by default). Ineligible configurations and their
-per-question counts are written to `eligibility.parquet`. Sentence and semantic
-chunking use their own sentence/threshold parameters and the same eligibility
-rule.
+## Run Live
 
-Retrieval compares dense, BM25 sparse and hybrid strategies across Top-K.
-Reranking compares a shared candidate pool with baseline, cross-encoder and
-LLM reranking. Query processing and prompting vary only their configured
-transforms/templates. `mode: full_factorial` is currently rejected explicitly;
-the implemented runner is staged and one-factor-at-a-time.
+Avvia il workspace dalla radice del repository:
 
-## Artifacts and phase boundaries
+```bash
+uv run python frontend/server.py --results-dir results/experiments --config-dir configs --host 127.0.0.1 --port 8070
+```
 
-Each experiment is immutable and stored at
-`results/experiments/<experiment-id>/` (or the configured output directory):
+Apri `http://127.0.0.1:8070`, seleziona dataset, split, fasi e configurazioni nello Studio e avvia Run Live. Il backend consente un solo benchmark attivo per processo.
 
-| Phase directory | Artifacts | First code to inspect |
-| --- | --- | --- |
-| `01_chunking/` | `chunks.parquet`, `eligibility.parquet`, `configuration_summary.parquet`, `metrics.parquet`, `summary.json` | `src/ragbench/experiments/runner.py`, `src/ragbench/integrations/llamaindex/indexing.py` |
-| `02_query_processing/` | `transformed_queries.parquet`, `configuration_summary.parquet`, `metrics.parquet`, `summary.json` | `src/ragbench/integrations/llamaindex/prompts.py`, `src/ragbench/pipeline/executor.py` |
-| `03_retrieval/` | `retrieved_chunks.parquet`, `rankings.parquet`, `configuration_summary.parquet`, `metrics.parquet`, `summary.json` | `src/ragbench/integrations/llamaindex/retrieval.py`, `src/ragbench/pipeline/executor.py` |
-| `04_reranking/` | `rankings_before.parquet`, `rankings_after.parquet`, `configuration_summary.parquet`, `metrics.parquet`, `summary.json` | `src/ragbench/integrations/llamaindex/retrieval.py`, `src/ragbench/pipeline/executor.py` |
-| `05_prompting/` | `prompts.parquet`, `generated_answers.parquet`, `configuration_summary.parquet`, `metrics.parquet`, `summary.json` | `src/ragbench/integrations/llamaindex/prompts.py`, `src/ragbench/pipeline/evaluation/run.py` |
+## Isolamento e artefatti
 
-`metadata.json` records dataset revision, subset, split, fixed models, stage
-status and artifact hashes. Every result row follows the common schema defined
-in `src/ragbench/storage/manager.py`. Phase summaries report evaluable and
-non-evaluable counts per configuration, requested K values, and mean corpus
-token coverage at K, so ranking quality can be distinguished from corpus
-saturation. Expected gold evaluability counts are also recorded in the manifest
-and phase summary.
+Ogni task ha un proprio store di fase e un corpus isolato. I risultati intermedi vengono aggregati al termine del livello; gli artefatti delle fasi precedenti sono ereditati come riferimenti read-only dai rami downstream.
 
-See `docs/AI_DEBUG_INDEX.md` for symptom-to-file-to-artifact troubleshooting.
+Ogni esperimento contiene `metadata.json` e directory di fase con Parquet e `summary.json`. La directory predefinita è:
+
+```text
+results/experiments/<experiment-id>/
+```
+
+Per ogni configurazione sono conservati gli ID degli input, la configurazione, lo stato e la provenienza. Se un input cambia, il risultato precedente non viene sovrascritto: crea un nuovo experiment ID.
+
+Le configurazioni di chunking vengono verificate rispetto al minimo di chunk per task (20, salvo override in YAML). Le configurazioni non idonee e i conteggi per domanda restano visibili nel file di eleggibilità.
+
+## Validation e confirmation
+
+La selezione delle configurazioni si effettua sullo split di confronto/validation. La fase confirmation/test richiede uno snapshot di selezione completato e congelato; non è possibile scegliere configurazioni usando le metriche del test.
+
+## Ripresa e diagnosi
+
+Il resume è valido solo quando ID di configurazione e ID degli artefatti di input coincidono. Non riutilizzare una run cambiando il grid o il dataset: crea un nuovo esperimento.
+
+Per errori di retrieval Qdrant, controlla prima il log del servizio e lo stato del suo filesystem. Un errore RocksDB `500` avviene lato server durante l'apertura dei segmenti della collection; non è una metrica negativa del retriever e non si risolve cambiando `top_k`. Vedi [AI Debug Index](AI_DEBUG_INDEX.md).

@@ -1,23 +1,46 @@
 # Architettura
 
+## Flusso logico
+
 ```text
-datasets -> chunking -> embeddings/index -> query processing -> retrieval
-                                                        -> reranking -> prompting
-                                                        -> evaluation/storage
+Dataset / task identity
+        |
+        +--------------------+
+        |                    |
+        v                    v
+    Chunking            Query Processing
+        |               (domanda originale)
+        v                    |
+    Embedding                 |
+        |                    |
+        +----------+---------+
+                   |
+                   v
+                Retrieval
+                   |
+                   v
+                Reranking
+                   |
+                   v
+          Prompting / generation
+                   |
+                   v
+          Evaluation and storage
 ```
 
-- `core/` definisce contratti, configurazione e validazione condivisi.
-- `datasets/` carica e normalizza i record mantenendo identità e provenance.
-- I package delle strategie contengono la logica per singola fase; non
-  dipendono dalla CLI.
-- `integrations/llamaindex/` adatta strategie e artifact alle API LlamaIndex.
-- `pipeline/` esegue le fasi RAG per domanda e calcola diagnostiche.
-- `experiments/` espande le griglie e orchestra gli esperimenti.
-- `storage/` salva manifest immutabili e risultati Parquet.
-- `evaluation/`, `analysis/` e `reporting/` valutano e presentano i risultati.
-- `cli/` contiene il parser e handler separati per run, audit, analisi e report.
+Nel runner staged, Query Processing viene eseguito una sola volta per task prima che chunking apra i rami di configurazione. Il suo grid è indipendente: non viene incrociato con il grid di chunking e non viene classificato in base alla qualità downstream. Retrieval usa il baseline deterministico `none` quando è disponibile; le altre trasformazioni restano risultati autonomi della fase Query Processing.
 
-`ragbench_rag/` e `esperimenti/` sono facciate di compatibilità. Per nuovi
-script usare l'API `ragbench` e i moduli specifici, non importare la CLI.
-Per tracciare un difetto dal sintomo al file e al test consultare
-[AI Debug Index](AI_DEBUG_INDEX.md).
+## Confini dei moduli
+
+- `core/`: definisce configurazione, griglie e contratti.
+- `datasets/`: carica e normalizza i dati, assegna identità stabili ai task.
+- I package delle strategie contengono la logica specifica delle fasi.
+- `integrations/llamaindex/`: confine tra il benchmark e LlamaIndex/Qdrant.
+- `pipeline/`: esegue le fasi per task e calcola diagnostiche.
+- `experiments/`: orchestra le fasi, crea i rami e aggrega i risultati.
+- `storage/`: persiste manifest e artefatti immutabili.
+- `evaluation/`, `analysis/`, `reporting/`: metriche, statistiche e report.
+- `cli/`: comandi e relativi handler.
+- `frontend/`: workspace interattivo e API HTTP.
+
+Per i contratti dettagliati e gli artefatti di ogni fase, consulta [Architettura del benchmark multi-fase](architecture/phased-benchmark.md). Per trovare il modulo corretto partendo da un errore, consulta [AI Debug Index](AI_DEBUG_INDEX.md).

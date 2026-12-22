@@ -1,7 +1,0 @@
-﻿context_assembly:
-  context_token_budget: [1024, 2048, 4096]
-  ordering: [rerank_score, retrieval_score, source_order]
-  deduplication: [none, chunk_id, overlap]
-  overlap_handling: [keep, trim]
-  truncation_strategy: [drop_tail, drop_lowest_score]
-  group_by_document: [false, true]

@@ -1,26 +1,41 @@
 # Configurazione
 
-Le griglie per fase sono file YAML separati in `configs/`:
+La configurazione del benchmark è divisa in file YAML per rendere esplicite le impostazioni globali e le griglie delle singole fasi.
 
-- `default.yaml`: nome esperimento, seed, output e modelli fissati (`BAAI/bge-small-en-v1.5`, `qwen3.5:9b`);
-- `datasets/ragbench.yaml`: subset (`techqa`, `cuad`), revisione, `split_roles` (`train`/`validation`/`test`), `minimum_chunks_per_question: 20` e conteggi gold attesi (`cuad: 418/510`, `techqa: 272/304`);
-- `chunking/`, `query_processing/`, `retrieval/`, `reranking/`, `prompting/`: **26 configurazioni isolate** complessive (supportano liste cartesiane o `variants:` esplicite):
-  - **Chunking (7)**: `fixed` (`64`, `128`, `256` con 20% overlap + `128` con 0% overlap), `recursive` (`128`, 20%), `sentence` (target `128` token, `overlap_sentences: 1`), `semantic` (`max_chunk_size: 128`, soglia `0.75`, `buffer_size: 1`).
-  - **Retrieval (8)**: `dense` (Top-3/5/10), `sparse` BM25 (Top-5/10), `hybrid` RRF (Top-5/10), `hybrid` weighted (`dense_weight: 0.5`, Top-5), tutti con `candidate_k: 20`.
-  - **Reranking (3)**: `none` (Top-5), `cross_encoder` (`BAAI/bge-reranker-base`, `20 -> 5`), `llm` (`LOCAL_LLM`, `10 -> 5`).
-  - **Query Processing (4)**: `none`, `rewriting` (1 riscrittura), `expansion` (3 espansioni), `hyde` (1 documento ipotetico).
-  - **Prompting (4)**: `zero_shot`, `few_shot` (2 esempi), `structured` (`json_grounding`), `query_decomposition` (`max_subqueries: 3`).
-- `experiments/`: modalità (`staged`) e fasi abilitate.
+| File | Contenuto |
+| --- | --- |
+| `configs/default.yaml` | Nome esperimento, directory dei risultati, seed, modello di embedding e LLM |
+| `configs/datasets/ragbench.yaml` | Dataset, revisione, subset, split e soglia minima di chunk |
+| `configs/experiments/single_factor.yaml` | Modalità di esecuzione |
+| `configs/experiments/full_pipeline.yaml` | Fasi predefinite e ordine logico |
+| `configs/chunking/default.yaml` | Strategie e varianti di chunking |
+| `configs/embedding/default.yaml` | Parametri dell'embedding (il modello è fissato nel file globale) |
+| `configs/query_processing/default.yaml` | Baseline e trasformazioni della domanda |
+| `configs/retrieval/default.yaml` | Dense, BM25 e Hybrid |
+| `configs/reranking/default.yaml` | Baseline e strategie di riordino |
+| `configs/prompting/default.yaml` | Strategie e template di generazione |
+| `configs/reporting/phases.yaml` | Metriche primarie e secondarie dei report |
 
-Carica e valida la configurazione prima di costruire gli indici:
+## Regole
+
+- I file di fase contengono griglie indipendenti; `variants:` dichiara varianti esplicite.
+- Query Processing usa solo la domanda originale. Le sue varianti sono eseguite una volta per task e non vengono incrociate con il grid di chunking.
+- Il numero di configurazioni effettive va letto da `generate_phase_configs` o dal preflight: non è fissato nella documentazione.
+- Il modello di embedding e il modello LLM restano fissi all'interno di un confronto, salvo modifica esplicita della configurazione.
+
+## Ispezionare il piano
 
 ```python
-from ragbench import benchmark_preflight, load_benchmark_config
+from ragbench import benchmark_preflight, load_benchmark_config, generate_phase_configs
 
-config = load_benchmark_config()
-print(benchmark_preflight(config))
+benchmark = load_benchmark_config()
+print(benchmark_preflight(benchmark))
+
+for phase in ("chunking", "query_processing", "retrieval"):
+    rows = generate_phase_configs(benchmark, phase)
+    print(phase, sum(bool(row["runnable"]) for row in rows))
 ```
 
-I modelli di embedding e LLM restano fissi dentro un confronto. Le variabili
-runtime per Qdrant, modelli e directory dei risultati sono elencate nella
-sezione [Configurazione del README](../README.md#configurazione).
+## Servizi esterni
+
+Il backend Qdrant predefinito è `localhost:6333`; configura `QDRANT_HOST` e `QDRANT_PORT` per un endpoint diverso. Ollama usa `OLLAMA_HOST` e il nome del modello in `configs/default.yaml`. Le altre impostazioni ambientali sono definite in `src/ragbench/config.py`.

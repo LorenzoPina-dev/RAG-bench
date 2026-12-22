@@ -1,55 +1,43 @@
-# ragbench documentation
+# Documentazione RAG-Bench
 
-Start here, then follow the guide for the work you need to do:
+Parti dalla guida relativa all'attività da svolgere.
 
-| Goal | Read |
+| Obiettivo | Documento |
 | --- | --- |
-| Install runtime dependencies | [Installation](installation.md) |
-| Run a first local experiment | [Quickstart](quickstart.md) |
-| Understand package boundaries | [Architecture](architecture.md) |
-| Understand the experimental protocol and fixed variables | [Methodology](METHODOLOGY.md) |
-| Run a staged benchmark or resume a phase | [Experiments](EXPERIMENTS.md) |
-| Reproduce runs and inspect their manifests | [Reproducibility](REPRODUCIBILITY.md) |
-| Load and normalize RAGBench data | [Dataset format](dataset_format.md) |
-| Change YAML grids and settings | [Configuration](configuration.md) |
-| Interpret metric definitions and denominators | [Metrics reference](METRICS_REFERENCE.md) |
-| Read and write benchmark outputs | [Storage](storage.md) |
-| Use the notebook-friendly library API | [API reference](api_reference.md) |
-| Inspect dataset identity, duplicates and annotation quality | [Dataset analysis](DATASET_ANALYSIS.md) |
-| Diagnose a bad result by phase, artifact and test | [AI debug index](AI_DEBUG_INDEX.md) |
+| Installare l'ambiente | [Installazione](installation.md) |
+| Eseguire il primo comando | [Avvio rapido](quickstart.md) |
+| Avviare e riprendere un benchmark staged | [Esperimenti](EXPERIMENTS.md) |
+| Capire il protocollo scientifico | [Metodologia](METHODOLOGY.md) |
+| Confrontare validation e test | [Protocollo sperimentale](experimental_protocol.md) |
+| Modificare le griglie YAML | [Configurazione](configuration.md) |
+| Interpretare metriche e denominatori | [Riferimento metriche](METRICS_REFERENCE.md) |
+| Capire manifest, artefatti e resume | [Storage](storage.md) |
+| Usare l'API Python | [API reference](api_reference.md) |
+| Analizzare dataset e annotazioni | [Analisi dataset](DATASET_ANALYSIS.md) |
+| Diagnosticare un risultato inatteso | [Indice diagnostico](AI_DEBUG_INDEX.md) |
+| Usare il workspace interattivo | [Frontend README](../frontend/README.md) |
 
-## Code map
+## Mappa del codice
 
-- `src/ragbench/core/`: configuration, data contracts, validation and
-  reproducibility primitives.
-- `src/ragbench/datasets/`: Hugging Face loading, normalization, splitting and
-  caching.
-- `src/ragbench/chunking/`, `query_processing/`, `retrieval/`, `reranking/` and
-  `prompting/`: independently selectable RAG strategies.
-- `src/ragbench/integrations/llamaindex/`: LlamaIndex adapters; this is the
-  framework boundary, not the home of benchmark policy.
-- `src/ragbench/pipeline/`: execution, context construction and per-example
-  evaluation.
-- `src/ragbench/experiments/`: configuration grids, phase execution, search,
-  ablation and result comparison.
-- `src/ragbench/cli/`: parser plus separate run, evaluation, analysis and
-  reporting command handlers.
-- `src/ragbench/storage/`: immutable Parquet artifacts and manifests.
-- `src/ragbench/evaluation/`, `analysis/` and `reporting/`: metrics, statistical
-  analysis and generated reports.
-- `configs/`: dataset settings and per-phase experimental grids.
-- `esperimenti/` and `ragbench_rag/`: compatibility entry points.
+- `src/ragbench/core/`: configurazione, griglie, contratti e validazione.
+- `src/ragbench/datasets/`: loader, normalizzazione, identità dei task e split.
+- `src/ragbench/chunking/`, `query_processing/`, `retrieval/`, `reranking/`, `prompting/`: logica delle strategie.
+- `src/ragbench/integrations/llamaindex/`: integrazione con LlamaIndex, embedding, Qdrant e retriever.
+- `src/ragbench/pipeline/`: esecuzione delle fasi, contesto, evidenze e valutazione per task.
+- `src/ragbench/experiments/`: orchestrazione, branching, selezione, cache e report.
+- `src/ragbench/storage/`: manifest e artefatti persistenti.
+- `src/ragbench/evaluation/`, `analysis/`, `reporting/`: metriche e analisi.
+- `src/ragbench/cli/`: parser e handler dei comandi.
+- `frontend/`: backend FastAPI e pagine JavaScript.
+- `configs/`: impostazioni e griglie per fase.
+- `tests/`: test automatici.
 
-## Development checks
+## Verifiche
 
-Run the focused tests while changing a phase, then the full suite before
-publishing:
+Dopo una modifica esegui prima i test mirati e poi l'intera suite:
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q tests\test_strategy_components.py
-.\.venv\Scripts\python.exe -m pytest -q
+```bash
+uv run pytest -q
 ```
 
-The chunk-size study is intentionally centered on TechQA and CuAD. Read the
-methodology before comparing other subsets; their corpus shape and gold labels
-do not make them interchangeable with the primary benchmark.
+Per una modifica all'orchestrazione staged, i test più pertinenti sono `tests/test_multiphase.py`, `tests/test_experiment_runner.py` e `tests/test_frontend_api.py`.

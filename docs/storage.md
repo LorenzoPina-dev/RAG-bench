@@ -1,29 +1,34 @@
-# Storage e resume
+# Storage e ripresa delle esecuzioni
 
-`ExperimentStore` salva un esperimento in
-`<output_root>/<experiment_id>/`, con `metadata.json` e directory di fase
-(`chunking/` ... `prompting/`). Le righe Parquet contengono
-anche `record_json`, così liste e mappe annidate restano leggibili senza
-appiattire la provenance.
+## Esperimenti
 
-Gli artifact sono immutabili: nome, fase, configurazione e input determinano
-un hash; input cambiati richiedono un nuovo esperimento invece di sovrascrivere
-i risultati. Il resume riusa l'artifact della stessa fase solo quando gli ID
-di input e configurazione coincidono.
+`ExperimentStore` salva ogni esecuzione in:
 
-## Artefatti persistenti e riusabili tra run
+```text
+results/experiments/<experiment-id>/
+```
 
-Tutte le operazioni costose vengono persistite su disco per evitare ricalcoli:
+La directory contiene `metadata.json`, una directory per ogni fase, Parquet e `summary.json`. Il manifest registra configurazioni, stato e provenienza degli artefatti.
 
-| Operazione | Storage persistente | Scopo |
+Gli artefatti di fase sono immutabili. Il resume riutilizza un risultato solo quando configuration ID e input artifact ID corrispondono; cambiando dataset, grid o input è necessario un nuovo experiment ID.
+
+## Cache e indici
+
+| Risorsa | Dove vive | Riutilizzo |
 | --- | --- | --- |
-| **Chunking + Embedding** | `results/.chunk-cache/` + Parquet `chunking/` | Riusa chunk ed embedding per testo/modello (es. contratti CuAD condivisi) |
-| **Vector index (Qdrant)** | Collezione Qdrant persistente (`QDRANT_PATH` / host) | Riusa la collezione per hash deterministico del corpus (`ricrea=False`) |
-| **BM25** | `results/.bm25-cache/<hash>/` | Persiste e ricarica `BM25Retriever` LlamaIndex (`persist` / `from_persist_dir`) |
-| **Query processing** | `results/.artefatti/query_processing/` | Evita chiamate LLM ripetute su query già trasformate |
-| **Retrieval** | `results/.artefatti/retrieval/` | Riusa candidati e score per il reranking |
-| **Reranking** | `results/.artefatti/reranking/` | Riusa ranking e score per la generazione |
-| **Generation** | `results/.artefatti/generazione/` | Riusa risposte generate durante la valutazione |
+| Chunk e metadati | Parquet della fase Chunking | Tra fasi e resume dello stesso esperimento |
+| Chunk/embedding ripetuti | `results/.chunk-cache/` e cache contenuti | Per contenuto, chunker, parametri e modello |
+| Vettori del corpus | Parquet della fase Embedding e cache | Per `chunk_id` e identità del modello |
+| Indice Qdrant | Servizio Qdrant | Indice fisico isolato per task e similarità, temporaneo durante il run |
+| Risultati QP/retrieval/reranking/generazione | Parquet delle rispettive fasi | Sono gli input persistenti per le fasi successive |
 
-Per riusare i chunk esplicitamente in uno script o notebook vedere il
-[tutorial di ripresa dai chunk](tutorials/resume_from_chunks.md).
+L'indice Qdrant non sostituisce gli artefatti Parquet: viene costruito dai chunk e dai vettori persistiti, usato solo per il task corrente e rilasciato al termine del run. Non condividere una collection tra domande diverse.
+
+## Regole operative
+
+- Non sovrascrivere a mano file Parquet o manifest.
+- Non riutilizzare un experiment ID se sono cambiate configurazioni o input.
+- Non cancellare `storage/` di Qdrant per recuperare un errore RocksDB: controlla prima i log del servizio e la causa I/O.
+- Per riprendere un esperimento usa lo stesso ID e gli stessi input. Per un confronto nuovo crea un ID distinto.
+
+Per un esempio di riutilizzo esplicito dei chunk in Python, consulta [resume_from_chunks.md](tutorials/resume_from_chunks.md).
