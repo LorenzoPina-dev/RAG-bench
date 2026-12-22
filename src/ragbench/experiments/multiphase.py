@@ -510,11 +510,13 @@ def run_benchmark_candidates(
         "llm": benchmark.settings.llm,
         "mode": benchmark.settings.mode,
         "grid_execution": {
-            "search_order": "level_then_technique_then_question",
-            "technique_order": "configuration_then_question",
+            "search_order": "level_then_question_then_prerequisite_then_technique",
+            "technique_order": "question_then_prerequisite_branch_then_technique",
+            "task_shard_persistence": "one_immutable_experiment_per_question_phase_and_prerequisite_branch",
             "default_upstream_selection": "all",
-            "aggregate_after_each_technique": True,
+            "aggregate_after_each_technique": False,
             "aggregate_after_each_level": True,
+            "aggregation_scope": "all_tasks_and_active_prerequisite_branches_before_next_phase",
             "aggregation": "mean_median_std_min_max_per_metric",
             "gold_variants": "kept_separate_per_annotator",
         },
@@ -1612,20 +1614,25 @@ def run_benchmark_candidates(
                     else:
                         if state["branch"]:
                             state["store"].finish()
-                        nodes[parent_index].setdefault("branches", []).append({
-                            "experiment_id": state["experiment_id"],
-                            "configuration_id": state["configuration_id"],
-                            "result": retrieval_node,
-                        })
+                            nodes[parent_index].setdefault("branches", []).append({
+                                "experiment_id": state["experiment_id"],
+                                "configuration_id": state["configuration_id"],
+                                "result": retrieval_node,
+                            })
+                        else:
+                            nodes[parent_index]["next"] = retrieval_node
             if recursive_states:
                 continued = continue_many_after_phase(recursive_states, next_index)
                 for state, child_node in zip(recursive_parent_links, continued):
                     parent_index, candidate_state = state
-                    nodes[parent_index].setdefault("branches", []).append({
-                        "experiment_id": candidate_state["experiment_id"],
-                        "configuration_id": candidate_state["configuration_id"],
-                        "result": child_node,
-                    })
+                    if candidate_state["branch"]:
+                        nodes[parent_index].setdefault("branches", []).append({
+                            "experiment_id": candidate_state["experiment_id"],
+                            "configuration_id": candidate_state["configuration_id"],
+                            "result": child_node,
+                        })
+                    else:
+                        nodes[parent_index]["next"] = child_node
             return nodes
 
         next_states: list[dict[str, Any]] = []
