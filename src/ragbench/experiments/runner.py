@@ -38,10 +38,12 @@ def _shared_pipeline_components(cfg: ConfigEsperimento, builder: Any) -> Any:
             "reranker",
             "reranker_model",
             "reranker_scoring_method",
+            "rerank_top_n",
             "query_transform",
             "query_processing_kwargs",
             "prompting",
             "prompting_kwargs",
+            "retrieval_only",
         )
     }
     relevant["embedding_model"] = getattr(active_runtime, "EMBED_MODEL", None)
