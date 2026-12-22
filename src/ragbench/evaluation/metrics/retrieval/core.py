@@ -398,10 +398,15 @@ def valuta_retrieval_campione(
             level=level,
             n_available=len(alignment.chunks),
         )
-        if not gold_chunks and alignment.gold_sentence_ids:
-            # The annotation exists; failure to map it to a chunk is a measured
-            # chunker/alignment failure, not a missing-qrels exclusion. Keep the
-            # query in the denominator with zero retrieval quality at chunk level.
+        if not alignment.evaluable:
+            # Invalid or ambiguous source annotations must not be scored as a
+            # retrieval failure, even when accidental chunk matches exist.
+            m.evaluable = False
+            m.reason = alignment.reason or "gold_alignment_not_evaluable"
+            m.metrics = _vuote(m.reason)
+        elif not gold_chunks and alignment.gold_sentence_ids:
+            # The source gold is valid, but this chunker preserved none of it.
+            # Keep the query in the denominator with zero chunk-level quality.
             m.evaluable = True
             m.reason = "no_gold_chunk_mapped"
             m.metrics = {name: 0.0 for name in m.metrics}
