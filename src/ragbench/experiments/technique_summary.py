@@ -61,6 +61,11 @@ def build_technique_summary(
         _phase_primary(phase, record.get("metrics") or {})[2]
         for record in records
     ])
+    if not primary_values:
+        # Chunking's native primary metric is exposed by the gold-aware metric
+        # registry rather than _phase_primary; use its full per-task samples,
+        # not a single dataset mean, so min/max/std/count remain meaningful.
+        primary_values = _finite_numbers(primary_summary.get("values") or [])
     if not primary_values and primary_summary.get("mean") is not None:
         primary_values = [float(primary_summary["mean"])]
     primary_by_annotator = {
@@ -92,21 +97,25 @@ def build_technique_summary(
         ),
         "execution_time_total_s": sum(durations) if durations else None,
         "execution_time_mean_s": mean(durations) if durations else None,
-        "primary_metric_label": next(
-            (
-                _phase_primary(phase, record.get("metrics") or {})[0]
-                for record in records
-                if _phase_primary(phase, record.get("metrics") or {})[2] is not None
-            ),
-            "Metrica primaria",
+        "primary_metric_label": (
+            next(
+                (
+                    _phase_primary(phase, record.get("metrics") or {})[0]
+                    for record in records
+                    if _phase_primary(phase, record.get("metrics") or {})[2] is not None
+                ),
+                primary_summary.get("label") or "Metrica primaria",
+            )
         ),
-        "primary_metric_direction": next(
-            (
-                _phase_primary(phase, record.get("metrics") or {})[1]
-                for record in records
-                if _phase_primary(phase, record.get("metrics") or {})[2] is not None
-            ),
-            "max",
+        "primary_metric_direction": (
+            next(
+                (
+                    _phase_primary(phase, record.get("metrics") or {})[1]
+                    for record in records
+                    if _phase_primary(phase, record.get("metrics") or {})[2] is not None
+                ),
+                primary_summary.get("direction") or "max",
+            )
         ),
         "primary_metric": (
             mean(primary_values) if primary_values
