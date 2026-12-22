@@ -457,6 +457,14 @@ def record_phase_configuration_nodes(
             "task_shard_index_artifact_id": (
                 (store.metadata.get("task_shard_index_artifacts") or {}).get(phase)
             ),
+            "execution_mode": (
+                (store.metadata.get("phase_execution_modes") or {}).get(phase)
+                or (
+                    "question_task_shards"
+                    if (store.metadata.get("task_shard_experiments") or {}).get(phase)
+                    else "legacy_or_unknown"
+                )
+            ),
         })
     trace_artifact_id = store.write_parquet(
         phase,
