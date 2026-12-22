@@ -711,6 +711,13 @@ def artifact_catalog_rows(
                 "records": stage.get("records"),
                 "configuration_id": stage.get("configuration_id"),
                 "input_count": len(stage.get("input_artifact_ids") or []),
+                "task_id": metadata.get("task_shard_task_id"),
+                "task_shard_phase": metadata.get("task_shard_phase"),
+                "store_kind": (
+                    "task_shard" if metadata.get("task_shard") else
+                    "branch" if metadata.get("branch_configuration_id") else
+                    "experiment"
+                ),
                 "format": Path(str(stage.get("artifact") or "")).suffix.lstrip(".").upper() or "REFERENCE",
             })
     return sorted(rows, key=lambda row: (row["phase"], row["artifact"], row["experiment_id"]))
