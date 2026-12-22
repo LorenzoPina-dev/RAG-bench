@@ -552,6 +552,7 @@
         const artifactIds = [
           ...(record.input_artifact_ids || []),
           ...(record.output_artifact_ids || []),
+          record.task_shard_index_artifact_id,
         ];
         const uniqueArtifacts = [...new Set(artifactIds.filter(Boolean))];
         const artifactLinks = uniqueArtifacts.map((artifactId) =>
@@ -566,6 +567,9 @@
           execution_time_s: record.execution_time_s,
           timings: record.timings || {},
           metrics: record.metrics || {},
+          task_shard_experiment_id: record.task_shard_experiment_id || null,
+          task_shard_status: record.task_shard_status || null,
+          task_shard_index_artifact_id: record.task_shard_index_artifact_id || null,
         };
         return '<details class="flow-trace-row">' +
           '<summary><strong>' + dom.esc(phase.label) + '</strong>' +
@@ -575,7 +579,12 @@
               ? Number(record.execution_time_s).toFixed(3) + ' s'
               : 'Tempi non registrati'
           )) + '</small></summary>' +
-          '<div class="flow-trace-artifacts"><b>Artefatti</b> ' +
+          '<div class="flow-trace-artifacts"><b>Shard domanda</b> ' +
+          (record.task_shard_experiment_id
+            ? '<code>' + dom.esc(record.task_shard_experiment_id) + '</code> · ' +
+              dom.esc(record.task_shard_status || 'persistito')
+            : '<span class="flow-muted">Shard non disponibile (artefatto legacy)</span>') +
+          '</div><div class="flow-trace-artifacts"><b>Artefatti</b> ' +
           (artifactLinks || '<span class="flow-muted">Nessun riferimento</span>') +
           '</div><pre>' + dom.esc(JSON.stringify(detail, null, 2)) + '</pre></details>';
       }).join('');
