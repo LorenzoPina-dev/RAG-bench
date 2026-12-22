@@ -997,121 +997,6 @@ def run_benchmark_candidates(
             "artifact_input_ids": artifact_input_ids,
         }
 
-    def execute_task_shard(
-        store: ExperimentStore,
-        index: int,
-        chunk_configuration_id: str | None,
-        upstream_ids: Mapping[str, str] | None,
-        sample: Any,
-    ) -> dict[str, Any]:
-        phase = requested[index]
-        task_id = str(
-            getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
-        )
-        if not task_id:
-            raise ValueError(f"{phase} task shard requires a stable task_id.")
-        shard_id = _task_shard_id(store.experiment_id, phase, task_id)
-        shard_metadata = {
-            "task_shard": True,
-            "task_shard_phase": phase,
-            "task_shard_task_id": task_id,
-            "task_shard_parent_experiment_id": store.experiment_id,
-        }
-        shard = _copy_completed_prefix(
-            store,
-            shard_id,
-            output_dir,
-            branch_metadata=shard_metadata,
-            resume=resume,
-        )
-        # Task shards are implementation details, not independent upstream branches.
-        shard.metadata.pop("parent_experiment_id", None)
-        shard.metadata.pop("branch_from_phase", None)
-        shard.metadata.pop("branch_configuration_id", None)
-        shard.metadata.update(shard_metadata)
-        effective_upstream_ids = dict(upstream_ids or {})
-        chunk_input = None
-        if phase in {"embedding", "retrieval", "reranking", "prompting"}:
-            chunk_input = prepare_chunk_input(
-                shard, [sample], subset, chunk_configuration_id,
-                allow_task_subset=True,
-            )
-        stage_input = prepare_stage_inputs(
-            shard, phase, [sample], benchmark, subset, chunk_input, upstream_ids,
-            allow_task_subset=True,
-        )
-        embedding_input = None
-        phase_needs_embeddings = (
-            (phase == "retrieval" and retrieval_needs_embeddings)
-            or (phase == "prompting" and prompting_needs_embeddings)
-        )
-        if phase_needs_embeddings:
-            if chunk_input is None:
-                raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
-            from .phase_engines import prepare_embedding_input
-            embedding_input = prepare_embedding_input(
-                shard, [sample], chunk_input,
-                configuration_id=(upstream_ids or {}).get("embedding"),
-                allow_task_subset=True,
-            )
-        stage_source = {
-            "retrieval": "query_processing",
-            "reranking": "retrieval",
-            "prompting": "reranking",
-        }.get(phase)
-        if stage_input and stage_source:
-            effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
-        shard.metadata["upstream_configuration_ids"] = effective_upstream_ids
-        store.metadata["upstream_configuration_ids"] = effective_upstream_ids
-        store._save_metadata()
-        shard._save_metadata()
-        try:
-            output = run_benchmark_phase(
-                phase,
-                [sample],
-                subset=subset,
-                benchmark_config=benchmark,
-                configuration_ids=(configuration_ids or {}).get(phase),
-                store=shard,
-                split=split,
-                esegui_ragas=esegui_ragas,
-                input_artifact_id=chunk_input["artifact_id"] if chunk_input else None,
-                chunk_records=chunk_input["records"] if chunk_input else None,
-                chunk_configuration_id=chunk_input["configuration_id"] if chunk_input else None,
-                embedding_records=embedding_input["records"] if embedding_input else None,
-                embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
-                query_embedding_records=(
-                    embedding_input.get("query_records") if embedding_input else None
-                ),
-                query_embedding_artifact_id=(
-                    embedding_input.get("query_artifact_id") if embedding_input else None
-                ),
-                stage_inputs=stage_input["records"] if stage_input else None,
-                stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
-                upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
-                resume=resume,
-                include_ineligible_chunkers=(phase == "chunking"),
-                retain_question_index_cache=True,
-            )
-            shard.finish()
-        except Exception as exc:
-            from .lineage import mark_running_configuration_nodes_failed
-            mark_running_configuration_nodes_failed(shard, phase=phase, error=exc)
-            shard.finish("failed")
-            raise
-        store.metadata.setdefault("task_shard_experiments", {}).setdefault(
-            phase, {}
-        )[task_id] = shard_id
-        store.metadata.setdefault("task_shard_status", {}).setdefault(
-            phase, {}
-        )[task_id] = "completed"
-        store._save_metadata()
-        return {
-            "task_id": task_id,
-            "experiment_id": shard_id,
-            "output": output,
-        }
-
     def _merge_task_summaries(
         rows: Sequence[Mapping[str, Any]],
         *,
@@ -1455,6 +1340,8 @@ def run_benchmark_candidates(
         task_id = str(
             getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
         )
+        if not task_id:
+            raise ValueError(f"{phase} task shard requires a stable task_id.")
         shard_id = _task_shard_id(store.experiment_id, phase, task_id)
         shard = _copy_completed_prefix(
             store,
@@ -1510,6 +1397,8 @@ def run_benchmark_candidates(
         if stage_input and stage_source:
             effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
         shard.metadata["upstream_configuration_ids"] = effective_upstream_ids
+        store.metadata["upstream_configuration_ids"] = effective_upstream_ids
+        store._save_metadata()
         shard._save_metadata()
         try:
             output = run_benchmark_phase(
