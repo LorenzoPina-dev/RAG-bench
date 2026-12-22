@@ -2616,6 +2616,7 @@ def run_query_processing_phase(
 def prepare_embedding_input(
     store: ExperimentStore, samples: Sequence[Any],
     chunk_input: Mapping[str, Any], configuration_id: str | None = None,
+    *, allow_task_subset: bool = False,
 ) -> dict[str, Any]:
     """Return one verified vector set whose input is the selected chunk artifact."""
     stage = store.metadata.get("stages", {}).get("embedding/vectors")
@@ -2636,12 +2637,16 @@ def prepare_embedding_input(
         configuration_id = next(iter(available))
     if configuration_id not in available:
         raise ValueError(f"Embedding configuration {configuration_id!r} is not available.")
-    records = [
+    all_records = [
         row for row in store.read_parquet("embedding", "vectors")
         if str(row.get("configuration_id") or "") == configuration_id
     ]
     selected_chunks = list(chunk_input.get("records") or [])
     expected = {str(row.get("chunk_id") or "") for row in selected_chunks}
+    records = [
+        row for row in all_records
+        if str(row.get("chunk_id") or "") in expected
+    ]
     actual = [str(row.get("chunk_id") or "") for row in records]
     if not expected or set(actual) != expected or len(actual) != len(set(actual)):
         raise ValueError("Embedding vectors do not form a one-to-one match with selected chunks.")
@@ -2670,6 +2675,12 @@ def prepare_embedding_input(
         query_records = [
             row for row in store.read_parquet("embedding", "query_vectors")
             if str(row.get("configuration_id") or "") == configuration_id
+            and (
+                not allow_task_subset
+                or str(row.get("task_id") or "") in {
+                    _task_id(sample) for sample in samples
+                }
+            )
         ]
         expected_task_order = [_task_id(sample) for sample in samples]
         actual_task_order = [
