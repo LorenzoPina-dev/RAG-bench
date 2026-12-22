@@ -33,8 +33,8 @@ def clear_shared_pipeline_component_cache() -> None:
     _SHARED_PIPELINE_COMPONENTS.clear()
 
 
-def _shared_pipeline_components(cfg: ConfigEsperimento, builder: Any) -> Any:
-    """Reuse heavyweight strategy/model objects across prerequisite branches."""
+def _shared_pipeline_component_key(cfg: ConfigEsperimento) -> str:
+    """Stable identity for heavyweight components shared by technique configs."""
     import ragbench.config as active_runtime
 
     relevant = {
@@ -54,7 +54,12 @@ def _shared_pipeline_components(cfg: ConfigEsperimento, builder: Any) -> Any:
     relevant["embedding_model"] = getattr(active_runtime, "EMBED_MODEL", None)
     relevant["llm_model"] = getattr(active_runtime, "LLM_MODEL", None)
     relevant["llm_context_window"] = getattr(active_runtime, "LLM_CONTEXT_WINDOW", None)
-    key = stable_hash(relevant, 32)
+    return stable_hash(relevant, 32)
+
+
+def _shared_pipeline_components(cfg: ConfigEsperimento, builder: Any) -> Any:
+    """Reuse heavyweight strategy/model objects across prerequisite branches."""
+    key = _shared_pipeline_component_key(cfg)
     cached = _SHARED_PIPELINE_COMPONENTS.get(key)
     if cached is not None:
         _SHARED_PIPELINE_COMPONENTS.move_to_end(key)
@@ -905,14 +910,17 @@ def _run_question_major_phase(
         )
 
     uses_vector_index = any(_config_needs_vector_index(cfg) for cfg in configs)
-    # Load rerankers, query transforms, prompt templates and LLM synthesizers
-    # once per technique configuration, not once per question.
-    shared_components = {
-        cfg.nome: _shared_pipeline_components(
-            cfg, PipelineRAG.build_shared_components
-        )
-        for cfg in configs
+    # Keep every component variant needed by this phase in the run-scoped
+    # cache. The component objects are initialized lazily when the first
+    # technique needs them, then reused by every following question.
+    global _SHARED_PIPELINE_COMPONENTS_LIMIT
+    required_component_keys = {
+        _shared_pipeline_component_key(cfg) for cfg in configs
     }
+    _SHARED_PIPELINE_COMPONENTS_LIMIT = max(
+        _SHARED_PIPELINE_COMPONENTS_LIMIT, len(required_component_keys)
+    )
+    shared_components: dict[str, Any] = {}
 
     shared_embedding_model = None
     if uses_vector_index:
@@ -1238,6 +1246,12 @@ def _run_question_major_phase(
 
                 task_cfg = copy.deepcopy(cfg)
                 task_cfg.retrieval_mode = "per_question"
+                components = shared_components.get(cfg.nome)
+                if components is None:
+                    components = _shared_pipeline_components(
+                        cfg, PipelineRAG.build_shared_components
+                    )
+                    shared_components[cfg.nome] = components
                 pipeline = PipelineRAG(
                     active_index,
                     task_cfg,
@@ -1246,7 +1260,7 @@ def _run_question_major_phase(
                     dataset_config=subset,
                     scrivi_artefatti=False,
                     esperimento=phase,
-                    shared_components=shared_components[cfg.nome],
+                    shared_components=components,
                     shared_retriever_cache=shared_retriever_cache,
                     disable_artifact_cache=True,
                 )
