@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 from contextlib import contextmanager
@@ -21,6 +22,41 @@ from ragbench.datasets.normalization import generation_model_family
 from ragbench.pipeline.types import ConfigEsperimento
 from ragbench.storage.manager import ExperimentStore, make_result_record
 from ragbench.utils.hashing import stable_hash
+
+
+_SHARED_PIPELINE_COMPONENTS: OrderedDict[str, Any] = OrderedDict()
+_SHARED_PIPELINE_COMPONENTS_LIMIT = 48
+
+
+def _shared_pipeline_components(cfg: ConfigEsperimento, builder: Any) -> Any:
+    """Reuse heavyweight strategy/model objects across prerequisite branches."""
+    import ragbench.config as active_runtime
+
+    relevant = {
+        name: getattr(cfg, name, None)
+        for name in (
+            "reranker",
+            "reranker_model",
+            "reranker_scoring_method",
+            "query_transform",
+            "query_processing_kwargs",
+            "prompting",
+            "prompting_kwargs",
+        )
+    }
+    relevant["embedding_model"] = getattr(active_runtime, "EMBED_MODEL", None)
+    relevant["llm_model"] = getattr(active_runtime, "LLM_MODEL", None)
+    key = stable_hash(relevant, 32)
+    cached = _SHARED_PIPELINE_COMPONENTS.get(key)
+    if cached is not None:
+        _SHARED_PIPELINE_COMPONENTS.move_to_end(key)
+        return cached
+    components = builder(cfg)
+    _SHARED_PIPELINE_COMPONENTS[key] = components
+    _SHARED_PIPELINE_COMPONENTS.move_to_end(key)
+    while len(_SHARED_PIPELINE_COMPONENTS) > _SHARED_PIPELINE_COMPONENTS_LIMIT:
+        _SHARED_PIPELINE_COMPONENTS.popitem(last=False)
+    return components
 
 
 def _resolve_phase_plan(
@@ -799,11 +835,11 @@ def _run_question_major_phase(
     index_observer: Any = None,
     on_result: Any = None,
 ) -> list[dict[str, Any]]:
-    """Execute one technique over the full cohort before advancing the grid.
+    """Execute question-major: materialize one task, run all techniques, then advance.
 
-    The outer loop is configuration-major and the inner loop visits every
-    question. Each question still gets its own physical index, so no task can
-    retrieve chunks belonging to another question.
+    Question-scoped nodes, alignments, embeddings and physical indexes are
+    reused across techniques. The outer multiphase orchestrator supplies one
+    upstream prerequisite branch at a time.
     """
     import copy
     import time
@@ -858,7 +894,9 @@ def _run_question_major_phase(
     # Load rerankers, query transforms, prompt templates and LLM synthesizers
     # once per technique configuration, not once per question.
     shared_components = {
-        cfg.nome: PipelineRAG.build_shared_components(cfg)
+        cfg.nome: _shared_pipeline_components(
+            cfg, PipelineRAG.build_shared_components
+        )
         for cfg in configs
     }
 
@@ -1034,11 +1072,29 @@ def _run_question_major_phase(
             for similarity in vector_similarities:
                 started = time.perf_counter()
                 collection_key = stable_hash({
-                    "experiment_id": experiment_id,
-                    "phase": phase,
                     "task_id": task_id,
+                    "chunks": [
+                        {
+                            "chunk_id": str(record.get("chunk_id") or ""),
+                            "text": str(record.get("text") or ""),
+                            "document_id": record.get("document_id"),
+                            "start_offset": record.get("start_offset"),
+                            "end_offset": record.get("end_offset"),
+                        }
+                        for record in local_chunks
+                    ],
+                    "embeddings": [
+                        {
+                            "chunk_id": str(record.get("chunk_id") or ""),
+                            "embedding_model": record.get("embedding_model"),
+                            "model_revision": record.get("model_revision"),
+                            "vector": record.get("vector"),
+                        }
+                        for record in local_embeddings
+                    ],
+                    "embedding_model": embedding_model_name,
                     "similarity": similarity,
-                }, 20)
+                }, 64)
                 vector_nodes = [
                     node.model_copy(deep=True)
                     if callable(getattr(node, "model_copy", None))
@@ -1052,6 +1108,7 @@ def _run_question_major_phase(
                     alignments=None,
                     vector_similarity=similarity,
                     embedding_model=shared_embedding_model,
+                    cache_key=collection_key,
                 )
                 index.alignment_engine = alignment_engine
                 index.alignments = {}
@@ -1076,6 +1133,9 @@ def _run_question_major_phase(
                         for record in local_chunks
                     ),
                     "index_scope": "one_task_one_similarity",
+                    "index_cache_reused": bool(
+                        getattr(index, "_ragbench_question_cache_reused", False)
+                    ),
                     "provenance_alignment_reused": True,
                 })
 
@@ -1116,15 +1176,29 @@ def _run_question_major_phase(
                     if query_text in query_embedding_map:
                         continue
                     vector = None
-                    for method_name in ("get_query_embedding", "get_text_embedding"):
-                        method = getattr(shared_embedding_model, method_name, None)
-                        if not callable(method):
-                            continue
-                        try:
-                            vector = [float(value) for value in method(query_text)]
-                            break
-                        except Exception:
-                            continue
+                    from ragbench.storage.chunk_cache import (
+                        carica_embedding as load_cached_embedding,
+                        salva_embedding as save_cached_embedding,
+                    )
+                    cached_query_vector = load_cached_embedding(
+                        query_text, embedding_model_name
+                    )
+                    if cached_query_vector is not None:
+                        vector = [float(value) for value in cached_query_vector]
+                    else:
+                        for method_name in ("get_query_embedding", "get_text_embedding"):
+                            method = getattr(shared_embedding_model, method_name, None)
+                            if not callable(method):
+                                continue
+                            try:
+                                vector = [float(value) for value in method(query_text)]
+                                break
+                            except Exception:
+                                continue
+                        if vector:
+                            save_cached_embedding(
+                                query_text, embedding_model_name, vector
+                            )
                     if vector:
                         query_embedding_map[query_text] = vector
                 if query_embedding_map:
@@ -1214,6 +1288,8 @@ def _run_question_major_phase(
                 if index is not None
             }.values())
             for index in unique_indices:
+                if getattr(index, "_ragbench_question_cache", False):
+                    continue
                 close = getattr(index, "chiudi", None)
                 if callable(close):
                     try:
