@@ -581,12 +581,30 @@ def create_app(
         for node in nodes:
             by_phase.setdefault(str(node.get("phase") or ""), []).append(node)
 
+        task_shards_by_phase: dict[str, list[Mapping[str, Any]]] = {}
+        for shard_row in snapshot.get("task_shards") or []:
+            task_shards_by_phase.setdefault(
+                str(shard_row.get("phase") or ""), []
+            ).append(shard_row)
+
         cards = []
         for index, (phase, label) in enumerate(PHASE_CARDS, start=1):
             if phase == "dataset":
                 status = "completed" if nodes else "pending"
             else:
                 status = _phase_status(by_phase.get(phase, []))
+                shard_rows = task_shards_by_phase.get(phase, [])
+                shard_statuses = {
+                    str(item.get("status") or "pending") for item in shard_rows
+                }
+                # A partially failed branch should not hide still-running
+                # alternatives; once all branches settle, surface the failure.
+                if "running" in shard_statuses:
+                    status = "running"
+                elif "failed" in shard_statuses:
+                    status = "failed"
+                elif shard_rows and shard_statuses == {"completed"}:
+                    status = "completed"
             cards.append({
                 "index": f"{index:02d}",
                 "phase": phase,
