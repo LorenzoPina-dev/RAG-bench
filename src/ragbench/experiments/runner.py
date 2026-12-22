@@ -1370,6 +1370,7 @@ def run_benchmark_phase(
     upstream_configuration_id: str | None = None,
     resume: bool = False,
     include_ineligible_chunkers: bool = False,
+    retain_question_index_cache: bool = False,
 ) -> dict[str, Any]:
     """Run one configured phase and persist its results as Parquet artifacts."""
     benchmark_config = benchmark_config or load_benchmark_config()
@@ -1823,22 +1824,29 @@ def run_benchmark_phase(
     with _runtime_dataset_context(subset=subset, split=phase_split):
         if remaining_configs:
             if phase in {"retrieval", "reranking", "prompting"}:
-                executed_results = _run_question_major_phase(
-                    phase=phase,
-                    samples=list(samples),
-                    configs=remaining_configs,
-                    selected_chunks=selected_chunks,
-                    embedding_records=embedding_records,
-                    query_embedding_records=query_embedding_records,
-                    chunker=selected_chunker or "recursive",
-                    chunker_kwargs=selected_chunker_kwargs or {},
-                    stage_inputs=stage_inputs,
-                    subset=subset,
-                    experiment_id=store.experiment_id,
-                    esegui_ragas=esegui_ragas,
-                    index_observer=observe_index,
-                    on_result=persist_configuration_checkpoint,
-                )
+                try:
+                    executed_results = _run_question_major_phase(
+                        phase=phase,
+                        samples=list(samples),
+                        configs=remaining_configs,
+                        selected_chunks=selected_chunks,
+                        embedding_records=embedding_records,
+                        query_embedding_records=query_embedding_records,
+                        chunker=selected_chunker or "recursive",
+                        chunker_kwargs=selected_chunker_kwargs or {},
+                        stage_inputs=stage_inputs,
+                        subset=subset,
+                        experiment_id=store.experiment_id,
+                        esegui_ragas=esegui_ragas,
+                        index_observer=observe_index,
+                        on_result=persist_configuration_checkpoint,
+                    )
+                finally:
+                    if not retain_question_index_cache:
+                        from ragbench.integrations.llamaindex.indexing import (
+                            clear_question_index_cache,
+                        )
+                        clear_question_index_cache()
             else:
                 from ragbench.experiments import esegui_esperimento
 
