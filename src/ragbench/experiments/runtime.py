@@ -292,6 +292,10 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
                 "current_task_id": current_task_id,
                 "current_question_number": current_question_number,
                 "current_question_elapsed_s": current_elapsed_s,
+                "preparation_elapsed_s": (
+                    round(float(item.get("preparation_elapsed_s")), 1)
+                    if item.get("preparation_elapsed_s") is not None else None
+                ),
                 "elapsed_s": round(elapsed_s, 1),
                 "questions_per_minute": round(questions_per_minute, 2),
                 "avg_seconds_per_question": round(average_s, 1) if average_s is not None else None,
