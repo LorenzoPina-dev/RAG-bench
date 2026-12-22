@@ -304,64 +304,46 @@ def test_query_processing_runs_once_across_chunking_configurations(
     ]
 
 
-def test_query_processing_validation_winner_is_collected_from_retrieval_frontier():
+def test_query_processing_freezes_the_full_independent_grid_without_ranking():
     from ragbench.experiments.multiphase import collect_selected_configurations
 
     tree = {
         "phase": "query_processing",
+        "selection": [
+            {
+                "configuration_id": "qp-rewriting",
+                "strategy": "rewriting",
+                "mean": 0.99,
+                "rank": 1,
+            }
+        ],
         "next": {
-            "phase": "chunking",
-            "branches": [
+            "phase": "retrieval",
+            "selection": [
                 {
-                    "experiment_id": "chunker-a",
-                    "result": {
-                        "phase": "embedding",
-                        "query_processing_selection": [
-                            {
-                                "configuration_id": "qp-rewriting",
-                                "strategy": "rewriting",
-                                "mean": 0.81,
-                                "direction": "max",
-                                "rank": 1,
-                            }
-                        ],
-                        "branches": [
-                            {
-                                "configuration_id": "qp-rewriting",
-                                "result": {"phase": "retrieval"},
-                            }
-                        ],
-                    },
-                },
-                {
-                    "experiment_id": "chunker-b",
-                    "result": {
-                        "phase": "embedding",
-                        "query_processing_selection": [
-                            {
-                                "configuration_id": "qp-rewriting",
-                                "strategy": "rewriting",
-                                "mean": 0.93,
-                                "direction": "max",
-                                "rank": 1,
-                            },
-                            {
-                                "configuration_id": "qp-hyde",
-                                "strategy": "hyde",
-                                "mean": 0.88,
-                                "direction": "max",
-                                "rank": 1,
-                            },
-                        ],
-                    },
-                },
+                    "configuration_id": "retrieval-best",
+                    "strategy": "sparse",
+                    "mean": 0.95,
+                    "rank": 1,
+                }
             ],
         },
     }
 
-    selected = collect_selected_configurations(tree)
+    selected = collect_selected_configurations(
+        tree,
+        configuration_plan={
+            "query_processing": ["qp-none", "qp-rewriting", "qp-hyde"]
+        },
+    )
 
-    assert selected["query_processing"] == ["qp-rewriting", "qp-hyde"]
+    # The QP metric/rank in the tree is deliberately ignored: every configured
+    # combination is carried into confirmation as an independent experiment.
+    assert selected["query_processing"] == [
+        "qp-none", "qp-rewriting", "qp-hyde"
+    ]
+    assert selected["retrieval"] == ["retrieval-best"]
+
 
 
 def test_explicit_single_chunking_baseline_does_not_require_ranking_metrics(tmp_path):
@@ -584,21 +566,19 @@ def test_confirmation_run_catalog_aggregates_branch_artifacts_once(tmp_path):
 
 
 
-def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_ids(
+def test_validation_freezes_full_query_processing_grid_without_cartesian_product(
     tmp_path, monkeypatch
 ):
     from types import SimpleNamespace
 
     import ragbench.api as api
     import ragbench.experiments.multiphase as multiphase
-    from ragbench.core.configuration import (
-        BenchmarkConfig,
-        ExperimentSettings,
-    )
+    from ragbench.core.configuration import BenchmarkConfig, ExperimentSettings
     from ragbench.experiments.phase_engines import _query_processing_input_id
+    from ragbench.experiments.runner import _default_upstream_configuration_id
 
     settings = ExperimentSettings(
-        name="integration",
+        name="independent-query-processing-validation",
         output_dir=str(tmp_path),
         seed=7,
         mode="staged",
@@ -624,7 +604,9 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
                 "rewriting": {"num_rewrites": [1, 2]},
                 "hyde": {"hypothetical_document_count": [1]},
             },
-            "retrieval": {"sparse": {"top_k": [1, 3], "algorithm": ["BM25"]}},
+            "retrieval": {
+                "sparse": {"top_k": [1, 3], "algorithm": ["BM25"]}
+            },
             "reranking": {},
             "prompting": {},
         },
@@ -636,55 +618,28 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
             task_id="task-1", sample_id="task-1", question="What is the answer?"
         )
     ]
-    monkeypatch.setattr(multiphase, "load_benchmark_config", lambda config_dir=None: benchmark)
+    monkeypatch.setattr(
+        multiphase, "load_benchmark_config", lambda config_dir=None: benchmark
+    )
     monkeypatch.setattr(api, "load_samples", lambda *args, **kwargs: list(samples))
 
-    qp_rows = {
-        row["configuration_id"]: row
-        for row in generate_phase_configs(benchmark, "query_processing")
-    }
-    retrieval_rows = {
-        row["configuration_id"]: row
-        for row in generate_phase_configs(benchmark, "retrieval")
-    }
-    rewriting_rows = sorted(
-        (row for row in qp_rows.values() if row["strategy"] == "rewriting"),
-        key=lambda row: row["configuration"]["num_rewrites"],
-    )
-    rewriting_weak = rewriting_rows[0]["configuration_id"]
-    rewriting_strong = rewriting_rows[1]["configuration_id"]
-    hyde_id = next(
-        row["configuration_id"]
-        for row in qp_rows.values()
-        if row["strategy"] == "hyde"
+    qp_rows = generate_phase_configs(benchmark, "query_processing")
+    retrieval_rows = generate_phase_configs(benchmark, "retrieval")
+    qp_ids = [row["configuration_id"] for row in qp_rows]
+    none_or_default_qp_id = _default_upstream_configuration_id(
+        "query_processing", benchmark, "techqa"
     )
     sparse_small = next(
         row["configuration_id"]
-        for row in retrieval_rows.values()
+        for row in retrieval_rows
         if row["configuration"]["top_k"] == 1
     )
     sparse_large = next(
         row["configuration_id"]
-        for row in retrieval_rows.values()
+        for row in retrieval_rows
         if row["configuration"]["top_k"] == 3
     )
-    validation_qp_scores = {
-        rewriting_weak: 0.4,
-        rewriting_strong: 0.9,
-        hyde_id: 0.7,
-    }
-    # Cross-branch validation winners differ by upstream technique. The frozen
-    # retrieval selection must still collapse to one best configuration per
-    # technique (sparse) instead of testing both winners.
-    validation_retrieval_scores = {
-        rewriting_strong: {sparse_small: 0.98, sparse_large: 0.86},
-        hyde_id: {sparse_small: 0.40, sparse_large: 0.99},
-    }
-    confirmation_qp_scores = {
-        rewriting_weak: 0.99,
-        rewriting_strong: 0.1,
-        hyde_id: 0.8,
-    }
+
     calls = []
 
     def fake_run_benchmark_phase(
@@ -720,54 +675,73 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
             )
         ]
         split_role = store.metadata.get("split_role")
-        calls.append(
-            {
-                "split_role": split_role,
-                "phase": phase,
-                "configuration_ids": [row["configuration_id"] for row in rows],
-                "upstream": upstream_configuration_id,
-                "experiment_id": store.experiment_id,
-            }
-        )
+        calls.append({
+            "split_role": split_role,
+            "phase": phase,
+            "configuration_ids": [row["configuration_id"] for row in rows],
+            "upstream": upstream_configuration_id,
+            "experiment_id": store.experiment_id,
+        })
         expected_examples = {
             str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
             for sample in phase_samples
         }
         if phase == "query_processing":
-            input_id = _query_processing_input_id(
-                phase_samples, benchmark_config
-            )
+            input_id = _query_processing_input_id(phase_samples, benchmark_config)
             transformed_rows = []
             metrics = []
             for row in rows:
-                config_id = row["configuration_id"]
                 for sample in phase_samples:
                     example_id = str(
                         getattr(sample, "task_id", "")
                         or getattr(sample, "sample_id", "")
                     )
                     transformed_rows.append({
-                        "configuration_id": config_id,
+                        "configuration_id": row["configuration_id"],
                         "example_id": example_id,
                         "original_query": sample.question,
-                        "transformed_query": f"transformed-{config_id}",
+                        "transformed_query": (
+                            sample.question
+                            if row["strategy"] == "none"
+                            else f"transformed-{row['configuration_id']}"
+                        ),
                         "subquestions": None,
                     })
                     metrics.append({
-                        "configuration_id": config_id,
+                        "configuration_id": row["configuration_id"],
                         "example_id": example_id,
                         "phase": "query_processing",
                         "strategy": row["strategy"],
                         "status": "completed",
-                        "metrics": {"query_processing": {"transform_success": 1.0}},
+                        "metrics": {
+                            "query_processing": {
+                                "transform_attempted": (
+                                    0.0 if row["strategy"] == "none" else 1.0
+                                ),
+                                "transform_success": (
+                                    None if row["strategy"] == "none" else 1.0
+                                ),
+                                "transform_status": (
+                                    "passthrough"
+                                    if row["strategy"] == "none"
+                                    else "succeeded"
+                                ),
+                            }
+                        },
                     })
             store.write_parquet(
-                "query_processing", "transformed_queries", transformed_rows,
-                configuration_id="qp-fingerprint", input_artifact_ids=[input_id],
+                "query_processing",
+                "transformed_queries",
+                transformed_rows,
+                configuration_id="qp-fingerprint",
+                input_artifact_ids=[input_id],
             )
             artifact_id = store.write_parquet(
-                "query_processing", "metrics", metrics,
-                configuration_id="qp-fingerprint", input_artifact_ids=[input_id],
+                "query_processing",
+                "metrics",
+                metrics,
+                configuration_id="qp-fingerprint",
+                input_artifact_ids=[input_id],
             )
             return {
                 "experiment_id": store.experiment_id,
@@ -780,23 +754,11 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
         assert phase == "retrieval"
         assert stage_inputs is not None
         assert set(stage_inputs) == {0}
-        assert upstream_configuration_id in qp_rows
-        scores = (
-            confirmation_qp_scores
-            if split_role == "confirmation"
-            else validation_qp_scores
-        )
+        # QP is not fanned out: retrieval consumes one neutral/default input.
+        assert upstream_configuration_id == none_or_default_qp_id
         metrics = []
         for row in rows:
-            config_id = row["configuration_id"]
-            if split_role == "confirmation":
-                score = scores[upstream_configuration_id] + (
-                    0.05 if config_id == sparse_large else 0.0
-                )
-            else:
-                score = validation_retrieval_scores.get(
-                    upstream_configuration_id, {}
-                ).get(config_id, scores[upstream_configuration_id])
+            score = 0.9 if row["configuration_id"] == sparse_large else 0.4
             for sample in phase_samples:
                 example_id = str(
                     getattr(sample, "task_id", "")
@@ -804,7 +766,7 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
                 )
                 assert example_id in expected_examples
                 metrics.append({
-                    "configuration_id": config_id,
+                    "configuration_id": row["configuration_id"],
                     "example_id": example_id,
                     "phase": "retrieval",
                     "strategy": row["strategy"],
@@ -816,13 +778,15 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
                     },
                 })
         artifact_id = store.write_parquet(
-            "retrieval", "metrics", metrics,
+            "retrieval",
+            "metrics",
+            metrics,
             configuration_id="retrieval-fingerprint",
             input_artifact_ids=[str(value) for value in stage_input_artifact_ids],
         )
         return {
             "experiment_id": store.experiment_id,
-            "phase": phase,
+            "phase": "retrieval",
             "results": [],
             "artifact_id": artifact_id,
             "directory": str(store.root),
@@ -842,10 +806,9 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
     )
 
     selected = result["selected_configurations"]
-    assert selected["query_processing"] == [rewriting_strong, hyde_id]
+    # All QP configurations are frozen as a grid; none is declared the winner.
+    assert selected["query_processing"] == qp_ids
     assert selected["retrieval"] == [sparse_large]
-    assert rewriting_weak not in selected["query_processing"]
-    assert sparse_small not in selected["retrieval"]
 
     validation_calls = [
         call for call in calls if call["split_role"] == "comparison"
@@ -853,43 +816,49 @@ def test_validation_freezes_per_strategy_winners_and_confirmation_uses_frozen_id
     confirmation_calls = [
         call for call in calls if call["split_role"] == "confirmation"
     ]
-    assert sorted(
-        call["upstream"] for call in validation_calls
-        if call["phase"] == "retrieval"
-    ) == sorted([rewriting_weak, rewriting_strong, hyde_id])
-    assert sorted(
-        call["upstream"] for call in confirmation_calls
-        if call["phase"] == "retrieval"
-    ) == sorted([rewriting_strong, hyde_id])
-    confirmation_phase_ids = {
-        call["phase"]: call["configuration_ids"]
-        for call in confirmation_calls
+    validation_qp_calls = [
+        call for call in validation_calls
         if call["phase"] == "query_processing"
-    }
-    assert sorted(confirmation_phase_ids["query_processing"]) == sorted(
-        [rewriting_strong, hyde_id]
+    ]
+    confirmation_qp_calls = [
+        call for call in confirmation_calls
+        if call["phase"] == "query_processing"
+    ]
+    assert len(validation_qp_calls) == len(samples)
+    assert len(confirmation_qp_calls) == len(samples)
+    assert validation_qp_calls[0]["configuration_ids"] == qp_ids
+    assert confirmation_qp_calls[0]["configuration_ids"] == qp_ids
+
+    # Exactly one retrieval execution in validation and one in confirmation:
+    # there is no query-processing x retrieval Cartesian product.
+    validation_retrieval_calls = [
+        call for call in validation_calls if call["phase"] == "retrieval"
+    ]
+    confirmation_retrieval_calls = [
+        call for call in confirmation_calls if call["phase"] == "retrieval"
+    ]
+    assert len(validation_retrieval_calls) == len(samples)
+    assert len(confirmation_retrieval_calls) == len(samples)
+    assert all(
+        call["upstream"] == none_or_default_qp_id
+        for call in validation_retrieval_calls + confirmation_retrieval_calls
     )
     assert all(
         call["configuration_ids"] == [sparse_large]
-        for call in confirmation_calls
-        if call["phase"] == "retrieval"
+        for call in confirmation_retrieval_calls
     )
 
     validation_tree = result["validation"]["tree"]
-    qp_selection = validation_tree["selection"]
-    assert [row["configuration_id"] for row in qp_selection] == [
-        rewriting_strong,
-        hyde_id,
-    ]
-    assert all(row["primary_metric"] == "s_ndcg" for row in qp_selection)
+    assert "selection" not in validation_tree
+    assert "query_processing_selection" not in str(validation_tree)
     assert result["frozen_selection"]["selected_configurations"] == selected
-    assert result["selection_id"] == result["frozen_selection"]["selection_id"]
     assert result["confirmation"]["experiment_id"] == "confirmation-run"
     confirmation_metadata = (
         tmp_path / "confirmation-run" / "metadata.json"
     ).read_text(encoding="utf-8")
     assert "validation-run" in confirmation_metadata
     assert "validation_selection_id" in confirmation_metadata
+
 
 
 def test_collect_selected_configurations_keeps_best_per_phase_strategy():
