@@ -1578,7 +1578,7 @@ def run_benchmark_candidates(
                     selected_qp = explicit or select_upstream_configurations(
                         synthetic_records,
                         selection_phase,
-                        _selection_policy(effective_selection[selection_phase]),
+                        _selection_policy(effective_selection, selection_phase),
                     )
                 nodes[parent_index]["query_processing_selection"] = selected_qp
                 if len(parent_states) > 1 and not any(
