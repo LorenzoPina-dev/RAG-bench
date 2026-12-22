@@ -30,7 +30,6 @@ from .upstream_selection import SelectionPolicy, select_upstream_configurations
 _SELECTABLE_PHASES = (
     "chunking",
     "embedding",
-    "query_processing",
     "retrieval",
     "reranking",
     "prompting",
@@ -370,9 +369,10 @@ def run_benchmark_candidates(
 ) -> dict[str, Any]:
     """Run phases sequentially, branching on top/best_k/all upstream results.
 
-    Selection keys identify the source phase: chunking, embedding,
-    query_processing, retrieval, reranking or prompting. The next consuming
-    phase runs once per selected upstream configuration, with an isolated
+    Selection keys identify branching prerequisite phases: chunking, embedding,
+    retrieval, reranking or prompting. Query Processing is an independent grid;
+    it is executed once and never creates branches for downstream phases.
+    The next consuming phase runs once per selected upstream configuration, with an isolated
     artifact store for each branch.
     """
     from ragbench.api import load_samples
@@ -465,7 +465,7 @@ def run_benchmark_candidates(
     elif selection_experiment_id:
         raise ValueError("selection_experiment_id is only valid for confirmation/test runs.")
     split = benchmark.settings.split_roles[split_role]
-    allowed_selection_phases = set(_SELECTABLE_PHASES) - {"query_processing"}
+    allowed_selection_phases = set(_SELECTABLE_PHASES)
     unknown_selection_phases = set(selection or {}) - allowed_selection_phases
     if unknown_selection_phases:
         raise ValueError(
@@ -507,7 +507,7 @@ def run_benchmark_candidates(
             "aggregation_scope": "all_tasks_and_active_prerequisite_branches_before_next_phase",
             "query_processing_execution": "independent_once_before_chunking_and_embedding",
             "query_processing_reuse": "precomputed_transforms_inherited_by_retrieval_branches",
-            "query_processing_selection": "none_all_configurations_run_as_independent_level",
+            "query_processing_ranking": "disabled_all_configurations_run_as_independent_level",
             "aggregation": "mean_median_std_min_max_per_metric",
             "gold_variants": "kept_separate_per_annotator",
         },
