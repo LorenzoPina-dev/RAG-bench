@@ -1634,9 +1634,15 @@ def run_benchmark_phase(
             {
                 "configuration_id": configuration_id,
                 "example_id": str(
-                    detail.get("task_id") or detail.get("sample_id") or ""
+                    detail.get("task_id")
+                    or detail.get("sample_id")
+                    or detail.get("example_id")
+                    or ""
                 ),
-                "question_id": int(detail.get("question_id", index)),
+                "question_id": int(
+                    detail.get("question_id")
+                    if detail.get("question_id") is not None else index
+                ),
                 "detail_json": json.dumps(
                     dict(detail),
                     ensure_ascii=False,
