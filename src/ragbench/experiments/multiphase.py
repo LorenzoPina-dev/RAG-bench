@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from ragbench.core import generate_phase_configs, load_benchmark_config, preflight
-from ragbench.evaluation.metric_contract import extract_metric
 from ragbench.experiments.scheduler import ordered_phases
 from ragbench.storage.manager import ExperimentStore
 from ragbench.utils.hashing import stable_hash
