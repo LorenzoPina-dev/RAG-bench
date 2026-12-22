@@ -300,7 +300,7 @@
       <section class="bench-panel">
         <div class="panel-head">
           <div>
-            <h3>Stato e Metriche per Fase ${data.active || counts.running > 0 ? '<span class="live-dot" title="Aggiornamento live"></span>' : ''}</h3>
+            <h3>Stato e Metriche per Fase ${data.active || counts.running > 0 || questionProgressActive ? '<span class="live-dot" title="Aggiornamento live"></span>' : ''}</h3>
             <p class="panel-sub">Avanzamento e miglior punteggio ottenuto per ogni fase del run</p>
           </div>
           <span class="soft-tag">${data.active || counts.running > 0 || questionProgressActive ? 'Live · 2s' : 'Snapshot'}</span>
