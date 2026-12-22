@@ -169,6 +169,7 @@ def _experiment_summary(
         snapshot = ds.progress_snapshot(root, experiment_id)
         rows = snapshot.get("rows") or []
         nodes = snapshot.get("nodes") or []
+        task_shards = snapshot.get("task_shards") or []
         stores = snapshot.get("stores", 0)
         completed = sum(int(row.get("completed") or 0) for row in rows)
         total = sum(int(row.get("total") or 0) for row in rows)
@@ -186,6 +187,7 @@ def _experiment_summary(
         "nodes": len(nodes),
         "percent": percent,
         "progress_rows": rows,
+        "task_shards": task_shards if include_progress else [],
         "metadata": metadata,
     }
 
@@ -724,6 +726,7 @@ def create_app(
                 "seed": metadata.get("seed") if metadata.get("seed") is not None else summary.get("seed"),
                 "created_at": metadata.get("created_at") or summary.get("created_at"),
                 "stores": snapshot.get("stores", 0),
+                "task_shards": snapshot.get("task_shards") or [],
             },
             "banner": {
                 "title": f"Benchmark {metadata.get('subset') or summary.get('subset') or 'rag'} · {experiment_id.rsplit('_', 1)[-1]}",
@@ -733,8 +736,10 @@ def create_app(
                 "counts": counts,
                 "total": total_configs,
                 "detail": (
-                    f"{completed_nodes} di {total_configs} configurazioni · "
-                    f"{counts['running']} in corso · {counts['failed']} errori"
+                    f"{completed_nodes} di {total_configs} nodi configurazione · "
+                    f"{counts['running']} in corso · {counts['failed']} errori · "
+                    f"{sum(int(item.get('completed') or 0) for item in (snapshot.get('task_shards') or []))} "
+                    f"task-shard completati"
                 ),
             },
             "kpis": kpis,
@@ -748,6 +753,7 @@ def create_app(
                     "embedding_chunker_coverage"
                 ) or {"expected": 0, "embedded": 0, "missing": [], "chunkers": []},
                 "branch_failures": analytics.get("branch_failures") or [],
+                "task_shards": snapshot.get("task_shards") or [],
                 "analytics_error": analytics_error,
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             },
@@ -1547,6 +1553,7 @@ def create_app(
                 "stores": summary["stores"],
                 "nodes": summary["nodes"],
                 "progress_rows": summary["progress_rows"],
+                "task_shards": summary.get("task_shards") or [],
             })
         phase_metrics: list[dict[str, Any]] = []
         active_run = any(not state.get("finished") for state in ds._ACTIVE.values())
@@ -1634,7 +1641,9 @@ def create_app(
     def _find_artifact(experiment_id: str, artifact_id: str) -> tuple[Path, dict[str, Any]]:
         from ragbench.experiments import runtime as ds
 
-        for store_path, metadata in ds._stores(root, experiment_id):
+        for store_path, metadata in ds._stores(
+            root, experiment_id, include_task_shards=True
+        ):
             for stage_key, stage in (metadata.get("stages") or {}).items():
                 if str(stage.get("artifact_id")) != artifact_id:
                     continue
