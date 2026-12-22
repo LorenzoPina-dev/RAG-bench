@@ -568,6 +568,7 @@
           timings: record.timings || {},
           metrics: record.metrics || {},
           task_shard_experiment_id: record.task_shard_experiment_id || null,
+          execution_mode: record.execution_mode || 'legacy_or_unknown',
           task_shard_status: record.task_shard_status || null,
           task_shard_index_artifact_id: record.task_shard_index_artifact_id || null,
           task_shard_artifact_ids: record.task_shard_artifact_ids || [],
@@ -580,12 +581,14 @@
               ? Number(record.execution_time_s).toFixed(3) + ' s'
               : 'Tempi non registrati'
           )) + '</small></summary>' +
-          '<div class="flow-trace-artifacts"><b>Shard domanda</b> ' +
-          (record.task_shard_experiment_id
-            ? '<code>' + dom.esc(record.task_shard_experiment_id) + '</code> · ' +
-              dom.esc(record.task_shard_status || 'persistito') +
-              ' · ' + String((record.task_shard_artifact_ids || []).length) + ' artefatti'
-            : '<span class="flow-muted">Shard non disponibile (artefatto legacy)</span>') +
+          '<div class="flow-trace-artifacts"><b>Esecuzione</b> ' +
+          (record.execution_mode === 'cohort_batch'
+            ? '<span>Batch sull’intera coorte · metriche e vettori per domanda</span>'
+            : record.task_shard_experiment_id
+              ? '<code>' + dom.esc(record.task_shard_experiment_id) + '</code> · ' +
+                dom.esc(record.task_shard_status || 'persistito') +
+                ' · ' + String((record.task_shard_artifact_ids || []).length) + ' artefatti'
+              : '<span class="flow-muted">Traccia legacy senza shard</span>') +
           '</div><div class="flow-trace-artifacts"><b>Artefatti</b> ' +
           (artifactLinks || '<span class="flow-muted">Nessun riferimento</span>') +
           '</div><pre>' + dom.esc(JSON.stringify(detail, null, 2)) + '</pre></details>';
