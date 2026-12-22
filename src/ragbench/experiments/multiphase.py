@@ -283,6 +283,7 @@ def _initialize_question_progress(
     statuses = {task_id: "pending" for task_id in task_ids}
     item = {
         "status": "running" if task_ids else "completed",
+        "stage": "preparing_inputs" if task_ids else "completed",
         "task_ids": task_ids,
         "total": len(task_ids),
         "statuses": statuses,
@@ -319,6 +320,7 @@ def _update_question_progress(
     timestamp = now or datetime.now(timezone.utc)
     timestamp_text = timestamp.isoformat()
     if status == "running":
+        item["stage"] = "processing_questions"
         statuses[task_id] = "running"
         item.setdefault("task_started_at", {})[task_id] = timestamp_text
         item["current_task_id"] = task_id
@@ -344,6 +346,7 @@ def _update_question_progress(
                 "failed" if any(value == "failed" for value in statuses.values())
                 else "completed"
             )
+            item["stage"] = item["status"]
             item["ended_at"] = timestamp_text
         else:
             item["status"] = "running"
@@ -374,9 +377,121 @@ def _stop_question_progress(
             task_statuses[task_id] = "skipped"
     item["current_task_id"] = None
     item["status"] = "failed"
+    item["stage"] = "failed"
     item["ended_at"] = timestamp
     item["updated_at"] = timestamp
     store._save_metadata()
+
+
+
+def _set_question_progress_stage(
+    store: ExperimentStore,
+    phase: str,
+    stage: str,
+    *,
+    now: datetime | None = None,
+) -> None:
+    item = (store.metadata.get("question_progress") or {}).get(phase)
+    if not isinstance(item, dict):
+        return
+    item["stage"] = stage
+    item["updated_at"] = (now or datetime.now(timezone.utc)).isoformat()
+    store._save_metadata()
+
+
+def _record_task_id(record: Mapping[str, Any]) -> str:
+    metadata = record.get("metadata")
+    metadata = metadata if isinstance(metadata, Mapping) else {}
+    return str(
+        record.get("task_id")
+        or record.get("example_id")
+        or metadata.get("task_id")
+        or ""
+    )
+
+
+def _slice_question_phase_context(
+    context: Mapping[str, Any],
+    sample: Any,
+    question_index: int,
+) -> dict[str, Any]:
+    """Slice the already-loaded cohort inputs without reading any Parquet file."""
+    task_id = _question_task_id(sample)
+    chunk_source = context.get("chunk_input")
+    chunk_input = None
+    chunk_ids: set[str] = set()
+    if chunk_source is not None:
+        local_chunks = [
+            dict(row)
+            for row in (chunk_source.get("records") or [])
+            if _record_task_id(row) == task_id
+        ]
+        chunk_ids = {
+            str(row.get("chunk_id") or "")
+            for row in local_chunks
+            if row.get("chunk_id")
+        }
+        if not local_chunks or not chunk_ids:
+            raise ValueError(
+                f"Preloaded chunk artifacts contain no chunks for task {task_id!r}."
+            )
+        chunk_input = {**dict(chunk_source), "records": local_chunks}
+
+    stage_source = context.get("stage_input")
+    stage_input = None
+    if stage_source is not None:
+        records_by_question = stage_source.get("records") or {}
+        question_records = records_by_question.get(question_index)
+        if question_records is None:
+            question_records = records_by_question.get(str(question_index))
+        if question_records is None:
+            raise ValueError(
+                f"Preloaded stage inputs have no entry for question index {question_index}."
+            )
+        stage_input = {
+            **dict(stage_source),
+            "records": {0: question_records},
+        }
+
+    embedding_source = context.get("embedding_input")
+    embedding_input = None
+    if embedding_source is not None:
+        if not chunk_ids:
+            raise ValueError(
+                f"Embedding inputs for task {task_id!r} have no matching selected chunks."
+            )
+        local_vectors = [
+            dict(row)
+            for row in (embedding_source.get("records") or [])
+            if str(row.get("chunk_id") or "") in chunk_ids
+        ]
+        vector_ids = [str(row.get("chunk_id") or "") for row in local_vectors]
+        if set(vector_ids) != chunk_ids or len(vector_ids) != len(set(vector_ids)):
+            raise ValueError(
+                f"Preloaded embeddings do not form a one-to-one match for task {task_id!r}."
+            )
+        local_query_vectors = [
+            dict(row)
+            for row in (embedding_source.get("query_records") or [])
+            if _record_task_id(row) == task_id
+        ]
+        all_query_vectors = embedding_source.get("query_records") or []
+        if all_query_vectors and len(local_query_vectors) != 1:
+            raise ValueError(
+                f"Expected exactly one preloaded query embedding for task {task_id!r}; "
+                f"found {len(local_query_vectors)}."
+            )
+        embedding_input = {
+            **dict(embedding_source),
+            "records": local_vectors,
+            "query_records": local_query_vectors,
+        }
+
+    return {
+        "chunk_input": chunk_input,
+        "stage_input": stage_input,
+        "embedding_input": embedding_input,
+    }
 
 
 def _finite_number(value: Any) -> float | None:
@@ -845,6 +960,8 @@ def run_benchmark_candidates(
         index: int,
         chunk_configuration_id: str | None,
         upstream_ids: Mapping[str, str] | None,
+        *,
+        input_context: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         phase = requested[index]
         shard_map = dict(
@@ -860,7 +977,7 @@ def run_benchmark_candidates(
                 f"Cannot aggregate {phase}: {len(missing)} task shards are missing; "
                 f"first missing task={missing[0]!r}."
             )
-        context = _phase_input_context(
+        context = dict(input_context) if input_context is not None else _phase_input_context(
             store, phase, chunk_configuration_id, upstream_ids
         )
         input_ids = context["artifact_input_ids"]
@@ -1242,6 +1359,9 @@ def run_benchmark_candidates(
         chunk_configuration_id: str | None,
         upstream_ids: Mapping[str, str] | None,
         sample: Any,
+        *,
+        input_context: Mapping[str, Any] | None = None,
+        question_index: int = 0,
     ) -> dict[str, Any]:
         phase = requested[index]
         task_id = str(
@@ -1285,30 +1405,43 @@ def run_benchmark_candidates(
         shard._save_metadata()
 
         try:
-            chunk_input = None
-            if phase in {"embedding", "retrieval", "reranking", "prompting"}:
-                chunk_input = prepare_chunk_input(
-                    shard, [sample], subset, chunk_configuration_id,
-                    allow_task_subset=True,
-                )
-            stage_input = prepare_stage_inputs(
-                shard, phase, [sample], benchmark, subset, chunk_input, upstream_ids,
-                allow_task_subset=True,
-            )
-            embedding_input = None
             phase_needs_embeddings = (
                 (phase == "retrieval" and retrieval_needs_embeddings)
                 or (phase == "prompting" and prompting_needs_embeddings)
             )
-            if phase_needs_embeddings:
-                if chunk_input is None:
-                    raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
-                from .phase_engines import prepare_embedding_input
-                embedding_input = prepare_embedding_input(
-                    shard, [sample], chunk_input,
-                    configuration_id=(upstream_ids or {}).get("embedding"),
+            if input_context is None:
+                # Compatibility path for callers that execute one isolated task.
+                chunk_input = None
+                if phase in {"embedding", "retrieval", "reranking", "prompting"}:
+                    chunk_input = prepare_chunk_input(
+                        shard, [sample], subset, chunk_configuration_id,
+                        allow_task_subset=True,
+                    )
+                stage_input = prepare_stage_inputs(
+                    shard, phase, [sample], benchmark, subset, chunk_input, upstream_ids,
                     allow_task_subset=True,
                 )
+                embedding_input = None
+                if phase_needs_embeddings:
+                    if chunk_input is None:
+                        raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
+                    from .phase_engines import prepare_embedding_input
+                    embedding_input = prepare_embedding_input(
+                        shard, [sample], chunk_input,
+                        configuration_id=(upstream_ids or {}).get("embedding"),
+                        allow_task_subset=True,
+                    )
+            else:
+                sliced_inputs = _slice_question_phase_context(
+                    input_context, sample, question_index
+                )
+                chunk_input = sliced_inputs["chunk_input"]
+                stage_input = sliced_inputs["stage_input"]
+                embedding_input = sliced_inputs["embedding_input"]
+                if phase_needs_embeddings and embedding_input is None:
+                    raise ValueError(
+                        "Dense/Hybrid execution requires preloaded embedding artifacts."
+                    )
             stage_source = {
                 "retrieval": "query_processing",
                 "reranking": "retrieval",
