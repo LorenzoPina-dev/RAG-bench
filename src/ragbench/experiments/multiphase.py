@@ -1260,6 +1260,22 @@ def run_benchmark_candidates(
                         else []
                     )
                 ]
+            task_position = {task_id: position for position, task_id in enumerate(task_ids)}
+            for artifact_rows in artifacts.values():
+                for artifact_record in artifact_rows:
+                    record_task_id = str(
+                        artifact_record.get("task_id")
+                        or artifact_record.get("example_id")
+                        or ""
+                    )
+                    if record_task_id in task_position and artifact_record.get("question_id") is not None:
+                        artifact_record["question_id"] = task_position[record_task_id]
+                    metadata_value = artifact_record.get("metadata")
+                    if isinstance(metadata_value, Mapping) and record_task_id in task_position:
+                        metadata_copy = dict(metadata_value)
+                        if "question_id" in metadata_copy:
+                            metadata_copy["question_id"] = task_position[record_task_id]
+                        artifact_record["metadata"] = metadata_copy
             metrics = [
                 {
                     **dict(record),
@@ -1360,6 +1376,32 @@ def run_benchmark_candidates(
                 })
             if not any(result["dettagli"] for result in aggregated_results):
                 raise ValueError(f"No per-task detail artifacts were found for {phase} aggregation.")
+            import json
+            for result in aggregated_results:
+                configuration_id = str((result.get("config") or {}).get("nome") or "")
+                detail_rows = [
+                    {
+                        "configuration_id": configuration_id,
+                        "example_id": str(
+                            detail.get("task_id") or detail.get("sample_id") or ""
+                        ),
+                        "question_id": task_ids.index(str(
+                            detail.get("task_id") or detail.get("sample_id") or ""
+                        )) if str(detail.get("task_id") or detail.get("sample_id") or "") in task_ids else None,
+                        "detail_json": json.dumps(
+                            dict(detail), ensure_ascii=False, default=str,
+                            separators=(",", ":"),
+                        ),
+                    }
+                    for detail in (result.get("dettagli") or [])
+                ]
+                store.write_parquet(
+                    phase,
+                    f"technique_details_{configuration_id}",
+                    detail_rows,
+                    configuration_id=configuration_id,
+                    input_artifact_ids=input_ids,
+                )
             _write_stage(
                 store,
                 phase,
