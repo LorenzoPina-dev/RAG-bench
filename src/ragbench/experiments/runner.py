@@ -934,9 +934,8 @@ def _run_question_major_phase(
                 if chunk_id in vectors_by_chunk_id
             ]
     
-            # Build every required Qdrant index before running any technique for
-            # this question. top_k and fusion settings are retriever parameters,
-            # not index properties, so compatible configs reuse the same index.
+            # Build the single index required by this technique for this
+            # question. The technique is held constant across the whole cohort.
             vector_similarities = sorted({
                 str(cfg.retrieval_similarity or "cosine")
                 for cfg in configs
@@ -1251,7 +1250,7 @@ def _run_question_major_phase(
                 alignment_cache=alignment_cache,
                 task_metric_cache=task_metric_cache,
             )
-            result["question_major_execution"] = {
+            result["configuration_major_execution"] = {
                 "execution_order": "configuration_then_question",
                 "index_scope": "one_physical_index_per_question",
                 "vector_indexes_built_per_question": vector_similarity_count,
