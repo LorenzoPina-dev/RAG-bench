@@ -701,7 +701,7 @@ def run_benchmark_candidates(
                     token = key.lower()
                     is_additive = (
                         token in {"tasks", "chunks", "num_chunks"}
-                        or token.startswith(("total_", "num_", "count_"))
+                        or token.startswith(("total_", "num_", "count_", "n_"))
                         or token.endswith(("_count", "_calls", "_created", "_invalid"))
                         or any(part in token for part in additive_tokens)
                     )
