@@ -57,6 +57,7 @@ def test_experiment_store_caches_immutable_parquet_reads_and_returns_copies(tmp_
 def test_experiment_store_read_cache_uses_artifact_identity(tmp_path, monkeypatch):
     store = ExperimentStore(tmp_path, "read-cache-identity")
     store.write_parquet("retrieval", "metrics", [{"task_id": "task-1"}])
+    manager_module._PARQUET_READ_CACHE.clear()
     original_read = manager_module.read_records
     calls = []
 
@@ -68,4 +69,24 @@ def test_experiment_store_read_cache_uses_artifact_identity(tmp_path, monkeypatc
     store.read_parquet("retrieval", "metrics")
     store.read_parquet("retrieval", "metrics")
 
-    assert len(calls) <= 1
+    assert len(calls) == 1
+
+
+
+def test_experiment_store_batches_manifest_writes(tmp_path, monkeypatch):
+    store = ExperimentStore(tmp_path, "manifest-batch")
+    original_write = manager_module.write_json_mapping
+    writes = []
+
+    def counted_write(path, payload):
+        writes.append(str(path))
+        return original_write(path, payload)
+
+    monkeypatch.setattr(manager_module, "write_json_mapping", counted_write)
+    with store.batch_metadata_writes():
+        store.write_parquet("chunking", "chunks", [{"task_id": "task-1"}])
+        store.write_parquet("embedding", "vectors", [{"task_id": "task-1"}])
+
+    assert len(writes) == 1
+    assert "chunking/chunks" in store.metadata["stages"]
+    assert "embedding/vectors" in store.metadata["stages"]
