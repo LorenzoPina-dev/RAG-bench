@@ -55,6 +55,82 @@ def test_branch_id_is_stable_and_separates_upstream_configurations():
     assert first != _branch_id("experiment", "chunking", "config-b")
 
 
+def test_query_processing_runs_before_prerequisite_branching_phases():
+    from ragbench.experiments.multiphase import _independent_phase_order
+
+    assert _independent_phase_order(
+        ("chunking", "embedding", "query_processing", "retrieval")
+    ) == (
+        "query_processing",
+        "chunking",
+        "embedding",
+        "retrieval",
+    )
+    assert _independent_phase_order(
+        ("chunking", "retrieval")
+    ) == ("chunking", "retrieval")
+
+
+def test_query_processing_validation_winner_is_collected_from_retrieval_frontier():
+    from ragbench.experiments.multiphase import collect_selected_configurations
+
+    tree = {
+        "phase": "query_processing",
+        "next": {
+            "phase": "chunking",
+            "branches": [
+                {
+                    "experiment_id": "chunker-a",
+                    "result": {
+                        "phase": "embedding",
+                        "query_processing_selection": [
+                            {
+                                "configuration_id": "qp-rewriting",
+                                "strategy": "rewriting",
+                                "mean": 0.81,
+                                "direction": "max",
+                                "rank": 1,
+                            }
+                        ],
+                        "branches": [
+                            {
+                                "configuration_id": "qp-rewriting",
+                                "result": {"phase": "retrieval"},
+                            }
+                        ],
+                    },
+                },
+                {
+                    "experiment_id": "chunker-b",
+                    "result": {
+                        "phase": "embedding",
+                        "query_processing_selection": [
+                            {
+                                "configuration_id": "qp-rewriting",
+                                "strategy": "rewriting",
+                                "mean": 0.93,
+                                "direction": "max",
+                                "rank": 1,
+                            },
+                            {
+                                "configuration_id": "qp-hyde",
+                                "strategy": "hyde",
+                                "mean": 0.88,
+                                "direction": "max",
+                                "rank": 1,
+                            },
+                        ],
+                    },
+                },
+            ],
+        },
+    }
+
+    selected = collect_selected_configurations(tree)
+
+    assert selected["query_processing"] == ["qp-rewriting", "qp-hyde"]
+
+
 def test_explicit_single_chunking_baseline_does_not_require_ranking_metrics(tmp_path):
     store = ExperimentStore(tmp_path, "baseline-single-chunker")
     store.write_parquet("chunking", "eligibility", [{
