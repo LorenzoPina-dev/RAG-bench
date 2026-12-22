@@ -561,6 +561,12 @@
           )) + '" target="_blank" rel="noopener">' +
           dom.esc(dom.shortId(artifactId, 20)) + '</a>'
         ).join(' · ');
+        const shardArtifactLinks = (record.task_shard_artifact_ids || []).map((artifactId) =>
+          '<a href="' + dom.attr(RB.api.artifactDownloadUrl(
+            record.task_shard_experiment_id, artifactId
+          )) + '" target="_blank" rel="noopener">' +
+          dom.esc(dom.shortId(artifactId, 20)) + '</a>'
+        ).join(' · ');
         const detail = {
           configuration_id: record.configuration_id,
           upstream_configuration_ids: record.upstream_configuration_ids || {},
@@ -589,7 +595,11 @@
                 dom.esc(record.task_shard_status || 'persistito') +
                 ' · ' + String((record.task_shard_artifact_ids || []).length) + ' artefatti'
               : '<span class="flow-muted">Traccia legacy senza shard</span>') +
-          '</div><div class="flow-trace-artifacts"><b>Artefatti</b> ' +
+          '</div>' +
+          (shardArtifactLinks
+            ? '<div class="flow-trace-artifacts"><b>File shard</b> ' + shardArtifactLinks + '</div>'
+            : '') +
+          '<div class="flow-trace-artifacts"><b>Artefatti aggregati</b> ' +
           (artifactLinks || '<span class="flow-muted">Nessun riferimento</span>') +
           '</div><pre>' + dom.esc(JSON.stringify(detail, null, 2)) + '</pre></details>';
       }).join('');
