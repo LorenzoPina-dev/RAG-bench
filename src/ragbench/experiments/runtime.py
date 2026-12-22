@@ -122,6 +122,26 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
                     if meta.get("task_shard") else "root"
                 ),
             })
+        shard_error = meta.get("task_shard_error")
+        if meta.get("task_shard") and isinstance(shard_error, Mapping):
+            error_type = str(shard_error.get("error_type") or "TaskShardError")
+            error_message = str(shard_error.get("error") or "Unknown task-shard failure")
+            timestamp = shard_error.get("timestamp")
+            shard_id = str(meta.get("experiment_id") or path.name)
+            dag_nodes_by_id.setdefault(f"task-shard-error:{shard_id}", {
+                "node_id": f"task-shard-error:{shard_id}",
+                "experiment_id": shard_id,
+                "phase": str(shard_error.get("phase") or meta.get("task_shard_phase") or ""),
+                "configuration_id": f"task:{meta.get('task_shard_task_id') or 'unknown'}",
+                "strategy": "task-shard",
+                "status": "failed",
+                "branch": f"task:{meta.get('task_shard_task_id') or 'unknown'}",
+                "events": [{
+                    "status": "failed",
+                    "timestamp": timestamp,
+                    "failure_reason": f"{error_type}: {error_message}",
+                }],
+            })
     for path, meta in stores:
         progress = meta.get("phase_progress") or {}
         for phase in PHASES:
