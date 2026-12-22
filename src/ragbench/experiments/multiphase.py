@@ -537,8 +537,8 @@ def run_benchmark_candidates(
         "llm": benchmark.settings.llm,
         "mode": benchmark.settings.mode,
         "grid_execution": {
-            "search_order": "level_then_question_then_prerequisite_then_technique",
-            "technique_order": "question_then_prerequisite_branch_then_technique",
+            "search_order": "independent_query_processing_then_level_then_question_then_prerequisite_then_technique",
+            "technique_order": "query_processing_once_per_question_then_question_then_prerequisite_branch_then_technique",
             "task_shard_persistence": "one_immutable_experiment_per_question_phase_and_prerequisite_branch",
             "default_upstream_selection": "all",
             "aggregate_after_each_technique": False,
@@ -1431,9 +1431,10 @@ def run_benchmark_candidates(
             return nodes
 
         next_phase = requested[next_index]
-        # Query-processing candidates are judged by their downstream retrieval
-        # performance. Run retrieval for every candidate across the entire
-        # question cohort first, aggregate, and only then freeze the winners.
+        # Query processing has already run once on the root experiment.
+        # Its persisted transformed-query artifacts are inherited by the
+        # chunking/embedding branches. At this frontier, evaluate each selected
+        # transform against retrieval without recomputing the transform itself.
         if (
             next_phase == "retrieval"
             and "query_processing" in requested[:next_index]
