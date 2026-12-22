@@ -54,7 +54,12 @@ def _metadata(path: Path) -> dict[str, Any]:
         return {}
 
 
-def _stores(root: Path, experiment_id: str) -> list[tuple[Path, dict[str, Any]]]:
+def _stores(
+    root: Path,
+    experiment_id: str,
+    *,
+    include_task_shards: bool = False,
+) -> list[tuple[Path, dict[str, Any]]]:
     base = root / experiment_id
     if not base.is_dir():
         return []
@@ -83,6 +88,14 @@ def _stores(root: Path, experiment_id: str) -> list[tuple[Path, dict[str, Any]]]
             child_path = root / str(child_id)
             if child_path not in seen_paths:
                 pending.append(child_path)
+        if include_task_shards:
+            for task_map in (meta.get("task_shard_experiments") or {}).values():
+                if not isinstance(task_map, Mapping):
+                    continue
+                for child_id in task_map.values():
+                    child_path = root / str(child_id)
+                    if child_path not in seen_paths:
+                        pending.append(child_path)
         for child_path in branch_children.get(key, ()):
             if child_path not in seen_paths:
                 pending.append(child_path)
@@ -127,13 +140,56 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
                     "configurations": ", ".join(sorted(completed_ids)),
                 })
     root_meta = next((meta for path, meta in stores if path.name == experiment_id), {})
+    task_shards = []
+    for path, meta in stores:
+        status_by_phase = meta.get("task_shard_status") or {}
+        shard_ids_by_phase = meta.get("task_shard_experiments") or {}
+        for phase in sorted(set(status_by_phase) | set(shard_ids_by_phase)):
+            statuses = status_by_phase.get(phase) or {}
+            shard_ids = shard_ids_by_phase.get(phase) or {}
+            if not isinstance(statuses, Mapping):
+                statuses = {}
+            if not isinstance(shard_ids, Mapping):
+                shard_ids = {}
+            values = [str(value or "pending") for value in statuses.values()]
+            total = max(len(statuses), len(shard_ids))
+            completed = sum(value in {"completed", "aggregated"} for value in values)
+            failed = sum(value == "failed" for value in values)
+            running = sum(value == "running" for value in values)
+            task_shards.append({
+                "experiment": meta.get("experiment_id", path.name),
+                "branch": meta.get("branch_configuration_id") or "root",
+                "phase": str(phase),
+                "total": total,
+                "completed": completed,
+                "aggregated": sum(value == "aggregated" for value in values),
+                "failed": failed,
+                "running": running,
+                "pending": max(0, total - completed - failed - running),
+                "percent": (
+                    round(100 * (completed + failed) / total, 1)
+                    if total else 0.0
+                ),
+                "status": (
+                    "failed" if failed and not running and completed + failed == total
+                    else "running" if running or completed + failed < total
+                    else "completed" if total and completed == total
+                    else "pending"
+                ),
+            })
     dag_nodes = list(dag_nodes_by_id.values())
     dag_nodes.sort(key=lambda node: (
         PHASES.index(node["phase"]) if node.get("phase") in PHASES else len(PHASES),
         node.get("experiment", ""),
         node.get("configuration_id", ""),
     ))
-    return {"rows": rows, "metadata": root_meta, "stores": len(stores), "nodes": dag_nodes}
+    return {
+        "rows": rows,
+        "metadata": root_meta,
+        "stores": len(stores),
+        "nodes": dag_nodes,
+        "task_shards": task_shards,
+    }
 
 
 def load_node_task_records(
@@ -641,7 +697,9 @@ def artifact_catalog_rows(
     if not experiment_id:
         return []
     rows = []
-    for store_path, metadata in _stores(Path(output_root), experiment_id):
+    for store_path, metadata in _stores(
+        Path(output_root), experiment_id, include_task_shards=True
+    ):
         for stage_key, stage in (metadata.get("stages") or {}).items():
             phase, _, name = str(stage_key).partition("/")
             rows.append({
