@@ -1,4 +1,4 @@
-name: RAGBench frontend and staged pipeline tests
+name: RAGBench full test suite
 
 on:
   push:
@@ -14,9 +14,13 @@ on:
       - refactor/benchmark-v2
       - main
 
+permissions:
+  contents: read
+
 jobs:
-  staged-pipeline:
+  full-suite:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -26,38 +30,5 @@ jobs:
         run: uv python install 3.11
       - name: Install project and test dependencies
         run: uv sync --locked --extra dev --extra frontend
-      - name: Run phase selection and report adapter tests
-        run: >
-          uv run pytest -q
-          tests/test_content_identity_cache.py
-          tests/test_chunking.py
-          tests/test_chunk_cache.py
-          tests/test_source_provenance.py
-          tests/test_upstream_selection.py
-          tests/test_multiphase.py
-          tests/test_lineage.py
-          tests/test_advanced_observability.py
-          tests/test_runtime_helpers.py
-          tests/test_frontend_contract.py
-          tests/test_frontend_api.py
-          tests/test_dataset_profile.py
-          tests/test_dataset_analysis.py
-          tests/test_dataset_audit.py
-          tests/test_gold_variants.py
-          tests/test_annotator_specific_metrics.py
-          tests/test_integration.py
-          tests/test_task_identity.py
-          tests/test_experimental_protocol.py
-          tests/test_live_analytics.py
-          tests/test_retrieval_interactions.py
-          tests/test_sparse_retrieval.py
-          tests/test_cli.py
-          tests/test_experiment_report_adapter.py
-          tests/test_experiment_runner.py
-          tests/test_technique_summaries.py
-          tests/test_performance_optimizations.py
-          tests/test_index_cache.py
-          tests/test_storage_backends.py
-          tests/test_phase_report.py
-          tests/test_query_processing_transforms.py
-          tests/test_query_processing_phase.py
+      - name: Run complete test suite
+        run: uv run pytest -q
