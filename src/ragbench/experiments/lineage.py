@@ -282,6 +282,11 @@ def record_phase_configuration_nodes(
             input_artifact_ids=input_artifact_ids,
         )
         output_ids.append(technique_summary_id)
+        detail_stage = store.metadata.get("stages", {}).get(
+            f"{phase}/technique_details_{configuration_id}"
+        )
+        if isinstance(detail_stage, Mapping) and detail_stage.get("status") == "completed":
+            output_ids.append(str(detail_stage.get("artifact_id") or ""))
         task_shard_index_id = (
             (store.metadata.get("task_shard_index_artifacts") or {}).get(phase)
         )
