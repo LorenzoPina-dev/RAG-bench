@@ -126,6 +126,7 @@
         row.metrics_diagnostic,
         row.skip_reason,
         row.status === 'failed' ? 'Verificare il dettaglio del nodo nel Lineage.' : '',
+        shardFailed ? `${dom.fmtInt(shardFailed)} task-shard falliti` : '',
       ].filter(Boolean).join(' · ');
       const displayLabel = phase === 'embedding'
         ? (row.upstream_chunker_label || 'Chunker non identificato')
@@ -136,8 +137,19 @@
       const ids = phase === 'embedding'
         ? `Chunker: ${row.upstream_chunker_configuration_id || row.branch || '—'} · Embedding: ${row.configuration_id || '—'}`
         : `${row.configuration_id || ''}${row.branch && row.branch !== 'root' ? ' · ' + row.branch : ''}`;
+      const executionLabel = row.execution_mode === 'cohort_batch'
+        ? 'Batch sull’intera coorte'
+        : row.execution_mode === 'question_task_shards'
+          ? 'Esecuzione separata per domanda'
+          : 'Protocollo legacy / non specificato';
+      const shardTotal = Number(row.task_shard_total || 0);
+      const shardCompleted = Number(row.task_shard_completed || 0);
+      const shardFailed = Number(row.task_shard_failed || 0);
+      const shardLabel = shardTotal
+        ? `Shard domanda: ${dom.fmtInt(shardCompleted)}/${dom.fmtInt(shardTotal)} completati${shardFailed ? ` · ${dom.fmtInt(shardFailed)} falliti` : ''}`
+        : executionLabel;
       const mainRow = `<tr>
-        <td><strong>${dom.esc(displayLabel)}</strong><small class="row-sub">${dom.esc(detailLabel)}</small><small class="row-sub">${dom.esc(ids)}</small></td>
+        <td><strong>${dom.esc(displayLabel)}</strong><small class="row-sub">${dom.esc(detailLabel)}</small><small class="row-sub">${dom.esc(ids)}</small><small class="row-sub">${dom.esc(shardLabel)}</small></td>
         <td>${dom.statusBadge(status, phaseStatusLabel(row.status || 'pending'))}</td>
         <td>${taskCount}${dom.esc(totalChunks)}</td>
         <td><strong>${dom.esc(metricValue(row))}</strong></td>
