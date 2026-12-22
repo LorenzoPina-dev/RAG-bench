@@ -1091,6 +1091,32 @@ def test_flow_api_reconstructs_all_stages_from_one_persisted_lineage_path(tmp_pa
         output_artifact_ids=[candidate_pool_id, retrieved_id, rankings_id],
         metrics_artifact_id=retrieval_metrics, status="completed",
     )
+    retrieval_trace_id = store.write_parquet(
+        "retrieval", "question_trace",
+        [{
+            "phase": "retrieval",
+            "task_id": task_id,
+            "example_id": task_id,
+            "configuration_id": retrieval_config,
+            "strategy": "dense",
+            "status": "completed",
+            "execution_time_s": 0.42,
+            "timings": {"retrieval_s": 0.12, "index_build_s": 0.30},
+            "metrics": {"retrieval": {"ndcg": 0.9}},
+            "input_artifact_ids": retrieval_inputs,
+            "output_artifact_ids": [candidate_pool_id, retrieved_id, rankings_id],
+            "metrics_artifact_id": retrieval_metrics,
+            "upstream_configuration_ids": {
+                "chunking": chunk_config,
+                "embedding": embedding_config,
+                "query_processing": query_config,
+            },
+        }],
+        configuration_id=retrieval_config,
+        input_artifact_ids=retrieval_inputs,
+    )
+    retrieval_node["output_artifact_ids"].append(retrieval_trace_id)
+    store._save_metadata()
 
     rerank_config = "rerank-cross-encoder"
     rerank_inputs = [retrieved_id]
@@ -1250,3 +1276,6 @@ def test_flow_api_reconstructs_all_stages_from_one_persisted_lineage_path(tmp_pa
     assert payload["phases"]["generation"]["answer"].startswith("The gold evidence")
     assert payload["phases"]["generation"]["reference_answer"].startswith("Gold evidence")
     assert payload["phases"]["generation"]["references"][0]["model"] == "gpt-4.1"
+    assert payload["execution_trace"]["retrieval"]["task_id"] == task_id
+    assert payload["execution_trace"]["retrieval"]["timings"]["index_build_s"] == 0.30
+    assert payload["execution_trace"]["retrieval"]["upstream_configuration_ids"]["chunking"] == chunk_config
