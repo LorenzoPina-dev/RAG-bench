@@ -1443,6 +1443,337 @@ def run_benchmark_candidates(
         store._save_metadata()
         return {"task_id": task_id, "experiment_id": shard_id, "output": output}
 
+    def continue_many_after_phase(
+        entries: Sequence[Mapping[str, Any]],
+        index: int,
+    ) -> list[dict[str, Any]]:
+        """Advance a whole prerequisite frontier one level at a time.
+
+        The task loop is outside the prerequisite loop: for each question, all
+        active prerequisite branches execute their techniques before the next
+        question is scheduled. Aggregation is completed for every branch before
+        any subsequent phase starts.
+        """
+        phase = requested[index]
+        next_index = index + 1
+        nodes = [
+            {"phase": phase, "output": dict(entry["phase_output"])}
+            for entry in entries
+        ]
+        if next_index >= len(requested):
+            for entry, node in zip(entries, nodes):
+                if phase in allowed_selection_phases:
+                    selected = _select_for_phase(entry["store"], phase)
+                    node["selection"] = selected
+                    node["final_selection"] = selected
+                entry["store"].finish()
+            return nodes
+
+        next_phase = requested[next_index]
+        # Query-processing candidates are judged by their downstream retrieval
+        # performance. Run retrieval for every candidate across the entire
+        # question cohort first, aggregate, and only then freeze the winners.
+        if (
+            phase == "query_processing"
+            and next_phase == "retrieval"
+            and split_role != "confirmation"
+        ):
+            candidate_states: list[dict[str, Any]] = []
+            states_by_parent: dict[int, list[dict[str, Any]]] = {}
+            for parent_index, entry in enumerate(entries):
+                selected = _select_for_phase(entry["store"], phase)
+                candidate_ids = [
+                    str(row["configuration_id"]) for row in selected
+                ]
+                if not candidate_ids:
+                    raise ValueError(
+                        "No completed query_processing configuration is available for downstream evaluation."
+                    )
+                states_by_parent[parent_index] = []
+                for qp_id in candidate_ids:
+                    parent_store = entry["store"]
+                    is_branch = len(candidate_ids) > 1
+                    if is_branch:
+                        child_id = _branch_id(parent_store.experiment_id, phase, qp_id)
+                        child = _copy_completed_prefix(
+                            parent_store, child_id, output_dir,
+                            branch_metadata={
+                                "parent_experiment_id": parent_store.experiment_id,
+                                "branch_from_phase": phase,
+                                "branch_configuration_id": qp_id,
+                                "branch_selection": _policy_dict(effective_selection[phase]),
+                            },
+                            resume=resume,
+                        )
+                        parent_store.metadata["branch_experiments"] = list(
+                            dict.fromkeys([
+                                *(parent_store.metadata.get("branch_experiments") or []),
+                                child_id,
+                            ])
+                        )
+                        parent_store._save_metadata()
+                    else:
+                        child_id = parent_store.experiment_id
+                        child = parent_store
+                    state = {
+                        "store": child,
+                        "experiment_id": child_id,
+                        "configuration_id": qp_id,
+                        "branch": is_branch,
+                        "chunk_configuration_id": entry["chunk_configuration_id"],
+                        "upstream_ids": {
+                            **dict(entry.get("upstream_ids") or {}),
+                            phase: qp_id,
+                        },
+                        "parent_index": parent_index,
+                        "retrieval_output": None,
+                        "failed": False,
+                    }
+                    candidate_states.append(state)
+                    states_by_parent[parent_index].append(state)
+
+            for sample in samples:
+                for state in candidate_states:
+                    if state["failed"]:
+                        continue
+                    try:
+                        execute_task(
+                            state["store"], next_index,
+                            state["chunk_configuration_id"],
+                            state["upstream_ids"], sample,
+                        )
+                    except Exception as exc:
+                        state["failed"] = True
+                        state["store"].finish("failed")
+                        state["error"] = {
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                        }
+            for state in candidate_states:
+                if state["failed"]:
+                    continue
+                try:
+                    state["retrieval_output"] = aggregate_task_shards(
+                        state["store"], next_index,
+                        state["chunk_configuration_id"], state["upstream_ids"],
+                    )
+                except Exception as exc:
+                    state["failed"] = True
+                    state["store"].finish("failed")
+                    state["error"] = {
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    }
+
+            recursive_states: list[dict[str, Any]] = []
+            recursive_parent_links: list[tuple[int, dict[str, Any]]] = []
+            for parent_index, parent_states in states_by_parent.items():
+                usable = [state for state in parent_states if not state["failed"]]
+                if not usable:
+                    nodes[parent_index]["branch_failures"] = [
+                        state.get("error") for state in parent_states if state.get("error")
+                    ]
+                    continue
+                synthetic_records = _aggregate_qp_downstream_records([
+                    (
+                        state["configuration_id"],
+                        qp_strategies.get(state["configuration_id"]),
+                        state["store"].read_parquet("retrieval", "metrics"),
+                    )
+                    for state in usable
+                ])
+                explicit = _select_explicit_single_configuration(
+                    entries[parent_index]["store"], phase, configuration_ids
+                ) if len(parent_states) == 1 else None
+                selected_qp = explicit or select_upstream_configurations(
+                    synthetic_records,
+                    "query_processing",
+                    _selection_policy(effective_selection, phase),
+                )
+                nodes[parent_index]["selection"] = selected_qp
+                selected_ids = {
+                    str(row["configuration_id"]) for row in selected_qp
+                }
+                for state in parent_states:
+                    retrieval_node = {
+                        "phase": "retrieval",
+                        "output": state.get("retrieval_output") or {},
+                    }
+                    if state["failed"]:
+                        retrieval_node["error"] = state.get("error")
+                    if state["configuration_id"] in selected_ids and not state["failed"]:
+                        recursive_states.append({
+                            "store": state["store"],
+                            "phase_output": state["retrieval_output"],
+                            "chunk_configuration_id": state["chunk_configuration_id"],
+                            "upstream_ids": state["upstream_ids"],
+                        })
+                        recursive_parent_links.append((parent_index, state))
+                    else:
+                        if state["branch"]:
+                            state["store"].finish()
+                        nodes[parent_index].setdefault("branches", []).append({
+                            "experiment_id": state["experiment_id"],
+                            "configuration_id": state["configuration_id"],
+                            "result": retrieval_node,
+                        })
+            if recursive_states:
+                continued = continue_many_after_phase(recursive_states, next_index)
+                for state, child_node in zip(recursive_parent_links, continued):
+                    parent_index, candidate_state = state
+                    nodes[parent_index].setdefault("branches", []).append({
+                        "experiment_id": candidate_state["experiment_id"],
+                        "configuration_id": candidate_state["configuration_id"],
+                        "result": child_node,
+                    })
+            return nodes
+
+        next_states: list[dict[str, Any]] = []
+        for parent_index, entry in enumerate(entries):
+            parent_store = entry["store"]
+            chunk_id = entry.get("chunk_configuration_id")
+            upstream = dict(entry.get("upstream_ids") or {})
+            is_chunk_source = phase == "chunking" and next_phase != "chunking"
+            is_stage_source = (
+                source_for_consumer.get(phase) == next_phase
+                or (phase == "embedding" and next_phase == "query_processing")
+            )
+            if is_chunk_source or is_stage_source:
+                selected = _select_for_phase(parent_store, phase)
+                nodes[parent_index]["selection"] = selected
+                if not selected:
+                    raise ValueError(
+                        f"No completed {phase} configuration is available for {next_phase}."
+                    )
+                for candidate in selected:
+                    chosen_id = str(candidate["configuration_id"])
+                    is_branch = len(selected) > 1
+                    if is_branch:
+                        child_id = _branch_id(parent_store.experiment_id, phase, chosen_id)
+                        child = _copy_completed_prefix(
+                            parent_store, child_id, output_dir,
+                            branch_metadata={
+                                "parent_experiment_id": parent_store.experiment_id,
+                                "branch_from_phase": phase,
+                                "branch_configuration_id": chosen_id,
+                                "branch_selection": _policy_dict(effective_selection[phase]),
+                            },
+                            resume=resume,
+                        )
+                        parent_store.metadata["branch_experiments"] = list(
+                            dict.fromkeys([
+                                *(parent_store.metadata.get("branch_experiments") or []),
+                                child_id,
+                            ])
+                        )
+                        parent_store._save_metadata()
+                    else:
+                        child_id = parent_store.experiment_id
+                        child = parent_store
+                    next_states.append({
+                        "store": child,
+                        "experiment_id": child_id,
+                        "configuration_id": chosen_id,
+                        "branch": is_branch,
+                        "chunk_configuration_id": (
+                            chosen_id if phase == "chunking" else chunk_id
+                        ),
+                        "upstream_ids": {**upstream, phase: chosen_id},
+                        "parent_index": parent_index,
+                        "failed": False,
+                    })
+            else:
+                if phase in allowed_selection_phases:
+                    nodes[parent_index]["selection"] = _select_for_phase(
+                        parent_store, phase
+                    )
+                next_states.append({
+                    "store": parent_store,
+                    "experiment_id": parent_store.experiment_id,
+                    "configuration_id": None,
+                    "branch": False,
+                    "chunk_configuration_id": chunk_id,
+                    "upstream_ids": upstream,
+                    "parent_index": parent_index,
+                    "failed": False,
+                })
+
+        # One shared task-major schedule spans all prerequisite branches at this
+        # level. A failure is isolated to its branch; other branches continue.
+        for sample in samples:
+            for state in next_states:
+                if state["failed"]:
+                    continue
+                try:
+                    execute_task(
+                        state["store"], next_index,
+                        state["chunk_configuration_id"],
+                        state["upstream_ids"], sample,
+                    )
+                except Exception as exc:
+                    state["failed"] = True
+                    state["store"].finish("failed")
+                    state["error"] = {
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    }
+        active_states = [state for state in next_states if not state["failed"]]
+        for state in active_states:
+            try:
+                state["phase_output"] = aggregate_task_shards(
+                    state["store"], next_index,
+                    state["chunk_configuration_id"], state["upstream_ids"],
+                )
+            except Exception as exc:
+                state["failed"] = True
+                state["store"].finish("failed")
+                state["error"] = {
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                }
+        recursive_states = [
+            {
+                "store": state["store"],
+                "phase_output": state["phase_output"],
+                "chunk_configuration_id": state["chunk_configuration_id"],
+                "upstream_ids": state["upstream_ids"],
+            }
+            for state in next_states if not state["failed"]
+        ]
+        continued = (
+            continue_many_after_phase(recursive_states, next_index)
+            if recursive_states else []
+        )
+        continued_by_store = {
+            state["store"].experiment_id: node
+            for state, node in zip(
+                [item for item in next_states if not item["failed"]], continued
+            )
+        }
+        for state in next_states:
+            parent_node = nodes[state["parent_index"]]
+            if state["failed"]:
+                failure_node = {
+                    "error": state.get("error") or {"error": "task shard failed"},
+                    "experiment_id": state["experiment_id"],
+                    "configuration_id": state["configuration_id"],
+                }
+                if state["branch"]:
+                    parent_node.setdefault("branches", []).append(failure_node)
+                else:
+                    parent_node["next_error"] = failure_node["error"]
+                continue
+            child_node = continued_by_store.get(state["store"].experiment_id, {})
+            if state["branch"]:
+                parent_node.setdefault("branches", []).append({
+                    "experiment_id": state["experiment_id"],
+                    "configuration_id": state["configuration_id"],
+                    "result": child_node,
+                })
+            else:
+                parent_node["next"] = child_node
+        return nodes
+
     def execute(store: ExperimentStore, index: int, chunk_configuration_id: str | None,
                 upstream_ids: Mapping[str, str] | None, *,
                 stop_after_phase: str | None = None) -> dict[str, Any]:
@@ -1468,9 +1799,13 @@ def run_benchmark_candidates(
         if stop_after_phase == phase:
             return {"phase": phase, "output": phase_output}
         next_index = index + 1
-        return continue_from_phase(
-            store, index, phase_output, chunk_configuration_id, upstream_ids
-        )
+        entries = [{
+            "store": store,
+            "phase_output": phase_output,
+            "chunk_configuration_id": chunk_configuration_id,
+            "upstream_ids": dict(upstream_ids or {}),
+        }]
+        return continue_many_after_phase(entries, index)[0]
 
     try:
         tree = execute(root, 0, None, None)
