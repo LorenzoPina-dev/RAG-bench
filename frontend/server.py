@@ -453,7 +453,7 @@ def create_app(
 
         experiments = []
         for path in _experiment_dirs(root):
-            summary = _experiment_summary(root, path.name)
+            summary = _experiment_summary(root, path.name, include_progress=True)
             if not summary:
                 continue
             experiments.append({
@@ -1597,6 +1597,7 @@ def create_app(
             "active": active_run,
             "runs": run_rows,
             "progress_rows": rows,
+            "task_shards": (snapshot.get("task_shards") or []) if snapshot else [],
             "phase_metrics": phase_metrics,
             "logs": logs,
             "resources": resources,
