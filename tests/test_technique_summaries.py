@@ -94,3 +94,52 @@ def test_technique_summaries_are_persisted_per_method_and_per_level(tmp_path):
     assert summaries[0]["primary_metric"] == summary["primary_metric"]
     stage = store.metadata["stages"]["query_processing/technique_summary_qp-rewriting"]
     assert stage["input_artifact_ids"] == ["dataset:validation"]
+
+
+
+def test_live_analytics_prefers_persisted_technique_summary(tmp_path):
+    from ragbench.experiments.lineage import record_phase_configuration_nodes
+    from ragbench.experiments.live_analytics import build_live_analytics
+
+    store = ExperimentStore(tmp_path, "live-technique-summary-test")
+    row = {
+        "configuration_id": "qp-rewriting",
+        "strategy": "rewriting",
+        "configuration": {"num_rewrites": 2},
+    }
+    records = [
+        _query_record("question-1", 1.0, 2.0, 0.1),
+        _query_record("question-2", 0.0, 1.0, 0.3),
+        _query_record("question-3", 1.0, 3.0, 0.2),
+    ]
+    transformed_queries = [
+        {
+            "configuration_id": "qp-rewriting",
+            "example_id": record["example_id"],
+            "transformed_query": f"transformed {record['example_id']}",
+        }
+        for record in records
+    ]
+    record_phase_configuration_nodes(
+        store,
+        phase="query_processing",
+        rows=[row],
+        input_artifact_ids=["dataset:validation"],
+        artifact_records={"transformed_queries": transformed_queries},
+        metrics_records=records,
+    )
+
+    analytics = build_live_analytics(
+        tmp_path, store.experiment_id, [(store.root, store.metadata)]
+    )
+    phase_row = next(
+        item for item in analytics["phases"]
+        if item["configuration_id"] == "qp-rewriting"
+    )
+
+    assert phase_row["execution_order"] == "configuration_then_question"
+    assert phase_row["technique_summary_artifact"] == (
+        "query_processing/technique_summary_qp-rewriting"
+    )
+    assert phase_row["metrics_summary"]["transform_success"]["mean"] == pytest.approx(2 / 3)
+    assert phase_row["metrics_summary"]["transform_success"]["values"] == [1.0, 0.0, 1.0]
