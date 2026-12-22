@@ -2095,7 +2095,10 @@ def _default_upstream_configuration_id(
         raise ValueError(f"No runnable configurations exist for {phase}.")
     profile = profilo_subset(subset)
     preferred_strategy = {
-        "query_processing": "rewriting",
+        # The independent QP grid is not ranked against retrieval. Unless a
+        # transform is explicitly requested, retrieval uses the neutral
+        # passthrough baseline.
+        "query_processing": "none",
         "retrieval": "hybrid",
         "reranking": "cross_encoder",
     }.get(phase)
