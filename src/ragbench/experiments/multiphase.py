@@ -1190,16 +1190,25 @@ def run_benchmark_candidates(
                     ]
                     minimum = min(counts) if counts else 0
                     required = max((int(item.get("required_minimum") or 20) for item in items), default=20)
+                    coverage_complete = len(items) == len(samples)
                     under = [
-                        task_id for sample, item in zip(samples, items)
+                        str(getattr(samples[position], "task_id", "") or getattr(samples[position], "sample_id", ""))
+                        for position, item in enumerate(items)
                         if not bool(item.get("eligible"))
-                        for task_id in [str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))]
                     ]
+                    if not coverage_complete:
+                        present = {
+                            str(item.get("task_id") or "")
+                            for item in items
+                        }
+                        under.extend(
+                            task_id for task_id in task_ids if task_id not in present
+                        )
                     artifacts["eligibility"].append({
                         "configuration_id": configuration_id,
                         "strategy": next((item.get("strategy") for item in items if item.get("strategy")), ""),
-                        "eligible": bool(counts) and minimum >= required,
-                        "execution_eligible": bool(counts) and all(count > 0 for count in counts),
+                        "eligible": coverage_complete and bool(counts) and minimum >= required,
+                        "execution_eligible": coverage_complete and bool(counts) and all(count > 0 for count in counts),
                         "minimum_chunks_per_question": minimum,
                         "chunk_counts_by_question": counts,
                         "under_minimum_tasks": under,
