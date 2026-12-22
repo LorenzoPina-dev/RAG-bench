@@ -1853,7 +1853,10 @@ def run_benchmark_phase(
                         from ragbench.integrations.llamaindex.indexing import (
                             clear_question_index_cache,
                         )
-                        clear_question_index_cache()
+                        try:
+                            clear_question_index_cache()
+                        except Exception:
+                            pass
                         clear_shared_pipeline_component_cache()
             else:
                 from ragbench.experiments import esegui_esperimento
