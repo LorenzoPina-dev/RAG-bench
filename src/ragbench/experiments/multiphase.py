@@ -61,6 +61,22 @@ def _copy_completed_prefix(source: ExperimentStore, child_id: str, output_dir: s
     return child
 
 
+def _independent_phase_order(phases: Sequence[str]) -> tuple[str, ...]:
+    """Run query transformation once before phases that create prerequisite branches.
+
+    Query processing consumes only the original question. Its transformed-query
+    artifacts are then inherited by chunking/embedding branches and selected
+    later when retrieval evaluates the query-transform alternatives.
+    """
+    ordered = tuple(phases)
+    if "query_processing" not in ordered:
+        return ordered
+    return (
+        "query_processing",
+        *(phase for phase in ordered if phase != "query_processing"),
+    )
+
+
 def _branch_id(parent_id: str, phase: str, configuration_id: str) -> str:
     digest = stable_hash(
         {"parent": parent_id, "phase": phase, "configuration_id": configuration_id}, 12
@@ -430,6 +446,7 @@ def run_benchmark_candidates(
         retrieval_needs_embeddings or prompting_needs_embeddings
     ) and "embedding" not in requested:
         requested = ordered_phases(tuple((*requested, "embedding")), benchmark.default_phases)
+    requested = _independent_phase_order(requested)
     output_dir = output_root or benchmark.settings.output_dir
 
     selection_snapshot = None
@@ -517,6 +534,9 @@ def run_benchmark_candidates(
             "aggregate_after_each_technique": False,
             "aggregate_after_each_level": True,
             "aggregation_scope": "all_tasks_and_active_prerequisite_branches_before_next_phase",
+            "query_processing_execution": "independent_once_before_chunking_and_embedding",
+            "query_processing_reuse": "precomputed_transforms_inherited_by_retrieval_branches",
+            "query_processing_selection": "retrieval_frontier_on_validation_frozen_on_confirmation",
             "aggregation": "mean_median_std_min_max_per_metric",
             "gold_variants": "kept_separate_per_annotator",
         },
@@ -1405,14 +1425,14 @@ def run_benchmark_candidates(
         # performance. Run retrieval for every candidate across the entire
         # question cohort first, aggregate, and only then freeze the winners.
         if (
-            phase == "query_processing"
-            and next_phase == "retrieval"
-            and split_role != "confirmation"
+            next_phase == "retrieval"
+            and "query_processing" in requested[:next_index]
         ):
+            selection_phase = "query_processing"
             candidate_states: list[dict[str, Any]] = []
             states_by_parent: dict[int, list[dict[str, Any]]] = {}
             for parent_index, entry in enumerate(entries):
-                selected = _select_for_phase(entry["store"], phase)
+                selected = _select_for_phase(entry["store"], selection_phase)
                 candidate_ids = [
                     str(row["configuration_id"]) for row in selected
                 ]
@@ -1425,14 +1445,14 @@ def run_benchmark_candidates(
                     parent_store = entry["store"]
                     is_branch = len(candidate_ids) > 1
                     if is_branch:
-                        child_id = _branch_id(parent_store.experiment_id, phase, qp_id)
+                        child_id = _branch_id(parent_store.experiment_id, selection_phase, qp_id)
                         child = _copy_completed_prefix(
                             parent_store, child_id, output_dir,
                             branch_metadata={
                                 "parent_experiment_id": parent_store.experiment_id,
-                                "branch_from_phase": phase,
+                                "branch_from_phase": selection_phase,
                                 "branch_configuration_id": qp_id,
-                                "branch_selection": _policy_dict(effective_selection[phase]),
+                                "branch_selection": _policy_dict(effective_selection[selection_phase]),
                             },
                             resume=resume,
                         )
@@ -1454,7 +1474,7 @@ def run_benchmark_candidates(
                         "chunk_configuration_id": entry["chunk_configuration_id"],
                         "upstream_ids": {
                             **dict(entry.get("upstream_ids") or {}),
-                            phase: qp_id,
+                            selection_phase: qp_id,
                         },
                         "parent_index": parent_index,
                         "retrieval_output": None,
@@ -1507,7 +1527,7 @@ def run_benchmark_candidates(
                         _record_branch_failure(
                             parent_store,
                             phase=next_phase,
-                            upstream_phase=phase,
+                            upstream_phase=selection_phase,
                             configuration_id=state.get("configuration_id"),
                             experiment_id=state["experiment_id"],
                             error=state.get("error") or "task branch failed",
@@ -1526,15 +1546,27 @@ def run_benchmark_candidates(
                     )
                     for state in usable
                 ])
-                explicit = _select_explicit_single_configuration(
-                    entries[parent_index]["store"], phase, configuration_ids
-                ) if len(parent_states) == 1 else None
-                selected_qp = explicit or select_upstream_configurations(
-                    synthetic_records,
-                    "query_processing",
-                    _selection_policy(effective_selection, phase),
-                )
-                nodes[parent_index]["selection"] = selected_qp
+                if split_role == "confirmation":
+                    selected_qp = [
+                        {
+                            "configuration_id": state["configuration_id"],
+                            "strategy": qp_strategies.get(state["configuration_id"]),
+                            "selection_reason": "frozen_confirmation_configuration",
+                        }
+                        for state in usable
+                    ]
+                else:
+                    explicit = _select_explicit_single_configuration(
+                        entries[parent_index]["store"],
+                        selection_phase,
+                        configuration_ids,
+                    ) if len(parent_states) == 1 else None
+                    selected_qp = explicit or select_upstream_configurations(
+                        synthetic_records,
+                        selection_phase,
+                        _selection_policy(effective_selection[selection_phase]),
+                    )
+                nodes[parent_index]["query_processing_selection"] = selected_qp
                 if len(parent_states) > 1 and not any(
                     state["failed"] for state in parent_states
                 ):
@@ -1587,10 +1619,7 @@ def run_benchmark_candidates(
             chunk_id = entry.get("chunk_configuration_id")
             upstream = dict(entry.get("upstream_ids") or {})
             is_chunk_source = phase == "chunking" and next_phase != "chunking"
-            is_stage_source = (
-                source_for_consumer.get(phase) == next_phase
-                or (phase == "embedding" and next_phase == "query_processing")
-            )
+            is_stage_source = source_for_consumer.get(phase) == next_phase
             if is_chunk_source or is_stage_source:
                 selected = _select_for_phase(parent_store, phase)
                 nodes[parent_index]["selection"] = selected
@@ -1638,7 +1667,10 @@ def run_benchmark_candidates(
                 if len(selected) > 1:
                     parent_store.finish()
             else:
-                if phase in allowed_selection_phases:
+                if phase in allowed_selection_phases and not (
+                    phase == "query_processing"
+                    and "retrieval" in requested[next_index:]
+                ):
                     nodes[parent_index]["selection"] = _select_for_phase(
                         parent_store, phase
                     )
