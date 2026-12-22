@@ -284,6 +284,8 @@ def _initialize_question_progress(
     item = {
         "status": "running" if task_ids else "completed",
         "stage": "preparing_inputs" if task_ids else "completed",
+        "preparation_started_at": timestamp,
+        "preparation_elapsed_s": None,
         "task_ids": task_ids,
         "total": len(task_ids),
         "statuses": statuses,
@@ -394,8 +396,20 @@ def _set_question_progress_stage(
     item = (store.metadata.get("question_progress") or {}).get(phase)
     if not isinstance(item, dict):
         return
+    timestamp = now or datetime.now(timezone.utc)
+    if stage == "processing_questions" and item.get("stage") == "preparing_inputs":
+        started_text = item.get("preparation_started_at") or item.get("started_at")
+        try:
+            started = datetime.fromisoformat(str(started_text))
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            item["preparation_elapsed_s"] = round(
+                max(0.0, (timestamp - started).total_seconds()), 3
+            )
+        except (TypeError, ValueError):
+            pass
     item["stage"] = stage
-    item["updated_at"] = (now or datetime.now(timezone.utc)).isoformat()
+    item["updated_at"] = timestamp.isoformat()
     store._save_metadata()
 
 
