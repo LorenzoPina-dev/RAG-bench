@@ -310,6 +310,7 @@ def _phase_records(
                 ),
             })
         task_metadata = {
+            "question": detail.get("question"),
             "contract_id": detail.get("contract_id"),
             "question_template_id": detail.get("question_template_id"),
             "gold_variants": gold_variant_metadata,
