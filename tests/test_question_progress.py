@@ -89,3 +89,85 @@ def test_failed_branch_marks_unvisited_questions_skipped_and_stops(tmp_path):
     assert shard["status"] == "failed"
     assert shard["skipped"] == 2
     assert shard["pending"] == 0
+
+
+def test_preloaded_phase_context_is_sliced_to_one_question_without_crossing_ids():
+    from ragbench.experiments.multiphase import _slice_question_phase_context
+
+    sample = SimpleNamespace(task_id="question-2")
+    context = {
+        "chunk_input": {
+            "configuration_id": "chunk-config",
+            "artifact_id": "chunk-artifact",
+            "records": [
+                {"task_id": "question-1", "chunk_id": "q1-c1", "text": "first"},
+                {"task_id": "question-2", "chunk_id": "q2-c1", "text": "second"},
+                {"task_id": "question-2", "chunk_id": "q2-c2", "text": "second part"},
+            ],
+        },
+        "stage_input": {
+            "configuration_id": "qp-none",
+            "artifact_ids": ["query-artifact"],
+            "records": {
+                0: {"transformed_query": "query for question one"},
+                1: {"transformed_query": "query for question two"},
+            },
+        },
+        "embedding_input": {
+            "configuration_id": "embedding-config",
+            "artifact_id": "selected-vectors",
+            "query_artifact_id": "selected-query-vectors",
+            "records": [
+                {"task_id": "question-1", "chunk_id": "q1-c1", "vector": [1.0, 0.0]},
+                {"task_id": "question-2", "chunk_id": "q2-c1", "vector": [0.0, 1.0]},
+                {"task_id": "question-2", "chunk_id": "q2-c2", "vector": [0.5, 0.5]},
+            ],
+            "query_records": [
+                {"task_id": "question-1", "vector": [1.0, 0.0]},
+                {"task_id": "question-2", "vector": [0.0, 1.0]},
+            ],
+        },
+    }
+
+    sliced = _slice_question_phase_context(context, sample, question_index=1)
+
+    assert [row["chunk_id"] for row in sliced["chunk_input"]["records"]] == [
+        "q2-c1", "q2-c2"
+    ]
+    assert sliced["chunk_input"]["artifact_id"] == "chunk-artifact"
+    assert sliced["stage_input"]["records"] == {
+        0: {"transformed_query": "query for question two"}
+    }
+    assert [row["chunk_id"] for row in sliced["embedding_input"]["records"]] == [
+        "q2-c1", "q2-c2"
+    ]
+    assert sliced["embedding_input"]["artifact_id"] == "selected-vectors"
+    assert sliced["embedding_input"]["query_records"] == [
+        {"task_id": "question-2", "vector": [0.0, 1.0]}
+    ]
+
+
+def test_preloaded_phase_context_rejects_missing_question_embeddings():
+    from ragbench.experiments.multiphase import _slice_question_phase_context
+
+    sample = SimpleNamespace(task_id="question-2")
+    context = {
+        "chunk_input": {
+            "configuration_id": "chunk-config",
+            "artifact_id": "chunk-artifact",
+            "records": [
+                {"task_id": "question-2", "chunk_id": "q2-c1", "text": "second"},
+            ],
+        },
+        "embedding_input": {
+            "configuration_id": "embedding-config",
+            "artifact_id": "selected-vectors",
+            "query_artifact_id": None,
+            "records": [],
+            "query_records": [],
+        },
+    }
+
+    import pytest
+    with pytest.raises(ValueError, match="one-to-one match"):
+        _slice_question_phase_context(context, sample, question_index=0)
