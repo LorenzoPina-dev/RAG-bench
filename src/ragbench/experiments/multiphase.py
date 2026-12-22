@@ -46,7 +46,8 @@ def _copy_completed_prefix(source: ExperimentStore, child_id: str, output_dir: s
     inherited = copy.deepcopy({
         key: value for key, value in source.metadata.items()
         if key not in {"schema_version", "experiment_id", "created_at", "status",
-                       "stages", "completed_at", "branch_experiments", "branch_failures"}
+                       "stages", "completed_at", "branch_experiments", "branch_failures",
+                       "task_shard_experiments", "task_shard_status", "task_shard_index_artifacts"}
     })
     inherited.update(dict(branch_metadata))
     child = ExperimentStore(output_dir, child_id, metadata=inherited, resume=resume)
@@ -845,10 +846,18 @@ def run_benchmark_candidates(
         store.finish()
         return result
 
-    def execute(store: ExperimentStore, index: int, chunk_configuration_id: str | None,
-                upstream_ids: Mapping[str, str] | None, *,
-                stop_after_phase: str | None = None) -> dict[str, Any]:
-        phase = requested[index]
+    def _task_shard_id(parent_id: str, phase: str, task_id: str) -> str:
+        digest = stable_hash(
+            {"parent": parent_id, "phase": phase, "task_id": task_id}, 14
+        )
+        return f"{parent_id}__task_{phase}_{digest}"
+
+    def _phase_input_context(
+        store: ExperimentStore,
+        phase: str,
+        chunk_configuration_id: str | None,
+        upstream_ids: Mapping[str, str] | None,
+    ) -> dict[str, Any]:
         chunk_input = None
         if phase in {"embedding", "retrieval", "reranking", "prompting"}:
             chunk_input = prepare_chunk_input(
@@ -870,7 +879,91 @@ def run_benchmark_candidates(
                 store, samples, chunk_input,
                 configuration_id=(upstream_ids or {}).get("embedding"),
             )
+        if phase == "chunking":
+            from .phase_engines import _dataset_input_id
+            primary_input_id = _dataset_input_id(
+                samples,
+                dataset_id=benchmark.settings.dataset_id,
+                revision=benchmark.settings.revision,
+                phase="chunking",
+                model_name=benchmark.settings.embedding_model,
+            )
+        elif phase == "query_processing":
+            from .phase_engines import _query_processing_input_id
+            primary_input_id = _query_processing_input_id(samples, benchmark)
+        else:
+            primary_input_id = str((chunk_input or {}).get("artifact_id") or "")
+        artifact_input_ids = list(dict.fromkeys([
+            primary_input_id,
+            *([embedding_input["artifact_id"]] if embedding_input else []),
+            *([embedding_input["query_artifact_id"]] if embedding_input and embedding_input.get("query_artifact_id") else []),
+            *(stage_input.get("artifact_ids") or [] if stage_input else []),
+        ]))
+        return {
+            "chunk_input": chunk_input,
+            "stage_input": stage_input,
+            "embedding_input": embedding_input,
+            "primary_input_id": primary_input_id,
+            "artifact_input_ids": artifact_input_ids,
+        }
+
+    def execute_task_shard(
+        store: ExperimentStore,
+        index: int,
+        chunk_configuration_id: str | None,
+        upstream_ids: Mapping[str, str] | None,
+        sample: Any,
+    ) -> dict[str, Any]:
+        phase = requested[index]
+        task_id = str(
+            getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
+        )
+        if not task_id:
+            raise ValueError(f"{phase} task shard requires a stable task_id.")
+        shard_id = _task_shard_id(store.experiment_id, phase, task_id)
+        shard_metadata = {
+            "task_shard": True,
+            "task_shard_phase": phase,
+            "task_shard_task_id": task_id,
+            "task_shard_parent_experiment_id": store.experiment_id,
+        }
+        shard = _copy_completed_prefix(
+            store,
+            shard_id,
+            output_dir,
+            branch_metadata=shard_metadata,
+            resume=resume,
+        )
+        # Task shards are implementation details, not independent upstream branches.
+        shard.metadata.pop("parent_experiment_id", None)
+        shard.metadata.pop("branch_from_phase", None)
+        shard.metadata.pop("branch_configuration_id", None)
+        shard.metadata.update(shard_metadata)
         effective_upstream_ids = dict(upstream_ids or {})
+        chunk_input = None
+        if phase in {"embedding", "retrieval", "reranking", "prompting"}:
+            chunk_input = prepare_chunk_input(
+                shard, [sample], subset, chunk_configuration_id,
+                allow_task_subset=True,
+            )
+        stage_input = prepare_stage_inputs(
+            shard, phase, [sample], benchmark, subset, chunk_input, upstream_ids,
+            allow_task_subset=True,
+        )
+        embedding_input = None
+        phase_needs_embeddings = (
+            (phase == "retrieval" and retrieval_needs_embeddings)
+            or (phase == "prompting" and prompting_needs_embeddings)
+        )
+        if phase_needs_embeddings:
+            if chunk_input is None:
+                raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
+            from .phase_engines import prepare_embedding_input
+            embedding_input = prepare_embedding_input(
+                shard, [sample], chunk_input,
+                configuration_id=(upstream_ids or {}).get("embedding"),
+                allow_task_subset=True,
+            )
         stage_source = {
             "retrieval": "query_processing",
             "reranking": "retrieval",
@@ -878,16 +971,16 @@ def run_benchmark_candidates(
         }.get(phase)
         if stage_input and stage_source:
             effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
-        store.metadata["upstream_configuration_ids"] = effective_upstream_ids
-        store._save_metadata()
+        shard.metadata["upstream_configuration_ids"] = effective_upstream_ids
+        shard._save_metadata()
         try:
-            phase_output = run_benchmark_phase(
+            output = run_benchmark_phase(
                 phase,
-                samples,
+                [sample],
                 subset=subset,
                 benchmark_config=benchmark,
                 configuration_ids=(configuration_ids or {}).get(phase),
-                store=store,
+                store=shard,
                 split=split,
                 esegui_ragas=esegui_ragas,
                 input_artifact_id=chunk_input["artifact_id"] if chunk_input else None,
@@ -905,23 +998,452 @@ def run_benchmark_candidates(
                 stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
                 upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
                 resume=resume,
-                include_ineligible_chunkers=(
-                    bool(_policy_dict(effective_selection["chunking"]).get("include_ineligible"))
-                    if phase == "chunking" else False
-                ),
+                include_ineligible_chunkers=(phase == "chunking"),
                 retain_question_index_cache=True,
             )
+            shard.finish()
         except Exception as exc:
             from .lineage import mark_running_configuration_nodes_failed
-
-            mark_running_configuration_nodes_failed(store, phase=phase, error=exc)
+            mark_running_configuration_nodes_failed(shard, phase=phase, error=exc)
+            shard.finish("failed")
             raise
-        phase_output["selected_upstream_configuration_id"] = (
-            stage_input["configuration_id"] if stage_input else chunk_configuration_id
+        store.metadata.setdefault("task_shard_experiments", {}).setdefault(
+            phase, {}
+        )[task_id] = shard_id
+        store.metadata.setdefault("task_shard_status", {}).setdefault(
+            phase, {}
+        )[task_id] = "completed"
+        store._save_metadata()
+        return {
+            "task_id": task_id,
+            "experiment_id": shard_id,
+            "output": output,
+        }
+
+    def _merge_task_summaries(
+        rows: Sequence[Mapping[str, Any]],
+        *,
+        phase: str,
+    ) -> list[dict[str, Any]]:
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for raw in rows:
+            item = dict(raw)
+            grouped.setdefault(str(item.get("configuration_id") or ""), []).append(item)
+        additive_tokens = (
+            "total", "count", "chunks", "characters", "corpora", "tasks",
+            "cache_hits", "cache_misses", "created", "invalid", "batches",
+            "calls", "truncated", "successful", "failed", "attempts",
         )
+        merged = []
+        for configuration_id, items in grouped.items():
+            output = dict(items[0])
+            keys = {key for item in items for key in item}
+            for key in keys:
+                values = [item.get(key) for item in items if item.get(key) is not None]
+                if not values:
+                    continue
+                if all(isinstance(value, bool) for value in values):
+                    if key in {"eligible", "execution_eligible"}:
+                        output[key] = all(values)
+                    elif key.startswith("included_"):
+                        output[key] = any(values)
+                    continue
+                if all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in values):
+                    token = key.lower()
+                    if (
+                        any(part in token for part in additive_tokens)
+                        or token.endswith("_s")
+                        or token.endswith("_elapsed_s")
+                    ):
+                        output[key] = sum(float(value) for value in values)
+                    elif token.startswith(("min_", "minimum_")):
+                        output[key] = min(values)
+                    elif token.startswith(("max_", "maximum_")):
+                        output[key] = max(values)
+                    else:
+                        output[key] = sum(float(value) for value in values) / len(values)
+                elif all(isinstance(value, list) for value in values):
+                    flattened = []
+                    for value in values:
+                        flattened.extend(value)
+                    output[key] = flattened
+            output["configuration_id"] = configuration_id
+            output["tasks"] = len({
+                str(item.get("task_id") or item.get("example_id") or position)
+                for position, item in enumerate(items)
+            })
+            merged.append(output)
+        return merged
+
+    def aggregate_task_shards(
+        store: ExperimentStore,
+        index: int,
+        chunk_configuration_id: str | None,
+        upstream_ids: Mapping[str, str] | None,
+    ) -> dict[str, Any]:
+        phase = requested[index]
+        shard_map = dict(
+            (store.metadata.get("task_shard_experiments") or {}).get(phase) or {}
+        )
+        task_ids = [
+            str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))
+            for sample in samples
+        ]
+        missing = [task_id for task_id in task_ids if task_id not in shard_map]
+        if missing:
+            raise ValueError(
+                f"Cannot aggregate {phase}: {len(missing)} task shards are missing; "
+                f"first missing task={missing[0]!r}."
+            )
+        context = _phase_input_context(
+            store, phase, chunk_configuration_id, upstream_ids
+        )
+        input_ids = context["artifact_input_ids"]
+        primary_input_id = context["primary_input_id"]
+        phase_rows = [
+            row for row in generate_phase_configs(benchmark, phase)
+            if row.get("runnable", True)
+            and (
+                not (configuration_ids or {}).get(phase)
+                or str(row.get("configuration_id") or "") in set((configuration_ids or {}).get(phase) or [])
+            )
+        ]
+        shard_stores: list[ExperimentStore] = []
+        index_rows = []
+        for sample in samples:
+            task_id = str(
+                getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
+            )
+            shard_id = str(shard_map[task_id])
+            shard = ExperimentStore(output_dir, shard_id, resume=True)
+            shard_stores.append(shard)
+            phase_stages = {
+                name.split("/", 1)[1]: stage
+                for name, stage in (shard.metadata.get("stages") or {}).items()
+                if name.startswith(f"{phase}/")
+                and not stage.get("read_only_reference")
+            }
+            index_rows.append({
+                "phase": phase,
+                "task_id": task_id,
+                "experiment_id": shard_id,
+                "status": (store.metadata.get("task_shard_status") or {}).get(phase, {}).get(task_id, "completed"),
+                "configuration_ids": [
+                    str(row.get("configuration_id") or "")
+                    for row in phase_rows
+                ],
+                "artifact_ids": sorted({
+                    str(stage.get("artifact_id") or "")
+                    for stage in phase_stages.values()
+                    if stage.get("artifact_id")
+                }),
+            })
+        index_id = store.write_parquet(
+            phase,
+            "task_shard_index",
+            index_rows,
+            configuration_id=stable_hash(
+                {"phase": phase, "tasks": task_ids, "shards": [row["experiment_id"] for row in index_rows]}, 64
+            ),
+            input_artifact_ids=input_ids,
+        )
+        store.metadata.setdefault("task_shard_index_artifacts", {})[phase] = index_id
+        store._save_metadata()
+
+        if phase in {"chunking", "embedding", "query_processing"}:
+            artifact_names = {
+                "chunking": ("eligibility", "chunks", "configuration_summary", "corpus_metrics"),
+                "embedding": ("vectors", "query_vectors", "configuration_summary", "batches"),
+                "query_processing": ("transformed_queries", "configuration_summary"),
+            }[phase]
+            artifacts: dict[str, list[dict[str, Any]]] = {}
+            for name in artifact_names:
+                artifacts[name] = [
+                    dict(record)
+                    for shard in shard_stores
+                    for record in (
+                        shard.read_parquet(phase, name)
+                        if f"{phase}/{name}" in shard.metadata.get("stages", {})
+                        and not shard.metadata["stages"][f"{phase}/{name}"].get("read_only_reference")
+                        else []
+                    )
+                ]
+            metrics = [
+                {
+                    **dict(record),
+                    "experiment_id": store.experiment_id,
+                    "input_artifact_id": primary_input_id,
+                }
+                for shard in shard_stores
+                for record in (
+                    shard.read_parquet(phase, "metrics")
+                    if f"{phase}/metrics" in shard.metadata.get("stages", {})
+                    and not shard.metadata["stages"][f"{phase}/metrics"].get("read_only_reference")
+                    else []
+                )
+            ]
+            if phase == "chunking":
+                eligibility_by_config: dict[str, list[dict[str, Any]]] = {}
+                for item in artifacts["eligibility"]:
+                    eligibility_by_config.setdefault(str(item.get("configuration_id") or ""), []).append(item)
+                artifacts["eligibility"] = []
+                for configuration_id, items in eligibility_by_config.items():
+                    counts = [
+                        int(value)
+                        for item in items
+                        for value in (item.get("chunk_counts_by_question") or [])
+                    ]
+                    minimum = min(counts) if counts else 0
+                    required = max((int(item.get("required_minimum") or 20) for item in items), default=20)
+                    under = [
+                        task_id for sample, item in zip(samples, items)
+                        if not bool(item.get("eligible"))
+                        for task_id in [str(getattr(sample, "task_id", "") or getattr(sample, "sample_id", ""))]
+                    ]
+                    artifacts["eligibility"].append({
+                        "configuration_id": configuration_id,
+                        "strategy": next((item.get("strategy") for item in items if item.get("strategy")), ""),
+                        "eligible": bool(counts) and minimum >= required,
+                        "execution_eligible": bool(counts) and all(count > 0 for count in counts),
+                        "minimum_chunks_per_question": minimum,
+                        "chunk_counts_by_question": counts,
+                        "under_minimum_tasks": under,
+                        "under_minimum_task_count": len(under),
+                        "required_minimum": required,
+                        "reason": None if counts and minimum >= required else "minimum_chunks_per_question_not_met",
+                    })
+            if "configuration_summary" in artifacts:
+                artifacts["configuration_summary"] = _merge_task_summaries(
+                    artifacts["configuration_summary"], phase=phase
+                )
+            from .phase_engines import _write_phase
+            phase_summary = {
+                "tasks": len(samples),
+                "configuration_ids": [str(row["configuration_id"]) for row in phase_rows],
+                "metrics_scope": f"{phase}_only_task_shard_aggregate",
+                "task_shards": len(shard_stores),
+            }
+            if phase == "chunking":
+                phase_summary.update({
+                    "eligible_configurations": sum(bool(item.get("eligible")) for item in artifacts["eligibility"]),
+                    "ineligible_configurations": sum(not bool(item.get("eligible")) for item in artifacts["eligibility"]),
+                    "execution_eligible_configurations": sum(bool(item.get("execution_eligible")) for item in artifacts["eligibility"]),
+                    "gold_policy": "annotator_variants_evaluated_independently_no_union",
+                })
+            _write_phase(
+                store, phase, phase_rows, input_ids, artifacts, metrics, phase_summary
+            )
+            phase_output = {
+                "experiment_id": store.experiment_id,
+                "phase": phase,
+                "artifact_id": store.metadata["stages"][f"{phase}/metrics"]["artifact_id"],
+                "directory": str(store.root),
+                "task_shards": len(shard_stores),
+            }
+        else:
+            from .runner import _write_stage
+            import json
+            aggregated_results = []
+            for row in phase_rows:
+                configuration_id = str(row["configuration_id"])
+                details = []
+                for shard in shard_stores:
+                    artifact_name = f"technique_details_{configuration_id}"
+                    stage_key = f"{phase}/{artifact_name}"
+                    if stage_key not in shard.metadata.get("stages", {}):
+                        continue
+                    for detail_row in shard.read_parquet(phase, artifact_name):
+                        try:
+                            detail = json.loads(str(detail_row.get("detail_json") or "{}"))
+                        except (TypeError, ValueError):
+                            continue
+                        if isinstance(detail, dict):
+                            details.append(detail)
+                details.sort(key=lambda item: task_ids.index(
+                    str(item.get("task_id") or item.get("sample_id") or "")
+                ) if str(item.get("task_id") or item.get("sample_id") or "") in task_ids else len(task_ids))
+                aggregated_results.append({
+                    "config": {"nome": configuration_id},
+                    "dettagli": details,
+                })
+            if not any(result["dettagli"] for result in aggregated_results):
+                raise ValueError(f"No per-task detail artifacts were found for {phase} aggregation.")
+            _write_stage(
+                store,
+                phase,
+                phase_rows,
+                aggregated_results,
+                input_artifact_id=primary_input_id,
+                configuration_id=stable_hash({
+                    "configuration_ids": [row["configuration_id"] for row in phase_rows],
+                    "execution_protocol": "question-major-physical-isolation-v1",
+                }, 64),
+                model_name=benchmark.settings.llm,
+                input_artifact_ids=input_ids,
+                upstream_configuration_id=(
+                    (upstream_ids or {}).get({
+                        "retrieval": "query_processing",
+                        "reranking": "retrieval",
+                        "prompting": "reranking",
+                    }.get(phase, ""), None)
+                    or chunk_configuration_id
+                ),
+                selected_configuration_count=len(phase_rows),
+                total_configuration_count=len(generate_phase_configs(benchmark, phase)),
+            )
+            phase_output = {
+                "experiment_id": store.experiment_id,
+                "phase": phase,
+                "artifact_id": store.metadata["stages"][f"{phase}/metrics"]["artifact_id"],
+                "directory": str(store.root),
+                "task_shards": len(shard_stores),
+                "results": aggregated_results,
+            }
+        store.metadata.setdefault("task_shard_status", {}).setdefault(phase, {})
+        for task_id in task_ids:
+            store.metadata["task_shard_status"][phase][task_id] = "aggregated"
+        store._save_metadata()
+        phase_output["task_shard_index_artifact_id"] = index_id
+        phase_output["selected_upstream_configuration_id"] = (
+            (context.get("stage_input") or {}).get("configuration_id")
+            or chunk_configuration_id
+        )
+        return phase_output
+
+    def execute_task(
+        store: ExperimentStore,
+        index: int,
+        chunk_configuration_id: str | None,
+        upstream_ids: Mapping[str, str] | None,
+        sample: Any,
+    ) -> dict[str, Any]:
+        phase = requested[index]
+        task_id = str(
+            getattr(sample, "task_id", "") or getattr(sample, "sample_id", "")
+        )
+        shard_id = _task_shard_id(store.experiment_id, phase, task_id)
+        shard = _copy_completed_prefix(
+            store,
+            shard_id,
+            output_dir,
+            branch_metadata={
+                "task_shard": True,
+                "task_shard_phase": phase,
+                "task_shard_task_id": task_id,
+                "task_shard_parent_experiment_id": store.experiment_id,
+            },
+            resume=resume,
+        )
+        shard.metadata.pop("parent_experiment_id", None)
+        shard.metadata.pop("branch_from_phase", None)
+        shard.metadata.pop("branch_configuration_id", None)
+        shard.metadata.update({
+            "task_shard": True,
+            "task_shard_phase": phase,
+            "task_shard_task_id": task_id,
+            "task_shard_parent_experiment_id": store.experiment_id,
+        })
+        effective_upstream_ids = dict(upstream_ids or {})
+        chunk_input = None
+        if phase in {"embedding", "retrieval", "reranking", "prompting"}:
+            chunk_input = prepare_chunk_input(
+                shard, [sample], subset, chunk_configuration_id,
+                allow_task_subset=True,
+            )
+        stage_input = prepare_stage_inputs(
+            shard, phase, [sample], benchmark, subset, chunk_input, upstream_ids,
+            allow_task_subset=True,
+        )
+        embedding_input = None
+        phase_needs_embeddings = (
+            (phase == "retrieval" and retrieval_needs_embeddings)
+            or (phase == "prompting" and prompting_needs_embeddings)
+        )
+        if phase_needs_embeddings:
+            if chunk_input is None:
+                raise ValueError("Dense/Hybrid execution requires completed chunking artifacts.")
+            from .phase_engines import prepare_embedding_input
+            embedding_input = prepare_embedding_input(
+                shard, [sample], chunk_input,
+                configuration_id=(upstream_ids or {}).get("embedding"),
+                allow_task_subset=True,
+            )
+        stage_source = {
+            "retrieval": "query_processing",
+            "reranking": "retrieval",
+            "prompting": "reranking",
+        }.get(phase)
+        if stage_input and stage_source:
+            effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
+        shard.metadata["upstream_configuration_ids"] = effective_upstream_ids
+        shard._save_metadata()
+        try:
+            output = run_benchmark_phase(
+                phase,
+                [sample],
+                subset=subset,
+                benchmark_config=benchmark,
+                configuration_ids=(configuration_ids or {}).get(phase),
+                store=shard,
+                split=split,
+                esegui_ragas=esegui_ragas,
+                input_artifact_id=chunk_input["artifact_id"] if chunk_input else None,
+                chunk_records=chunk_input["records"] if chunk_input else None,
+                chunk_configuration_id=chunk_input["configuration_id"] if chunk_input else None,
+                embedding_records=embedding_input["records"] if embedding_input else None,
+                embedding_artifact_id=embedding_input["artifact_id"] if embedding_input else None,
+                query_embedding_records=(
+                    embedding_input.get("query_records") if embedding_input else None
+                ),
+                query_embedding_artifact_id=(
+                    embedding_input.get("query_artifact_id") if embedding_input else None
+                ),
+                stage_inputs=stage_input["records"] if stage_input else None,
+                stage_input_artifact_ids=stage_input["artifact_ids"] if stage_input else (),
+                upstream_configuration_id=stage_input["configuration_id"] if stage_input else None,
+                resume=resume,
+                include_ineligible_chunkers=(phase == "chunking"),
+                retain_question_index_cache=True,
+            )
+            shard.finish()
+        except Exception as exc:
+            from .lineage import mark_running_configuration_nodes_failed
+            mark_running_configuration_nodes_failed(shard, phase=phase, error=exc)
+            shard.finish("failed")
+            raise
+        store.metadata.setdefault("task_shard_experiments", {}).setdefault(
+            phase, {}
+        )[task_id] = shard_id
+        store.metadata.setdefault("task_shard_status", {}).setdefault(
+            phase, {}
+        )[task_id] = "completed"
+        store._save_metadata()
+        return {"task_id": task_id, "experiment_id": shard_id, "output": output}
+
+    def execute(store: ExperimentStore, index: int, chunk_configuration_id: str | None,
+                upstream_ids: Mapping[str, str] | None, *,
+                stop_after_phase: str | None = None) -> dict[str, Any]:
+        phase = requested[index]
+        existing_metrics = store.metadata.get("stages", {}).get(f"{phase}/metrics")
+        if resume and existing_metrics and existing_metrics.get("status") == "completed":
+            phase_output = {
+                "experiment_id": store.experiment_id,
+                "phase": phase,
+                "artifact_id": existing_metrics.get("artifact_id"),
+                "directory": str(store.root),
+                "resumed": True,
+            }
+        else:
+            effective_upstream_ids = dict(upstream_ids or {})
+            for sample in samples:
+                execute_task(
+                    store, index, chunk_configuration_id, effective_upstream_ids, sample
+                )
+            phase_output = aggregate_task_shards(
+                store, index, chunk_configuration_id, effective_upstream_ids
+            )
         if stop_after_phase == phase:
             return {"phase": phase, "output": phase_output}
-
         next_index = index + 1
         if (
             phase == "query_processing"
