@@ -937,6 +937,11 @@ def run_benchmark_candidates(
                         except (TypeError, ValueError):
                             continue
                         if isinstance(detail, dict):
+                            detail_task_id = str(
+                                detail.get("task_id") or detail.get("sample_id") or ""
+                            )
+                            if detail_task_id in task_ids:
+                                detail["question_id"] = task_ids.index(detail_task_id)
                             details.append(detail)
                 details.sort(key=lambda item: task_ids.index(
                     str(item.get("task_id") or item.get("sample_id") or "")
