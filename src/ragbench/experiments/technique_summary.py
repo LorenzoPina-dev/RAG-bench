@@ -1,0 +1,178 @@
+"""Persisted per-technique statistics for breadth-first phase execution.
+
+A technique summary is computed from its per-task metric records. Gold variants
+remain separated by the metric contract when their references are distinct.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from math import isfinite
+from statistics import mean, pstdev
+from typing import Any
+
+from ragbench.utils.hashing import stable_hash
+
+
+def _finite_numbers(values: Sequence[Any]) -> list[float]:
+    result: list[float] = []
+    for value in values:
+        if isinstance(value, bool):
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if isfinite(number):
+            result.append(number)
+    return result
+
+
+def build_technique_summary(
+    phase: str,
+    row: Mapping[str, Any],
+    records: Sequence[Mapping[str, Any]],
+    *,
+    execution_order: str = "configuration_then_question",
+) -> dict[str, Any]:
+    """Build the same distribution contract consumed by the phase charts."""
+    # Import lazily to keep the runtime/analytics dependency one-way at import
+    # time. This is the canonical metric-path registry used by the UI.
+    from ragbench.experiments.live_analytics import (
+        _phase_metric_summary,
+        _phase_primary,
+    )
+
+    configuration_id = str(row.get("configuration_id") or "")
+    strategy = str(row.get("strategy") or "")
+    metric_summary = _phase_metric_summary(phase, records)
+
+    primary_values: list[float] = []
+    for record in records:
+        _label, _direction, value = _phase_primary(
+            phase, record.get("metrics") or {}
+        )
+        if value is not None and isfinite(float(value)):
+            primary_values.append(float(value))
+
+    durations = _finite_numbers([record.get("execution_time") for record in records])
+    metric_observations = {
+        key: int(value.get("count") or 0)
+        for key, value in metric_summary.items()
+    }
+    return {
+        "schema_version": 1,
+        "phase": phase,
+        "configuration_id": configuration_id,
+        "strategy": strategy,
+        "configuration": dict(row.get("configuration") or {}),
+        "execution_order": execution_order,
+        "aggregation_scope": "per_task; independent gold variants are not pooled",
+        "task_count": len(records),
+        "completed_task_count": sum(
+            str(record.get("status") or "completed") == "completed"
+            for record in records
+        ),
+        "execution_time_total_s": sum(durations) if durations else None,
+        "execution_time_mean_s": mean(durations) if durations else None,
+        "primary_metric_label": next(
+            (
+                _phase_primary(phase, record.get("metrics") or {})[0]
+                for record in records
+                if _phase_primary(phase, record.get("metrics") or {})[2] is not None
+            ),
+            "Metrica primaria",
+        ),
+        "primary_metric_direction": next(
+            (
+                _phase_primary(phase, record.get("metrics") or {})[1]
+                for record in records
+                if _phase_primary(phase, record.get("metrics") or {})[2] is not None
+            ),
+            "max",
+        ),
+        "primary_metric": mean(primary_values) if primary_values else None,
+        "primary_metric_std": (
+            pstdev(primary_values) if len(primary_values) > 1
+            else (0.0 if primary_values else None)
+        ),
+        "primary_metric_min": min(primary_values) if primary_values else None,
+        "primary_metric_max": max(primary_values) if primary_values else None,
+        "primary_metric_count": len(primary_values),
+        "metric_observation_counts": metric_observations,
+        "metrics_summary": metric_summary,
+    }
+
+
+def persist_technique_summary(
+    store: Any,
+    phase: str,
+    row: Mapping[str, Any],
+    records: Sequence[Mapping[str, Any]],
+    *,
+    input_artifact_ids: Sequence[str] = (),
+    execution_order: str = "configuration_then_question",
+) -> tuple[dict[str, Any], str]:
+    """Persist one method's dataset-wide statistics as an immutable artifact."""
+    summary = build_technique_summary(
+        phase, row, records, execution_order=execution_order
+    )
+    configuration_id = str(row.get("configuration_id") or "")
+    if not configuration_id:
+        raise ValueError(f"{phase} technique summary requires configuration_id.")
+    artifact_id = store.write_parquet(
+        phase,
+        f"technique_summary_{configuration_id}",
+        [summary],
+        configuration_id=configuration_id,
+        input_artifact_ids=input_artifact_ids,
+    )
+    return summary, artifact_id
+
+
+def persist_technique_summary_index(
+    store: Any,
+    phase: str,
+    rows: Sequence[Mapping[str, Any]],
+    records: Sequence[Mapping[str, Any]],
+    *,
+    input_artifact_ids: Sequence[str] = (),
+    execution_order: str = "configuration_then_question",
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Persist one compact index with one dataset-wide row per technique."""
+    grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for record in records:
+        configuration_id = str(record.get("configuration_id") or "")
+        if configuration_id:
+            grouped[configuration_id].append(record)
+
+    summaries = [
+        build_technique_summary(
+            phase,
+            row,
+            grouped.get(str(row.get("configuration_id") or ""), []),
+            execution_order=execution_order,
+        )
+        for row in rows
+    ]
+    if not summaries:
+        return [], None
+
+    artifact_id = store.write_parquet(
+        phase,
+        "technique_summaries",
+        summaries,
+        configuration_id=stable_hash(
+            [summary["configuration_id"] for summary in summaries], 64
+        ),
+        input_artifact_ids=input_artifact_ids,
+    )
+    return summaries, artifact_id
+
+
+__all__ = [
+    "build_technique_summary",
+    "persist_technique_summary",
+    "persist_technique_summary_index",
+]
