@@ -1199,10 +1199,10 @@ def run_benchmark_candidates(
             effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
         shard.metadata["upstream_configuration_ids"] = effective_upstream_ids
         store.metadata["upstream_configuration_ids"] = effective_upstream_ids
-        store._save_metadata()
         shard._save_metadata()
         try:
-            output = run_benchmark_phase(
+            with shard.batch_metadata_writes():
+                output = run_benchmark_phase(
                 phase,
                 [sample],
                 subset=subset,
@@ -1263,9 +1263,10 @@ def run_benchmark_candidates(
         store.metadata["upstream_configuration_ids"] = dict(upstream_ids or {})
         store.metadata.setdefault("phase_execution_modes", {})[phase] = "cohort_batch"
         store._save_metadata()
-        output = run_benchmark_phase(
-            phase,
-            samples,
+        with store.batch_metadata_writes():
+            output = run_benchmark_phase(
+                phase,
+                samples,
             subset=subset,
             benchmark_config=benchmark,
             configuration_ids=(configuration_ids or {}).get(phase),
@@ -1391,8 +1392,10 @@ def run_benchmark_candidates(
             for state in candidate_states:
                 if state["failed"]:
                     continue
+                state["store"]._save_metadata()
                 try:
-                    state["retrieval_output"] = aggregate_task_shards(
+                    with state["store"].batch_metadata_writes():
+                        state["retrieval_output"] = aggregate_task_shards(
                         state["store"], next_index,
                         state["chunk_configuration_id"], state["upstream_ids"],
                     )
@@ -1585,7 +1588,9 @@ def run_benchmark_candidates(
             active_states = [state for state in next_states if not state["failed"]]
             for state in active_states:
                 try:
-                    state["phase_output"] = aggregate_task_shards(
+                    state["store"]._save_metadata()
+                    with state["store"].batch_metadata_writes():
+                        state["phase_output"] = aggregate_task_shards(
                         state["store"], next_index,
                         state["chunk_configuration_id"], state["upstream_ids"],
                     )
@@ -1663,9 +1668,11 @@ def run_benchmark_candidates(
                     execute_task(
                         store, index, chunk_configuration_id, effective_upstream_ids, sample
                     )
-                phase_output = aggregate_task_shards(
-                    store, index, chunk_configuration_id, effective_upstream_ids
-                )
+                store._save_metadata()
+                with store.batch_metadata_writes():
+                    phase_output = aggregate_task_shards(
+                        store, index, chunk_configuration_id, effective_upstream_ids
+                    )
         if stop_after_phase == phase:
             return {"phase": phase, "output": phase_output}
         next_index = index + 1
