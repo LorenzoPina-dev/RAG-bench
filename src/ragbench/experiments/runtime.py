@@ -5,6 +5,7 @@ import hashlib
 import json
 import random
 import threading
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -206,6 +207,93 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
                     else "pending"
                 ),
             })
+    question_progress = []
+    now = datetime.now(timezone.utc)
+
+    def parse_timestamp(value: Any) -> datetime | None:
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value))
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            return None
+
+    for path, meta in stores:
+        for phase, item in (meta.get("question_progress") or {}).items():
+            if not isinstance(item, Mapping):
+                continue
+            statuses = item.get("statuses") or {}
+            if not isinstance(statuses, Mapping):
+                statuses = {}
+            task_ids = [str(value) for value in (item.get("task_ids") or statuses.keys())]
+            total = int(item.get("total") or len(task_ids))
+            values = [str(statuses.get(task_id) or "pending") for task_id in task_ids]
+            completed = sum(value == "completed" for value in values)
+            failed = sum(value == "failed" for value in values)
+            skipped = sum(value == "skipped" for value in values)
+            running = sum(value == "running" for value in values)
+            pending = max(0, total - completed - failed - skipped - running)
+            started_at = parse_timestamp(item.get("started_at"))
+            ended_at = parse_timestamp(item.get("ended_at"))
+            elapsed_s = (
+                max(0.0, ((ended_at or now) - started_at).total_seconds())
+                if started_at else 0.0
+            )
+            durations = []
+            for duration in (item.get("durations_s") or {}).values():
+                try:
+                    value = float(duration)
+                    if value >= 0:
+                        durations.append(value)
+                except (TypeError, ValueError):
+                    continue
+            average_s = sum(durations) / len(durations) if durations else None
+            questions_per_minute = (
+                completed * 60.0 / elapsed_s if elapsed_s > 0 else 0.0
+            )
+            remaining = pending + running
+            eta_s = average_s * remaining if average_s is not None and remaining else (
+                0.0 if remaining == 0 else None
+            )
+            current_task_id = item.get("current_task_id")
+            current_question_number = (
+                task_ids.index(str(current_task_id)) + 1
+                if current_task_id is not None and str(current_task_id) in task_ids
+                else None
+            )
+            current_started = parse_timestamp(
+                (item.get("task_started_at") or {}).get(str(current_task_id))
+            ) if current_task_id is not None else None
+            current_elapsed_s = (
+                max(0.0, (now - current_started).total_seconds())
+                if current_started else None
+            )
+            question_progress.append({
+                "experiment": meta.get("experiment_id", path.name),
+                "branch": meta.get("branch_configuration_id") or "root",
+                "phase": str(phase),
+                "status": str(item.get("status") or "pending"),
+                "total": total,
+                "completed": completed,
+                "failed": failed,
+                "skipped": skipped,
+                "running": running,
+                "pending": pending,
+                "percent": round(
+                    100 * (completed + failed + skipped) / total, 1
+                ) if total else 0.0,
+                "current_task_id": current_task_id,
+                "current_question_number": current_question_number,
+                "current_question_elapsed_s": current_elapsed_s,
+                "elapsed_s": round(elapsed_s, 1),
+                "questions_per_minute": round(questions_per_minute, 2),
+                "avg_seconds_per_question": round(average_s, 1) if average_s is not None else None,
+                "eta_seconds": round(eta_s, 1) if eta_s is not None else None,
+                "started_at": item.get("started_at"),
+                "ended_at": item.get("ended_at"),
+            })
+
     dag_nodes = list(dag_nodes_by_id.values())
     dag_nodes.sort(key=lambda node: (
         PHASES.index(node["phase"]) if node.get("phase") in PHASES else len(PHASES),
@@ -218,6 +306,7 @@ def progress_snapshot(root: str | Path, experiment_id: str) -> dict[str, Any]:
         "stores": len(stores),
         "nodes": dag_nodes,
         "task_shards": task_shards,
+        "question_progress": question_progress,
     }
 
 
