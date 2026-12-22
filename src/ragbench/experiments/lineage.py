@@ -282,6 +282,11 @@ def record_phase_configuration_nodes(
             input_artifact_ids=input_artifact_ids,
         )
         output_ids.append(technique_summary_id)
+        task_shard_index_id = (
+            (store.metadata.get("task_shard_index_artifacts") or {}).get(phase)
+        )
+        if task_shard_index_id:
+            output_ids.append(str(task_shard_index_id))
         output_artifacts_by_configuration[configuration_id] = list(output_ids)
         metrics_artifacts_by_configuration[configuration_id] = metrics_id
         metrics_statuses = {str(record.get("status") or "completed") for record in selected_metrics}
@@ -436,6 +441,17 @@ def record_phase_configuration_nodes(
             "metrics_artifact_id": metrics_artifacts_by_configuration.get(configuration_id),
             "lineage_node_id": lineage_nodes_by_configuration.get(configuration_id),
             "upstream_configuration_ids": upstream_ids,
+            "task_shard_experiment_id": (
+                (store.metadata.get("task_shard_experiments") or {})
+                .get(phase, {}).get(task_id)
+            ),
+            "task_shard_status": (
+                (store.metadata.get("task_shard_status") or {})
+                .get(phase, {}).get(task_id)
+            ),
+            "task_shard_index_artifact_id": (
+                (store.metadata.get("task_shard_index_artifacts") or {}).get(phase)
+            ),
         })
     trace_artifact_id = store.write_parquet(
         phase,
