@@ -35,7 +35,7 @@ Dataset / task cohort
                           prompt + context + answer
 ```
 
-Query processing non dipende dai chunk e può essere eseguito indipendentemente. È collocato prima del retrieval nell'orchestrazione per rendere esplicita la dipendenza logica del retrieval dai risultati trasformati, ma non deve costruire indici o caricare vettori. Embedding e query processing condividono la coorte, non si chiamano a vicenda.
+Query processing non dipende dai chunk e può essere eseguito indipendentemente. Nel runner staged viene eseguito prima delle fasi che aprono i rami di configurazione: ogni trasformazione viene calcolata una sola volta per task sulla domanda originale. Non costruisce indici e non carica vettori. Le sue configurazioni non vengono moltiplicate per il grid di chunking e non producono rami upstream. Embedding e query processing condividono la coorte, ma non si chiamano a vicenda.
 
 ## Contratti delle fasi
 
@@ -89,7 +89,7 @@ I checkpoint di query processing sono persistiti per configurazione e aggiornati
 
 ### 4. Retrieval
 
-**Input obbligatori:** artefatto chunk selezionato e artefatto embedding corrispondente. Query processing è opzionale; in sua assenza si usa la domanda originale.
+**Input obbligatori:** artefatto chunk selezionato e artefatto embedding corrispondente. Query processing è opzionale per il retrieval. Nel runner staged il retrieval usa il baseline deterministico `none` quando è disponibile; le altre configurazioni QP restano risultati indipendenti e non vengono incrociate con il grid retrieval.
 
 **Responsabilità:** eseguire le strategie di ricerca e produrre il pool completo di candidati e il ranking iniziale.
 
@@ -138,17 +138,12 @@ Ogni artefatto è registrato nello store dell'esperimento con:
 
 Gli artefatti finali sono scritti come Parquet e indicizzati nei metadati dello store. Le fingerprint degli input identificano contenuto sorgente, dataset, revisione e modello pertinente, non soltanto i `task_id`: chunking include documenti e varianti gold, query processing include la domanda e il modello LLM. In questo modo una modifica al corpus invalida chunking e gli strati downstream, ma non invalida inutilmente la trasformazione della stessa domanda. Il downstream valida inoltre la provenienza: per esempio, il set di vettori deve corrispondere esattamente agli stessi `chunk_id` dell'artefatto chunk selezionato. Una mancata corrispondenza genera un errore, non un fallback silenzioso.
 
-Le modalità di selezione upstream sono:
-- `top`: una configurazione;
-- `best_k`: le prime K configurazioni;
-- `all`: tutte le configurazioni eleggibili.
+Le modalità di selezione upstream (`top`, `best_k`, `all`) si applicano solo alle fasi che creano rami: chunking, embedding, retrieval, reranking e prompting. Query Processing è escluso da questo insieme: tutte le sue configurazioni vengono eseguite e conservate senza ranking di vincitori. Il ranking delle fasi selezionabili usa il contratto metrico dichiarato e un insieme comune di task valutabili; le parità sono risolte deterministicamente tramite l'identificativo della configurazione. Il branching crea store isolati e riutilizza gli artefatti completati per contenuto/provenienza.
 
-Il ranking usa il contratto metrico dichiarato per la fase e un insieme comune di task valutabili. Le parità sono risolte deterministicamente tramite l'identificativo della configurazione. Il branching crea store isolati e riutilizza gli artefatti completati per contenuto/provenienza.
-
-Metriche e obiettivi di selezione sono volutamente distinti:
+Metriche e obiettivi restano distinti:
 - chunking: preservazione del gold e struttura dei chunk;
 - embedding: integrità e costi dei vettori; un solo modello nel setup corrente;
-- query processing: successo e costo operativo; l'efficacia si decide nel retrieval successivo;
+- query processing: successo e costo operativo, riportati come livello autonomo;
 - retrieval/reranking: metriche di ranking;
 - generation: metriche di risposta.
 
@@ -180,7 +175,6 @@ result = run_benchmark_candidates(
     split_role="comparison",
     selection={
         "chunking": SelectionPolicy(mode="best_k", k=3),
-        "query_processing": SelectionPolicy(mode="all"),
         "retrieval": SelectionPolicy(mode="top"),
         "reranking": SelectionPolicy(mode="best_k", k=2),
     },
