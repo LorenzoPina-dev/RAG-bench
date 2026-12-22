@@ -139,7 +139,7 @@ class SentenceChunker:
                     normalized_source, index_map = normalize_with_map(
                         document.get_content()
                     )
-                    source_start, source_end = offsets[start]
+                    source_start, source_end = _span_for_group(offsets, start, end)
                     if source_start is not None and source_end is not None:
                         normalized_start = bisect_left(index_map, source_start)
                         normalized_end = bisect_left(index_map, source_end)
@@ -147,8 +147,10 @@ class SentenceChunker:
                             normalized_start:normalized_end
                         ]
                     else:
+                        # Without a verified source span, do not infer offsets
+                        # from a text search: repeated sentences are ambiguous.
                         normalized_sentence = collapse_ws(chunk_text)
-                        normalized_start = normalized_source.find(normalized_sentence)
+                        normalized_start = None
 
                     fragment_cursor = 0
                     for fragment_index, piece in enumerate(pieces):
@@ -156,7 +158,7 @@ class SentenceChunker:
                         relative_start = normalized_sentence.find(
                             normalized_piece, fragment_cursor
                         )
-                        if relative_start >= 0 and normalized_start >= 0:
+                        if relative_start >= 0 and normalized_start is not None:
                             normalized_piece_start = normalized_start + relative_start
                             normalized_piece_end = (
                                 normalized_piece_start + len(normalized_piece)
