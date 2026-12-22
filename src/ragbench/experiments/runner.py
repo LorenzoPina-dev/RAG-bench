@@ -1251,7 +1251,8 @@ def _run_question_major_phase(
             task_metric_cache=task_metric_cache,
         )
         result["question_prerequisite_technique_execution"] = {
-            "execution_order": "question_then_technique",
+            "execution_order": "question_then_prerequisite_then_technique",
+            "prerequisite_scope": "one_upstream_configuration_per_branch",
             "index_scope": "one_physical_index_per_question",
             "vector_indexes_built_per_question": vector_similarity_count,
             "question_scoped_index_reused_across_techniques": True,
