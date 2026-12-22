@@ -729,11 +729,7 @@ def run_benchmark_candidates(
                         "error": failure,
                     })
                     store._save_metadata()
-                    break
-            if failed_branch_ids:
-                # A failed prerequisite branch is isolated; continue other branches
-                # for the current and subsequent tasks.
-                continue
+                    continue
 
         for entry in branch_entries:
             if entry["experiment_id"] in failed_branch_ids:
@@ -897,6 +893,32 @@ def run_benchmark_candidates(
             })
         store.finish()
         return result
+
+    def continue_from_phase(
+        store: ExperimentStore,
+        index: int,
+        phase_output: Mapping[str, Any],
+        chunk_configuration_id: str | None,
+        upstream_ids: Mapping[str, str] | None,
+    ) -> dict[str, Any]:
+        phase = requested[index]
+        next_index = index + 1
+        if (
+            phase == "query_processing"
+            and next_index < len(requested)
+            and requested[next_index] == "retrieval"
+            and split_role != "confirmation"
+        ):
+            return _query_processing_downstream_selection(
+                store,
+                index,
+                {"phase": phase, "output": dict(phase_output)},
+                chunk_configuration_id,
+                upstream_ids,
+            )
+        return _continue_after_phase(
+            store, index, phase_output, chunk_configuration_id, upstream_ids
+        )
 
     def _task_shard_id(parent_id: str, phase: str, task_id: str) -> str:
         digest = stable_hash(
@@ -1497,17 +1519,7 @@ def run_benchmark_candidates(
         if stop_after_phase == phase:
             return {"phase": phase, "output": phase_output}
         next_index = index + 1
-        if (
-            phase == "query_processing"
-            and next_index < len(requested)
-            and requested[next_index] == "retrieval"
-            and split_role != "confirmation"
-        ):
-            result: dict[str, Any] = {"phase": phase, "output": phase_output}
-            return _query_processing_downstream_selection(
-                store, index, result, chunk_configuration_id, upstream_ids
-            )
-        return _continue_after_phase(
+        return continue_from_phase(
             store, index, phase_output, chunk_configuration_id, upstream_ids
         )
 
