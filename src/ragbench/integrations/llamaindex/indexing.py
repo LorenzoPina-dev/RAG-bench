@@ -34,6 +34,8 @@ _QUESTION_INDEX_RUN_TOKEN = uuid.uuid4().hex[:10]
 
 def clear_question_index_cache() -> None:
     """Delete only the temporary question-scoped collections created/reused by this run."""
+    if not _QUESTION_INDEX_COLLECTIONS:
+        return
     client = _nuovo_client()
     for collection_name in tuple(_QUESTION_INDEX_COLLECTIONS):
         try:
