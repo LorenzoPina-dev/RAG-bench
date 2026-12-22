@@ -941,6 +941,16 @@ def run_benchmark_candidates(
     except Exception:
         root.finish("failed")
         raise
+    finally:
+        # Keep identical task-scoped Qdrant collections alive across every
+        # prerequisite branch, then release them once the staged run is done.
+        try:
+            from ragbench.integrations.llamaindex.indexing import (
+                clear_question_index_cache,
+            )
+            clear_question_index_cache()
+        except Exception:
+            pass
     return {
         "experiment_id": root.experiment_id,
         "directory": str(root.root),
