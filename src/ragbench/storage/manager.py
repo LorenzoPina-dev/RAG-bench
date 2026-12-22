@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import uuid
+from collections import OrderedDict
+from threading import RLock
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -24,6 +27,24 @@ _PHASE_DIRECTORIES = {
     "prompting": "05_prompting",
     "embedding": "06_embedding",
 }
+_PARQUET_READ_CACHE_LIMIT = 48
+_PARQUET_READ_CACHE: OrderedDict[tuple[str, str, int, int], list[dict[str, Any]]] = OrderedDict()
+_PARQUET_READ_CACHE_LOCK = RLock()
+
+
+def _cache_parquet_records(path: Path, artifact_id: str, records: Sequence[Mapping[str, Any]]) -> None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return
+    key = (str(path.resolve()), str(artifact_id), stat.st_mtime_ns, stat.st_size)
+    with _PARQUET_READ_CACHE_LOCK:
+        _PARQUET_READ_CACHE[key] = copy.deepcopy([dict(row) for row in records])
+        _PARQUET_READ_CACHE.move_to_end(key)
+        while len(_PARQUET_READ_CACHE) > _PARQUET_READ_CACHE_LIMIT:
+            _PARQUET_READ_CACHE.popitem(last=False)
+
+
 _RESULT_FIELDS = (
     "experiment_id",
     "example_id",
@@ -250,6 +271,7 @@ class ExperimentStore:
             "status": "completed",
         }
         self._save_metadata()
+        _cache_parquet_records(path, artifact_id, records)
         return artifact_id
 
     def read_parquet(self, phase: str, name: str) -> list[dict[str, Any]]:
@@ -259,7 +281,20 @@ class ExperimentStore:
             if isinstance(stage, Mapping) and stage.get("artifact_ref")
             else self.artifact_path(phase, name)
         )
-        return read_records(path)
+        try:
+            stat = path.stat()
+        except OSError:
+            return read_records(path)
+        artifact_id = str((stage or {}).get("artifact_id") or "")
+        key = (str(path.resolve()), artifact_id, stat.st_mtime_ns, stat.st_size)
+        with _PARQUET_READ_CACHE_LOCK:
+            cached = _PARQUET_READ_CACHE.get(key)
+            if cached is not None:
+                _PARQUET_READ_CACHE.move_to_end(key)
+                return copy.deepcopy(cached)
+        records = read_records(path)
+        _cache_parquet_records(path, artifact_id, records)
+        return records
 
     def reusable_artifact(
         self,
