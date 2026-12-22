@@ -138,6 +138,8 @@ def test_live_analytics_prefers_persisted_technique_summary(tmp_path):
     )
 
     assert phase_row["execution_order"] == "question_then_technique_within_prerequisite_branch"
+    assert phase_row["prerequisite_order"] == "branch_major_orchestrator"
+    assert phase_row["execution_scope"] == "question_major_within_one_prerequisite_branch"
     summary_row = store.read_parquet("query_processing", "technique_summary_qp-rewriting")[0]
     assert summary_row["prerequisite_order"] == "branch_major_orchestrator"
     assert summary_row["execution_scope"] == "question_major_within_one_prerequisite_branch"
