@@ -1199,6 +1199,16 @@ def run_benchmark_candidates(
             effective_upstream_ids[stage_source] = str(stage_input["configuration_id"])
         shard.metadata["upstream_configuration_ids"] = effective_upstream_ids
         store.metadata["upstream_configuration_ids"] = effective_upstream_ids
+        # Register the immutable question shard before work starts so a crash
+        # or an exception remains visible in the parent manifest and can be
+        # resumed without losing the task -> shard mapping.
+        store.metadata.setdefault("task_shard_experiments", {}).setdefault(
+            phase, {}
+        )[task_id] = shard_id
+        store.metadata.setdefault("task_shard_status", {}).setdefault(
+            phase, {}
+        )[task_id] = "running"
+        store._save_metadata()
         shard._save_metadata()
         try:
             with shard.batch_metadata_writes():
@@ -1234,10 +1244,11 @@ def run_benchmark_candidates(
             from .lineage import mark_running_configuration_nodes_failed
             mark_running_configuration_nodes_failed(shard, phase=phase, error=exc)
             shard.finish("failed")
+            store.metadata.setdefault("task_shard_status", {}).setdefault(
+                phase, {}
+            )[task_id] = "failed"
+            store._save_metadata()
             raise
-        store.metadata.setdefault("task_shard_experiments", {}).setdefault(
-            phase, {}
-        )[task_id] = shard_id
         store.metadata.setdefault("task_shard_status", {}).setdefault(
             phase, {}
         )[task_id] = "completed"
