@@ -211,6 +211,25 @@ def test_downstream_phase_uses_selected_persisted_chunks(tmp_path, monkeypatch):
         "sha256:embedding-artifact",
         "sha256:query-output",
     ]
+    technique_summary = store.read_parquet(
+        "retrieval", f"technique_summary_{retrieval_id}"
+    )[0]
+    assert technique_summary["task_count"] == 1
+    assert technique_summary["execution_order"] == "configuration_then_question"
+    detail_rows = store.read_parquet(
+        "retrieval", f"technique_details_{retrieval_id}"
+    )
+    assert len(detail_rows) == 1
+    assert detail_rows[0]["example_id"] == "task-1"
+    assert '"question":"Question?"' in detail_rows[0]["detail_json"]
+    node = next(
+        item for item in store.metadata["lineage_nodes"].values()
+        if item["phase"] == "retrieval"
+        and item["configuration_id"] == retrieval_id
+    )
+    assert store.metadata["stages"][
+        f"retrieval/technique_details_{retrieval_id}"
+    ]["artifact_id"] in node["output_artifact_ids"]
 
 
 def test_chunking_artifact_is_pinned_as_downstream_input(tmp_path):
