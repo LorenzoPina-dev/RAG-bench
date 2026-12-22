@@ -909,6 +909,7 @@ def run_benchmark_candidates(
                     bool(_policy_dict(effective_selection["chunking"]).get("include_ineligible"))
                     if phase == "chunking" else False
                 ),
+                retain_question_index_cache=True,
             )
         except Exception as exc:
             from .lineage import mark_running_configuration_nodes_failed
