@@ -71,6 +71,239 @@ def test_query_processing_runs_before_prerequisite_branching_phases():
     ) == ("chunking", "retrieval")
 
 
+def test_query_processing_runs_once_across_chunking_configurations(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    import ragbench.api as api
+    import ragbench.datasets.snapshot as dataset_snapshot
+    import ragbench.experiments.multiphase as multiphase
+    from ragbench.core.configuration import BenchmarkConfig, ExperimentSettings
+    from ragbench.storage import content_cache
+
+    settings = ExperimentSettings(
+        name="independent-query-processing",
+        output_dir=str(tmp_path),
+        seed=7,
+        mode="staged",
+        dataset_id="ragbench",
+        revision="rev-1",
+        subsets=("techqa",),
+        split_roles={"comparison": "validation"},
+        minimum_chunks_per_question=20,
+        expected_sentence_gold_counts={},
+        embedding_model="BAAI/bge-small-en-v1.5",
+        llm="test-llm",
+    )
+    benchmark = BenchmarkConfig(
+        settings=settings,
+        grids={
+            "chunking": {
+                "fixed": {
+                    "variants": [
+                        {"chunk_size": 64, "chunk_overlap": 12},
+                        {"chunk_size": 128, "chunk_overlap": 25},
+                    ]
+                }
+            },
+            "query_processing": {
+                "none": {},
+                "rewriting": {"num_rewrites": [1]},
+            },
+            "embedding": {},
+            "retrieval": {},
+            "reranking": {},
+            "prompting": {},
+        },
+        config_dir=tmp_path,
+        default_phases=("chunking", "query_processing"),
+    )
+    samples = [
+        SimpleNamespace(
+            task_id=f"task-{index}",
+            sample_id=f"task-{index}",
+            question=f"Question {index}?",
+            documents=[f"Document content for task {index}."],
+            gold_variants=[],
+            relevant_sentence_ids=[],
+            utilized_sentence_ids=[],
+            metadata={},
+        )
+        for index in range(2)
+    ]
+
+    monkeypatch.setattr(
+        multiphase, "load_benchmark_config", lambda config_dir=None: benchmark
+    )
+    monkeypatch.setattr(multiphase, "preflight", lambda config: {})
+    monkeypatch.setattr(api, "load_samples", lambda *args, **kwargs: list(samples))
+    monkeypatch.setattr(
+        dataset_snapshot,
+        "persist_dataset_snapshot",
+        lambda *args, **kwargs: {"schema_version": 1, "sample_count": len(samples)},
+    )
+    monkeypatch.setattr(
+        "ragbench.datasets.content_identity.build_content_catalog",
+        lambda _samples: {"summary": {}},
+    )
+    monkeypatch.setattr(
+        content_cache, "save_content_catalog", lambda *args, **kwargs: "catalog.json"
+    )
+
+    query_rows = generate_phase_configs(benchmark, "query_processing")
+    chunk_rows = generate_phase_configs(benchmark, "chunking")
+    query_invocations = []
+
+    def write_stage(store, phase, name, records, configuration_id):
+        return store.write_parquet(
+            phase,
+            name,
+            records,
+            configuration_id=configuration_id,
+            input_artifact_ids=["synthetic-phase-input"],
+        )
+
+    def fake_run_benchmark_phase(
+        phase,
+        phase_samples,
+        *,
+        benchmark_config,
+        configuration_ids=None,
+        store,
+        **kwargs,
+    ):
+        del benchmark_config, configuration_ids, kwargs
+        if phase == "query_processing":
+            query_invocations.append(store.experiment_id)
+            transformed = []
+            metrics = []
+            summaries = []
+            for sample in phase_samples:
+                task_id = sample.task_id
+                for row in query_rows:
+                    configuration_id = row["configuration_id"]
+                    transformed.append({
+                        "configuration_id": configuration_id,
+                        "example_id": task_id,
+                        "task_id": task_id,
+                        "transformed_query": sample.question,
+                    })
+                    metrics.append({
+                        "configuration_id": configuration_id,
+                        "example_id": task_id,
+                        "strategy": row["strategy"],
+                        "status": "completed",
+                        "metrics": {"query_processing": {
+                            "transform_attempted": 0.0 if row["strategy"] == "none" else 1.0,
+                            "transform_success": None if row["strategy"] == "none" else 1.0,
+                            "transform_status": (
+                                "passthrough" if row["strategy"] == "none" else "succeeded"
+                            ),
+                        }},
+                    })
+                    summaries.append({
+                        "configuration_id": configuration_id,
+                        "task_id": task_id,
+                        "tasks": 1,
+                    })
+            write_stage(store, phase, "transformed_queries", transformed, "qp-grid")
+            write_stage(store, phase, "configuration_summary", summaries, "qp-grid")
+            write_stage(store, phase, "metrics", metrics, "qp-grid")
+            return {"phase": phase, "results": []}
+
+        assert phase == "chunking"
+        eligibility = []
+        chunks = []
+        summaries = []
+        corpus_metrics = []
+        metrics = []
+        for sample in phase_samples:
+            task_id = sample.task_id
+            for row in chunk_rows:
+                configuration_id = row["configuration_id"]
+                eligibility.append({
+                    "configuration_id": configuration_id,
+                    "task_id": task_id,
+                    "strategy": row["strategy"],
+                    "eligible": True,
+                    "execution_eligible": True,
+                    "minimum_chunks_per_question": 20,
+                    "chunk_counts_by_question": [20],
+                    "under_minimum_tasks": [],
+                    "under_minimum_task_count": 0,
+                    "required_minimum": 20,
+                })
+                chunks.append({
+                    "configuration_id": configuration_id,
+                    "chunk_id": f"{configuration_id}-{task_id}",
+                    "task_id": task_id,
+                    "question_id": 0,
+                    "text": f"Chunk from {configuration_id} for {task_id}",
+                    "metadata": {"task_id": task_id, "question_id": 0},
+                })
+                summaries.append({
+                    "configuration_id": configuration_id,
+                    "task_id": task_id,
+                    "tasks": 1,
+                    "total_chunks": 20,
+                })
+                corpus_metrics.append({
+                    "configuration_id": configuration_id,
+                    "task_id": task_id,
+                    "chunk_count": 20,
+                })
+                metrics.append({
+                    "configuration_id": configuration_id,
+                    "example_id": task_id,
+                    "strategy": row["strategy"],
+                    "status": "completed",
+                    "metrics": {
+                        "chunking_eligibility": {"eligible": True},
+                        "chunking": {"gold": {"gold_span_coverage": 1.0}},
+                    },
+                })
+        write_stage(store, phase, "eligibility", eligibility, "chunk-grid")
+        write_stage(store, phase, "chunks", chunks, "chunk-grid")
+        write_stage(store, phase, "configuration_summary", summaries, "chunk-grid")
+        write_stage(store, phase, "corpus_metrics", corpus_metrics, "chunk-grid")
+        write_stage(store, phase, "metrics", metrics, "chunk-grid")
+        return {"phase": phase, "results": []}
+
+    monkeypatch.setattr(
+        multiphase, "run_benchmark_phase", fake_run_benchmark_phase
+    )
+
+    result = multiphase.run_benchmark_candidates(
+        subset="techqa",
+        split_role="comparison",
+        phases=["chunking", "query_processing"],
+        output_root=str(tmp_path),
+        experiment_id="independent-query-processing",
+        esegui_ragas=False,
+    )
+
+    # One invocation per task shard, not one invocation per chunker x task.
+    assert len(query_invocations) == len(samples)
+    assert len(set(query_invocations)) == len(samples)
+    assert all("__task_query_processing_" in value for value in query_invocations)
+
+    root_store = ExperimentStore(
+        tmp_path, "independent-query-processing", resume=True
+    )
+    qp_metrics = root_store.read_parquet("query_processing", "metrics")
+    assert len(qp_metrics) == len(samples) * len(query_rows)
+    assert {
+        row["configuration_id"] for row in qp_metrics
+    } == {row["configuration_id"] for row in query_rows}
+    assert root_store.metadata["grid_execution"]["query_processing_execution"] == (
+        "independent_once_before_chunking_and_embedding"
+    )
+    assert result["configuration_plan"]["query_processing"] == [
+        row["configuration_id"] for row in query_rows
+    ]
+
+
 def test_query_processing_validation_winner_is_collected_from_retrieval_frontier():
     from ragbench.experiments.multiphase import collect_selected_configurations
 
