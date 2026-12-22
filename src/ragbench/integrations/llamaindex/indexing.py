@@ -1,3 +1,4 @@
+import hashlib
 import json
 import time
 import uuid
@@ -27,6 +28,20 @@ from ragbench.config import (
 )
 
 _QDRANT_CLIENTS: Dict[tuple, qdrant_client.QdrantClient] = {}
+_QUESTION_INDEX_COLLECTIONS: set[str] = set()
+
+
+def clear_question_index_cache() -> None:
+    """Delete only the temporary question-scoped collections created/reused by this run."""
+    client = _nuovo_client()
+    for collection_name in tuple(_QUESTION_INDEX_COLLECTIONS):
+        try:
+            if client.collection_exists(collection_name):
+                client.delete_collection(collection_name)
+        except Exception:
+            # Cleanup must not hide the benchmark's original failure.
+            pass
+    _QUESTION_INDEX_COLLECTIONS.clear()
 
 @dataclass
 class IndiceRAG:
@@ -501,41 +516,59 @@ def costruisci_indice_da_nodi(
     alignments: Dict[int, Any] | None = None,
     vector_similarity: str = "cosine",
     embedding_model: Any = None,
+    cache_key: str | None = None,
 ) -> IndiceRAG:
-    """Crea una collezione Qdrant contenente solo i nodi passati.
+    """Build an isolated question index, reusing an identical upstream index.
 
-    Usato dalla modalità ``per_question``: ogni domanda ha la propria
-    collezione, cancellata subito dopo la query, quindi nessun punto di altre
-    domande è visibile al retriever.
+    The cache identity must include task ID, exact chunk content/IDs, persisted
+    vectors/model revision and similarity. Thus different questions can never
+    share a collection, while identical prerequisite branches for one question
+    avoid deleting and re-indexing the same Qdrant points.
     """
     if vector_similarity not in {"cosine", "dot_product"}:
         raise ValueError("vector_similarity must be 'cosine' or 'dot_product'.")
     index_started = time.perf_counter()
     Settings.embed_model = embedding_model or get_embed_model()
+    client = _nuovo_client()
+    collection_name = (
+        f"rbq_{hashlib.sha256(cache_key.encode('utf-8')).hexdigest()[:28]}"
+        if cache_key else None
+    )
+    cache_reused = bool(
+        collection_name and client.collection_exists(collection_name)
+    )
     vector_store, name, client = crea_vector_store(
+        collection_name=collection_name,
         prefix=collection_prefix,
-        ricrea=True,
+        ricrea=not cache_reused,
+        client=client,
         similarity=vector_similarity,
         vector_size=_vector_size(nodes) if vector_similarity == "dot_product" else None,
     )
-    storage_context = StorageContext.from_defaults(vector_store=vector_store)
-    index = VectorStoreIndex(
-        list(nodes),
-        storage_context=storage_context,
-        show_progress=False,
-    )
+    if cache_reused:
+        index = VectorStoreIndex.from_vector_store(vector_store=vector_store)
+        _QUESTION_INDEX_COLLECTIONS.add(name)
+    else:
+        storage_context = StorageContext.from_defaults(vector_store=vector_store)
+        index = VectorStoreIndex(
+            list(nodes),
+            storage_context=storage_context,
+            show_progress=False,
+        )
+        if cache_key:
+            _QUESTION_INDEX_COLLECTIONS.add(name)
     index_elapsed = time.perf_counter() - index_started
     if alignment_engine is not None:
         observation = {
             **_dimensioni_storage_stimate(list(nodes)),
             "index_construction_s": index_elapsed,
-            "index_cache_reused": False,
-            "index_build_scope": "per_question_temporary_qdrant_collection",
+            "index_cache_reused": cache_reused,
+            "index_build_scope": "one_physical_collection_per_question_and_input_fingerprint",
         }
         observations = getattr(alignment_engine, "per_question_index_build_observations", [])
         observations.append(observation)
         alignment_engine.per_question_index_build_observations = observations
-    return IndiceRAG(
+    result = IndiceRAG(
         index=index,
         nodes=list(nodes),
         collection_name=name,
@@ -543,10 +576,13 @@ def costruisci_indice_da_nodi(
         vector_store=vector_store,
         chunker_type="per_question",
         chunker_kwargs={},
-        persist=False,
+        persist=bool(cache_key),
         alignment_engine=alignment_engine,
         alignments=alignments,
     )
+    setattr(result, "_ragbench_question_cache", bool(cache_key))
+    setattr(result, "_ragbench_question_cache_reused", cache_reused)
+    return result
 
 
 def costruisci_indice(
