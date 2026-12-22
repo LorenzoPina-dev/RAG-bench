@@ -160,6 +160,37 @@
     </section>`;
   }
 
+  function taskShardTable(rows) {
+    if (!rows || !rows.length) {
+      return '<div class="chart-empty">Nessun task-shard registrato per le fasi correnti.</div>';
+    }
+    const ordered = [...rows].sort((a, b) =>
+      String(a.phase || '').localeCompare(String(b.phase || '')) ||
+      String(a.branch || '').localeCompare(String(b.branch || ''))
+    );
+    return `<div class="table-wrap">
+      <table class="data-table runs-table">
+        <thead><tr><th>Fase</th><th>Prerequisito</th><th>Stato</th><th>Domande persistite</th><th>Aggregazione</th><th>Fallite</th><th>Avanzamento</th></tr></thead>
+        <tbody>${ordered.map((row) => {
+          const status = dom.statusClass(row.status || 'pending');
+          const completed = Number(row.completed || 0);
+          const total = Number(row.total || 0);
+          const failed = Number(row.failed || 0);
+          const aggregated = Number(row.aggregated || 0);
+          return `<tr>
+            <td><strong>${dom.esc(phaseLabel(row.phase))}</strong></td>
+            <td title="${dom.attr(row.branch || 'root')}">${dom.esc(row.branch && row.branch !== 'root' ? dom.compactConfig(row.branch) : 'root')}</td>
+            <td>${dom.statusBadge(status, dom.statusLabel(row.status || 'pending'))}</td>
+            <td>${dom.fmtInt(completed)}/${dom.fmtInt(total)}</td>
+            <td>${dom.fmtInt(aggregated)}</td>
+            <td>${failed ? '<strong>' + dom.fmtInt(failed) + '</strong>' : '0'}</td>
+            <td><div class="bench-progress-track"><div class="bench-progress-fill" style="width:${Math.max(0, Math.min(100, Number(row.percent || 0)))}%"></div></div><small>${dom.fmtPct(row.percent, 0)}</small></td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table>
+    </div>`;
+  }
+
   function renderList(root, ctx, data) {
     const rowsAll = data.progress_rows || [];
     const filtered = (view.errorsOnly ? rowsAll.filter((row) => row.status === 'failed') : rowsAll).slice();
@@ -171,6 +202,7 @@
     };
     const experimentId = data.experiment_id || ctx.experiment;
     const runSummary = (data.runs || []).find((run) => run.experiment_id === experimentId);
+    const taskShardRows = data.task_shards || (runSummary && runSummary.task_shards) || [];
     const phaseFilter = ctx.params.phase || null;
     if (phaseFilter) {
       const sorted = [...filtered].sort((a, b) => (a.phase === phaseFilter ? -1 : 0) - (b.phase === phaseFilter ? -1 : 0));
@@ -207,6 +239,19 @@
           <span class="soft-tag">${data.active || counts.running > 0 ? 'Live · 2s' : 'Snapshot'}</span>
         </div>
         ${phaseMetricsTable(data.phase_metrics || [])}
+      </section>
+
+      <section class="bench-panel">
+        <div class="panel-head">
+          <div>
+            <h3>Task-shard per domanda</h3>
+            <p class="panel-sub">Stato delle esecuzioni isolate per domanda e ramo prerequisite; l'aggregazione avviene solo a fine livello.</p>
+          </div>
+          <span class="soft-tag">${dom.fmtInt(taskShardRows.reduce((sum, item) => sum + Number(item.total || 0), 0))} shard</span>
+        </div>
+        ${taskShardTable(view.errorsOnly
+          ? taskShardRows.filter((item) => item.status === 'failed' || Number(item.failed || 0) > 0)
+          : taskShardRows)}
       </section>
 
       <section class="bench-panel">
