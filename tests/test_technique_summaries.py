@@ -1,0 +1,96 @@
+import pytest
+
+from ragbench.experiments.technique_summary import (
+    build_technique_summary,
+    persist_technique_summary,
+    persist_technique_summary_index,
+)
+from ragbench.storage import ExperimentStore
+
+
+def _query_record(task_id, success, expansion, latency):
+    return {
+        "phase": "query_processing",
+        "configuration_id": "qp-rewriting",
+        "strategy": "rewriting",
+        "example_id": task_id,
+        "execution_time": latency,
+        "status": "completed",
+        "metrics": {
+            "query_processing_metrics": {
+                "transform_success": success,
+                "query_expansion_ratio": expansion,
+                "transform_latency_s": latency,
+            }
+        },
+    }
+
+
+def test_technique_summary_exposes_dataset_distribution_and_coverage():
+    row = {
+        "configuration_id": "qp-rewriting",
+        "strategy": "rewriting",
+        "configuration": {"num_rewrites": 2},
+    }
+    records = [
+        _query_record("question-1", 1.0, 2.0, 0.1),
+        _query_record("question-2", 0.0, 1.0, 0.3),
+        _query_record("question-3", 1.0, 3.0, 0.2),
+    ]
+
+    summary = build_technique_summary("query_processing", row, records)
+
+    success = summary["metrics_summary"]["transform_success"]
+    assert summary["execution_order"] == "configuration_then_question"
+    assert summary["task_count"] == 3
+    assert summary["primary_metric"] == pytest.approx(2 / 3)
+    assert success["mean"] == pytest.approx(2 / 3)
+    assert success["median"] == pytest.approx(1.0)
+    assert success["std"] == pytest.approx((2 / 9) ** 0.5)
+    assert success["min"] == 0.0
+    assert success["max"] == 1.0
+    assert success["count"] == 3
+    assert success["total"] == 3
+    assert success["values"] == [1.0, 0.0, 1.0]
+    assert success["task_ids"] == ["question-1", "question-2", "question-3"]
+
+
+def test_technique_summaries_are_persisted_per_method_and_per_level(tmp_path):
+    store = ExperimentStore(tmp_path, "technique-summary-test")
+    row = {
+        "configuration_id": "qp-rewriting",
+        "strategy": "rewriting",
+        "configuration": {"num_rewrites": 2},
+    }
+    records = [
+        _query_record("question-1", 1.0, 2.0, 0.1),
+        _query_record("question-2", 0.0, 1.0, 0.3),
+    ]
+
+    summary, summary_id = persist_technique_summary(
+        store,
+        "query_processing",
+        row,
+        records,
+        input_artifact_ids=["dataset:validation"],
+    )
+    summaries, index_id = persist_technique_summary_index(
+        store,
+        "query_processing",
+        [row],
+        records,
+        input_artifact_ids=["dataset:validation"],
+    )
+
+    assert summary_id.startswith("sha256:")
+    assert index_id and index_id.startswith("sha256:")
+    assert store.read_parquet(
+        "query_processing", "technique_summary_qp-rewriting"
+    )[0]["metrics_summary"]["transform_success"]["mean"] == pytest.approx(0.5)
+    index = store.read_parquet("query_processing", "technique_summaries")
+    assert len(index) == 1
+    assert index[0]["configuration_id"] == "qp-rewriting"
+    assert index[0]["task_count"] == 2
+    assert summaries[0]["primary_metric"] == summary["primary_metric"]
+    stage = store.metadata["stages"]["query_processing/technique_summary_qp-rewriting"]
+    assert stage["input_artifact_ids"] == ["dataset:validation"]
