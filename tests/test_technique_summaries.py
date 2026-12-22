@@ -143,3 +143,15 @@ def test_live_analytics_prefers_persisted_technique_summary(tmp_path):
     )
     assert phase_row["metrics_summary"]["transform_success"]["mean"] == pytest.approx(2 / 3)
     assert phase_row["metrics_summary"]["transform_success"]["values"] == [1.0, 0.0, 1.0]
+    assert phase_row["question_trace_artifact"] == "query_processing/question_trace"
+    trace = store.read_parquet("query_processing", "question_trace")
+    assert [row["task_id"] for row in trace] == [
+        "question-1", "question-2", "question-3"
+    ]
+    assert all(row["configuration_id"] == "qp-rewriting" for row in trace)
+    assert all(row["metrics"]["query_processing_metrics"] for row in trace)
+    assert all(row["metrics_artifact_id"] for row in trace)
+    node = next(iter(store.metadata["lineage_nodes"].values()))
+    assert store.metadata["stages"]["query_processing/question_trace"]["artifact_id"] in (
+        node["output_artifact_ids"]
+    )
