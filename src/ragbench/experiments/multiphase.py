@@ -1508,7 +1508,9 @@ def run_benchmark_candidates(
                     _selection_policy(effective_selection, phase),
                 )
                 nodes[parent_index]["selection"] = selected_qp
-                if len(parent_states) > 1:
+                if len(parent_states) > 1 and not any(
+                    state["failed"] for state in parent_states
+                ):
                     entries[parent_index]["store"].finish()
                 selected_ids = {
                     str(row["configuration_id"]) for row in selected_qp
