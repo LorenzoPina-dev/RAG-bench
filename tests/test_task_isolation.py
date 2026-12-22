@@ -134,3 +134,54 @@ def test_progress_snapshot_includes_task_shard_failure_lineage(tmp_path):
     ]
     assert len(shard_nodes) == 1
     assert shard_nodes[0]["events"][-1]["failure_reason"] == failure
+
+
+
+def test_progress_snapshot_exposes_task_shard_error_even_without_lineage_node(tmp_path):
+    import json
+
+    from ragbench.experiments.runtime import progress_snapshot
+
+    root = tmp_path / "experiments"
+    experiment_id = "experiment-early-failure"
+    shard_id = f"{experiment_id}__task_chunking_early"
+    root_store = root / experiment_id
+    shard_store = root / shard_id
+    root_store.mkdir(parents=True)
+    shard_store.mkdir(parents=True)
+
+    (root_store / "metadata.json").write_text(
+        json.dumps({
+            "experiment_id": experiment_id,
+            "task_shard_experiments": {"chunking": {"task-1": shard_id}},
+            "task_shard_status": {"chunking": {"task-1": "failed"}},
+        }),
+        encoding="utf-8",
+    )
+    (shard_store / "metadata.json").write_text(
+        json.dumps({
+            "experiment_id": shard_id,
+            "task_shard": True,
+            "task_shard_phase": "chunking",
+            "task_shard_task_id": "task-1",
+            "task_shard_error": {
+                "phase": "chunking",
+                "task_id": "task-1",
+                "error_type": "ValueError",
+                "error": "The selected cohort contains no source documents.",
+                "timestamp": "2026-12-22T00:00:00+00:00",
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    snapshot = progress_snapshot(root, experiment_id)
+    errors = [
+        node for node in snapshot["nodes"]
+        if str(node.get("node_id", "")).startswith("task-shard-error:")
+    ]
+
+    assert len(errors) == 1
+    assert errors[0]["events"][0]["failure_reason"] == (
+        "ValueError: The selected cohort contains no source documents."
+    )
