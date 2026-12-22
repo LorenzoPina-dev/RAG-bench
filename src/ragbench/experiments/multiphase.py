@@ -875,7 +875,13 @@ def run_benchmark_candidates(
                     ]
                     minimum = min(counts) if counts else 0
                     required = max((int(item.get("required_minimum") or 20) for item in items), default=20)
-                    coverage_complete = len(items) == len(samples)
+                    present_task_ids = {
+                        str(item.get("task_id") or "") for item in items
+                    }
+                    coverage_complete = (
+                        len(items) == len(samples)
+                        and present_task_ids == set(task_ids)
+                    )
                     under = [
                         str(item.get("task_id") or "")
                         for item in items
