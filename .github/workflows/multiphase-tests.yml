@@ -35,6 +35,7 @@ jobs:
           tests/test_source_provenance.py
           tests/test_upstream_selection.py
           tests/test_multiphase.py
+          tests/test_question_progress.py
           tests/test_lineage.py
           tests/test_advanced_observability.py
           tests/test_runtime_helpers.py
