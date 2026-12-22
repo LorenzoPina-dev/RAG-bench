@@ -6,6 +6,7 @@ from ragbench.evaluation.validation.ground_truth import (
     ranking_frasi_da_chunk,
 )
 from ragbench.datasets.loader import normalizza_campione
+from ragbench.evaluation.metrics import valuta_retrieval_campione
 
 
 def _campione():
@@ -166,3 +167,57 @@ def test_unmapped_gold_sentence_is_reported():
     result = engine.align("s1", chunks)
     assert result.unmapped_gold_sentence_ids == ["0b", "0c"]
     assert result.gold_sentence_coverage == 0.0
+
+
+
+def test_missing_source_gold_id_is_not_scored_as_retrieval_failure():
+    sample = normalizza_campione(
+        {
+            "id": "missing-gold",
+            "question": "Q?",
+            "documents": ["Alpha beta gamma."],
+            "documents_sentences": [[["0a", "Alpha beta gamma."]]],
+            "all_relevant_sentence_keys": ["missing"],
+        }
+    )
+    alignment = GroundTruthAlignmentEngine([sample]).align(
+        "missing-gold",
+        [{"chunk_id": "c1", "doc_idx": 0, "text": "Alpha beta gamma."}],
+    )
+
+    assert alignment.evaluable is False
+    assert alignment.reason == "gold_sentence_ids_not_present_in_source_annotations"
+
+    metrics = valuta_retrieval_campione(["c1"], alignment, k=5)
+    for level in ("chunk_strict", "chunk_inclusive", "sentence_strict", "sentence_inclusive"):
+        assert metrics[level]["evaluable"] is False
+        assert metrics[level]["metrics"]["recall"] is None
+
+
+def test_duplicate_source_gold_id_is_not_scored_as_retrieval_failure():
+    repeated = "Alpha beta gamma. Alpha beta gamma."
+    sample = normalizza_campione(
+        {
+            "id": "ambiguous-gold",
+            "question": "Q?",
+            "documents": [repeated],
+            "documents_sentences": [[
+                ["0a", "Alpha beta gamma."],
+                ["0a", "Alpha beta gamma."],
+            ]],
+            "all_relevant_sentence_keys": ["0a"],
+        }
+    )
+    alignment = GroundTruthAlignmentEngine([sample]).align(
+        "ambiguous-gold",
+        [{"chunk_id": "c1", "doc_idx": 0, "text": "Alpha beta gamma."}],
+    )
+
+    assert alignment.evaluable is False
+    assert alignment.ambiguous_gold_sentence_ids == ["0a"]
+    assert alignment.reason == "ambiguous_duplicate_gold_sentence_ids"
+
+    metrics = valuta_retrieval_campione(["c1"], alignment, k=5)
+    for level in ("chunk_strict", "chunk_inclusive", "sentence_strict", "sentence_inclusive"):
+        assert metrics[level]["evaluable"] is False
+        assert metrics[level]["metrics"]["recall"] is None
