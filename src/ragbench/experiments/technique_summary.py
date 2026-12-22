@@ -34,7 +34,7 @@ def build_technique_summary(
     row: Mapping[str, Any],
     records: Sequence[Mapping[str, Any]],
     *,
-    execution_order: str = "configuration_then_question",
+    execution_order: str = "question_then_prerequisite_then_technique",
 ) -> dict[str, Any]:
     """Build the same distribution contract consumed by the phase charts."""
     # Import lazily to keep the runtime/analytics dependency one-way at import
@@ -141,7 +141,7 @@ def persist_technique_summary(
     records: Sequence[Mapping[str, Any]],
     *,
     input_artifact_ids: Sequence[str] = (),
-    execution_order: str = "configuration_then_question",
+    execution_order: str = "question_then_prerequisite_then_technique",
 ) -> tuple[dict[str, Any], str]:
     """Persist one method's dataset-wide statistics as an immutable artifact."""
     summary = build_technique_summary(
@@ -167,7 +167,7 @@ def persist_technique_summary_index(
     records: Sequence[Mapping[str, Any]],
     *,
     input_artifact_ids: Sequence[str] = (),
-    execution_order: str = "configuration_then_question",
+    execution_order: str = "question_then_prerequisite_then_technique",
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Persist one compact index with one dataset-wide row per technique."""
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
