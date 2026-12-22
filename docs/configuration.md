@@ -14,7 +14,6 @@ La configurazione del benchmark è divisa in file YAML per rendere esplicite le 
 | `configs/retrieval/default.yaml` | Dense, BM25 e Hybrid |
 | `configs/reranking/default.yaml` | Baseline e strategie di riordino |
 | `configs/prompting/default.yaml` | Strategie e template di generazione |
-| `configs/reporting/phases.yaml` | Metriche primarie e secondarie dei report |
 
 ## Regole
 
