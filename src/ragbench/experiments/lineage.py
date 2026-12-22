@@ -210,6 +210,9 @@ def record_phase_configuration_nodes(
 ) -> list[dict[str, Any]]:
     """Persist per-configuration Parquets and complete the matching DAG nodes."""
     recorded = []
+    output_artifacts_by_configuration: dict[str, list[str]] = {}
+    metrics_artifacts_by_configuration: dict[str, str] = {}
+    lineage_nodes_by_configuration: dict[str, str] = {}
     from .technique_summary import (
         persist_technique_summary,
         persist_technique_summary_index,
@@ -279,6 +282,8 @@ def record_phase_configuration_nodes(
             input_artifact_ids=input_artifact_ids,
         )
         output_ids.append(technique_summary_id)
+        output_artifacts_by_configuration[configuration_id] = list(output_ids)
+        metrics_artifacts_by_configuration[configuration_id] = metrics_id
         metrics_statuses = {str(record.get("status") or "completed") for record in selected_metrics}
         eligibility_rows = [
             record for record in artifact_records.get("eligibility", [])
@@ -374,6 +379,7 @@ def record_phase_configuration_nodes(
             *(existing_node.get("output_artifact_ids") or []),
             *output_ids,
         ]))
+        lineage_nodes_by_configuration[configuration_id] = existing_node_id
         recorded.append(record_configuration_node(
             store,
             phase=phase,
@@ -398,6 +404,59 @@ def record_phase_configuration_nodes(
         metrics_records,
         input_artifact_ids=input_artifact_ids,
     )
+
+    # A task-first trace is the UI's canonical index for following every
+    # phase/configuration result belonging to one question without re-running
+    # models or scanning unrelated Parquet files.
+    trace_records = []
+    upstream_ids = dict(store.metadata.get("upstream_configuration_ids") or {})
+    for metric_record in metrics_records:
+        configuration_id = str(metric_record.get("configuration_id") or "")
+        task_id = str(metric_record.get("example_id") or metric_record.get("task_id") or "")
+        if not configuration_id or not task_id:
+            continue
+        metric_blocks = metric_record.get("metrics") or {}
+        task_metadata = metric_blocks.get("task_metadata") or {}
+        trace_records.append({
+            "phase": phase,
+            "task_id": task_id,
+            "example_id": task_id,
+            "configuration_id": configuration_id,
+            "strategy": metric_record.get("strategy"),
+            "configuration": dict(metric_record.get("configuration") or {}),
+            "status": metric_record.get("status", "completed"),
+            "execution_time_s": metric_record.get("execution_time"),
+            "timings": metric_blocks.get("timings") or {},
+            "metrics": metric_blocks,
+            "question": task_metadata.get("question"),
+            "input_artifact_ids": list(input_artifact_ids),
+            "output_artifact_ids": list(
+                output_artifacts_by_configuration.get(configuration_id) or []
+            ),
+            "metrics_artifact_id": metrics_artifacts_by_configuration.get(configuration_id),
+            "lineage_node_id": lineage_nodes_by_configuration.get(configuration_id),
+            "upstream_configuration_ids": upstream_ids,
+        })
+    trace_artifact_id = store.write_parquet(
+        phase,
+        "question_trace",
+        trace_records,
+        configuration_id=stable_hash(
+            [str(row.get("configuration_id") or "") for row in rows], 64
+        ),
+        input_artifact_ids=input_artifact_ids,
+    )
+    for node in recorded:
+        node["output_artifact_ids"] = list(dict.fromkeys([
+            *(node.get("output_artifact_ids") or []),
+            trace_artifact_id,
+        ]))
+    store.metadata.setdefault("question_trace_artifacts", {})[phase] = {
+        "artifact_id": trace_artifact_id,
+        "records": len(trace_records),
+        "task_count": len({row["task_id"] for row in trace_records}),
+    }
+    store._save_metadata()
     return recorded
 
 
