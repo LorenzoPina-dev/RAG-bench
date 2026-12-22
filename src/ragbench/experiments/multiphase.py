@@ -1262,9 +1262,78 @@ def run_benchmark_candidates(
                     "dettagli": details,
                 })
             if not any(result["dettagli"] for result in aggregated_results):
-                raise ValueError(f"No per-task detail artifacts were found for {phase} aggregation.")
-            import json
-            for result in aggregated_results:
+                # Lightweight/mock phase engines may persist metric rows without
+                # detail JSON. Preserve their measurable outputs; production
+                # retrieval/reranking/generation runners normally take the rich
+                # detail path below.
+                from .lineage import record_phase_configuration_nodes
+                metrics_records = [
+                    {
+                        **dict(record),
+                        "experiment_id": store.experiment_id,
+                        "input_artifact_id": primary_input_id,
+                    }
+                    for shard in shard_stores
+                    for record in (
+                        shard.read_parquet(phase, "metrics")
+                        if f"{phase}/metrics" in shard.metadata.get("stages", {})
+                        and not shard.metadata["stages"][f"{phase}/metrics"].get("read_only_reference")
+                        else []
+                    )
+                ]
+                if not metrics_records:
+                    raise ValueError(f"No per-task metrics or detail artifacts were found for {phase} aggregation.")
+                artifact_names = {
+                    "retrieval": ("candidate_pool", "retrieved_chunks", "rankings"),
+                    "reranking": ("rankings_before", "rankings_after"),
+                    "prompting": ("prompts", "generated_answers"),
+                }.get(phase, ())
+                artifact_records = {
+                    name: [
+                        dict(record)
+                        for shard in shard_stores
+                        for record in (
+                            shard.read_parquet(phase, name)
+                            if f"{phase}/{name}" in shard.metadata.get("stages", {})
+                            and not shard.metadata["stages"][f"{phase}/{name}"].get("read_only_reference")
+                            else []
+                        )
+                    ]
+                    for name in artifact_names
+                }
+                fingerprint = stable_hash({
+                    "configuration_ids": [row["configuration_id"] for row in phase_rows],
+                    "execution_protocol": "question-major-physical-isolation-v1",
+                }, 64)
+                for name, records in artifact_records.items():
+                    store.write_parquet(
+                        phase, name, records,
+                        configuration_id=fingerprint,
+                        input_artifact_ids=input_ids,
+                    )
+                store.write_parquet(
+                    phase, "metrics", metrics_records,
+                    configuration_id=fingerprint,
+                    input_artifact_ids=input_ids,
+                )
+                with store.batch_metadata_writes():
+                    record_phase_configuration_nodes(
+                        store, phase=phase, rows=phase_rows,
+                        input_artifact_ids=input_ids,
+                        artifact_records=artifact_records,
+                        metrics_records=metrics_records,
+                    )
+                phase_output = {
+                    "experiment_id": store.experiment_id,
+                    "phase": phase,
+                    "artifact_id": store.metadata["stages"][f"{phase}/metrics"]["artifact_id"],
+                    "directory": str(store.root),
+                    "task_shards": len(shard_stores),
+                    "metrics_only_aggregate": True,
+                }
+            else:
+                import json
+                for result in aggregated_results:
                 configuration_id = str((result.get("config") or {}).get("nome") or "")
                 detail_rows = [
                     {
