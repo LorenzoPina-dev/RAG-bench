@@ -966,6 +966,26 @@ def run_benchmark_candidates(
                     "config": {"nome": configuration_id},
                     "dettagli": details,
                 })
+            metrics_position = {task_id: position for position, task_id in enumerate(task_ids)}
+            aggregated_metric_records = [
+                {
+                    **dict(record),
+                    "experiment_id": store.experiment_id,
+                    "input_artifact_id": primary_input_id,
+                    **(
+                        {"question_id": metrics_position[str(record.get("example_id") or "")]}
+                        if str(record.get("example_id") or "") in metrics_position
+                        else {}
+                    ),
+                }
+                for shard in shard_stores
+                for record in (
+                    shard.read_parquet(phase, "metrics")
+                    if f"{phase}/metrics" in shard.metadata.get("stages", {})
+                    and not shard.metadata["stages"][f"{phase}/metrics"].get("read_only_reference")
+                    else []
+                )
+            ]
             if not any(result["dettagli"] for result in aggregated_results):
                 # Lightweight/mock phase engines may persist metric rows without
                 # detail JSON. Preserve their measurable outputs; production
@@ -1079,6 +1099,7 @@ def run_benchmark_candidates(
                     }, 64),
                     model_name=benchmark.settings.llm,
                     input_artifact_ids=input_ids,
+                    metrics_records_override=aggregated_metric_records,
                     upstream_configuration_id=(
                         (upstream_ids or {}).get({
                             "retrieval": "query_processing",
