@@ -1796,6 +1796,7 @@ def run_benchmark_candidates(
                             state["chunk_configuration_id"], state["upstream_ids"],
                             input_context=state["input_context"],
                         )
+                    state["input_context"] = None
                 except Exception as exc:
                     state["failed"] = True
                     state["store"].finish("failed")
@@ -1921,6 +1922,7 @@ def run_benchmark_candidates(
                         store, index, chunk_configuration_id, effective_upstream_ids,
                         input_context=input_context,
                     )
+                input_context = None
         if stop_after_phase == phase:
             return {"phase": phase, "output": phase_output}
         next_index = index + 1
