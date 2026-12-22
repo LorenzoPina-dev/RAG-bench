@@ -1337,6 +1337,12 @@ def build_live_analytics(
             row_base["execution_order"] = technique_summary.get(
                 "execution_order", "legacy_or_unknown"
             )
+            row_base["prerequisite_order"] = technique_summary.get(
+                "prerequisite_order", "legacy_or_unknown"
+            )
+            row_base["execution_scope"] = technique_summary.get(
+                "execution_scope", "legacy_or_unknown"
+            )
 
             if phase == "embedding":
                 output_stages = [
