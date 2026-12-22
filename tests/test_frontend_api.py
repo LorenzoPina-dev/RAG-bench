@@ -117,6 +117,84 @@ def test_artifacts_are_unique_and_previewable(client: TestClient) -> None:
     assert body["artifact"]["artifact_id"] == row["artifact_id"]
 
 
+def test_task_shard_artifact_reference_is_visible_and_previewable(tmp_path) -> None:
+    from ragbench.storage.manager import ExperimentStore
+
+    experiment_id = "task-shard-ui"
+    shard_id = f"{experiment_id}__task_retrieval_question-1"
+    source_id = "upstream-source"
+
+    source = ExperimentStore(tmp_path, source_id)
+    artifact_id = source.write_parquet(
+        "chunking",
+        "chunks",
+        [{"task_id": "question-1", "chunk_id": "chunk-1", "text": "Upstream chunk"}],
+        configuration_id="chunker-fixed",
+    )
+
+    parent = ExperimentStore(tmp_path, experiment_id)
+    parent.metadata.setdefault("task_shard_experiments", {}).setdefault(
+        "retrieval", {}
+    )["question-1"] = shard_id
+    parent.metadata.setdefault("task_shard_status", {}).setdefault(
+        "retrieval", {}
+    )["question-1"] = "completed"
+    parent._save_metadata()
+
+    shard = ExperimentStore(
+        tmp_path,
+        shard_id,
+        metadata={
+            "task_shard": True,
+            "task_shard_phase": "retrieval",
+            "task_shard_task_id": "question-1",
+            "task_shard_parent_experiment_id": experiment_id,
+        },
+    )
+    assert shard.register_artifact_reference(
+        source, "chunking", "chunks"
+    ) == artifact_id
+    shard.write_parquet(
+        "retrieval",
+        "metrics",
+        [{"configuration_id": "sparse", "example_id": "question-1"}],
+        configuration_id="sparse",
+    )
+
+    client = TestClient(create_app(str(tmp_path), str(CONFIG_DIR)))
+    catalog = client.get(
+        "/api/artifacts", params={"experiment": experiment_id}
+    )
+    assert catalog.status_code == 200
+    rows = catalog.json()["rows"]
+    upstream_row = next(row for row in rows if row["artifact_id"] == artifact_id)
+    assert upstream_row["experiment_id"] == source_id
+    assert upstream_row["manifest_experiment_id"] == shard_id
+    assert upstream_row["task_id"] == "question-1"
+    assert upstream_row["store_kind"] == "task_shard"
+
+    detail = client.get(
+        "/api/artifact",
+        params={"experiment": experiment_id, "artifact_id": artifact_id},
+    )
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["artifact"]["artifact_id"] == artifact_id
+    assert body["size_bytes"] > 0
+    assert body["preview_records"] is not None
+
+    download = client.get(
+        "/api/artifact",
+        params={
+            "experiment": experiment_id,
+            "artifact_id": artifact_id,
+            "download": "true",
+        },
+    )
+    assert download.status_code == 200
+    assert download.content
+
+
 def test_shell_wayfinding_assets(client: TestClient) -> None:
     """The shell keeps the usability affordances the workspace depends on."""
     app_js = client.get("/js/app.js").text
