@@ -1413,6 +1413,19 @@ def create_app(
             "generation_metrics": answer_row.get("metrics") or {},
         }
 
+        execution_trace: dict[str, Any] = {}
+        for trace_phase in _FLOW_PHASE_ORDER:
+            trace_rows = artifact_rows(trace_phase, "question_trace")
+            trace_row = next(
+                (
+                    item for item in trace_rows
+                    if str(item.get("task_id") or item.get("example_id") or "") == selected_task_id
+                ),
+                None,
+            )
+            if trace_row is not None:
+                execution_trace[trace_phase] = trace_row
+
         gold_models = sorted({
             model for chunk in chunks for model in (chunk.get("gold_models") or [])
         })
@@ -1423,6 +1436,7 @@ def create_app(
             "selected_task_id": selected_task_id,
             "tasks": tasks,
             "question": selected_question,
+            "execution_trace": execution_trace,
             "documents": [
                 {"document_index": index, "text": value}
                 for index, value in enumerate(documents)
